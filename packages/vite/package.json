@@ -1,0 +1,17 @@
+{
+  "name": "@websnap/vite",
+  "version": "0.1.0",
+  "description": "Vite plugin that snapshots the build output and optionally distributes it with WebSnap.",
+  "license": "Apache-2.0",
+  "author": "Mo Shuheb",
+  "repository": { "type": "git", "url": "git+https://github.com/mgshuheb/websnap.git", "directory": "packages/vite" },
+  "keywords": ["vite-plugin", "deploy", "snapshot", "websnap"],
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
+  "files": ["index.js", "index.d.ts"],
+  "engines": { "node": ">=18" },
+  "peerDependencies": { "vite": ">=5" },
+  "dependencies": { "@websnap/core": "0.1.0" }
+}
