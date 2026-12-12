@@ -1,0 +1,15 @@
+{{ include "websnap.fullname" . }} serves {{ .Values.source.location }}{{ if not (hasPrefix "http" .Values.source.location) }} ({{ .Values.source.ref }}){{ end }}.
+
+Publish a release:
+  websnap pack build --name {{ .Values.source.ref | default "production" }}{{ if .Values.trust.keys }} --sign release.key{{ end }}
+  websnap push {{ .Values.source.ref | default "production" }} {{ .Values.source.location }}
+{{- if .Values.follow.enabled }}
+
+Pods switch to it within {{ .Values.follow.interval }}, fetching only changed content.
+{{- else }}
+
+Roll it out with `helm upgrade` or `kubectl rollout restart deployment/{{ include "websnap.fullname" . }}`.
+{{- end }}
+
+Check which release a pod serves:
+  kubectl exec deploy/{{ include "websnap.fullname" . }} -c app -- readlink {{ .Values.mountPath }}/current

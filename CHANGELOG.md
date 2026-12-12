@@ -68,6 +68,14 @@ First release.
   buckets, and `pull` fetches from them or from any HTTPS server in front of
   one (`.../refs/<name>.snap.json`), moving only missing objects in either
   direction (`spec/bucket.md`).
+- `websnap sync` keeps a release root at the snapshot a bucket reference
+  names, fetching only missing objects, activating atomically and collecting
+  content no kept release needs; `--every` keeps following the reference and
+  stops cleanly on SIGTERM.
+- Helm chart (`charts/websnap`) for Kubernetes: an init container fetches and
+  verifies the release before the server starts and a sidecar switches pods
+  to new releases without restarts. Signatures are required by default; pods
+  run unprivileged with read-only root filesystems.
 - Container image (`linux/amd64`, `linux/arm64`) with the `websnap-ci`
   helper, and recipes for GitLab CI, Bitbucket Pipelines, CircleCI, Jenkins,
   Azure Pipelines and Buildkite.

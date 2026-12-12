@@ -1,0 +1,116 @@
+# Where releases are published, with `websnap push SNAPSHOT LOCATION --name REF`.
+source:
+  # s3://bucket/prefix, gs://bucket/prefix, azure://account/container/prefix,
+  # or https://host/prefix/refs/NAME.snap.json (read-only, any web server).
+  location: ""
+  # Reference to follow (bucket locations only), or a snapshot identity to pin.
+  ref: production
+  # Existing Secret whose keys become environment variables of the websnap
+  # containers, e.g. AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or
+  # AZURE_STORAGE_SAS_TOKEN. Read-only credentials are enough.
+  credentialsSecret: ""
+  # Non-secret settings, e.g. AWS_REGION or AWS_ENDPOINT_URL.
+  env: {}
+  # Allow a plain http:// endpoint. Local development only.
+  allowHttp: false
+
+# Releases must be signed by one of these keys (ed25519:<hex>, from
+# `websnap key public`). Set requireSignature to false to accept unsigned
+# releases.
+trust:
+  keys: []
+  requireSignature: true
+
+# Keep following the reference and switch each pod to new releases as they
+# are published, without restarting it. Suits static sites and assets.
+# Servers that load their code once (Node.js, ...) should leave this off and
+# roll out new pods instead: `helm upgrade --set source.ref=<snapshot>`.
+follow:
+  enabled: true
+  interval: 30s
+
+# Release directories kept in each pod for instant rollback, the current one
+# included. Content they do not need is removed after each switch.
+keepReleases: 3
+
+websnap:
+  image:
+    repository: ghcr.io/mgshuheb/websnap
+    # Defaults to the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 256Mi
+
+# The container that serves the release. The default is nginx with the
+# chart's configuration: the release is served from <mountPath>/current.
+app:
+  image:
+    repository: nginxinc/nginx-unprivileged
+    tag: "1.29-alpine"
+    pullPolicy: IfNotPresent
+  # Use the chart's nginx.conf. Set to false for any other server and set
+  # command/args, e.g. ["node", "/srv/app/current/server.js"].
+  nginx: true
+  command: []
+  args: []
+  port: 8080
+  env: []
+  resources: {}
+  readinessProbe:
+    httpGet:
+      path: /
+      port: http
+  livenessProbe: {}
+
+# Where the release root is mounted in every container.
+mountPath: /srv/app
+
+# Volume holding the release root (releases and content store). Each pod gets
+# its own; an emptyDir is refilled from the bucket when the pod starts.
+releaseVolume:
+  emptyDir:
+    sizeLimit: 2Gi
+
+replicaCount: 2
+
+service:
+  type: ClusterIP
+  port: 80
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# Applied to the websnap containers.
+securityContext:
+  runAsUser: 65532
+  runAsGroup: 65532
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# Applied to the app container.
+appSecurityContext:
+  runAsUser: 101
+  runAsGroup: 101
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

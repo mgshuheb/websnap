@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -157,6 +157,24 @@ module.exports = {
 
 const snap = await packArtifact(nodeAdapter({ dir: 'build' }), '.')
 await push(snap.snapshot, 'ssh://deploy@host/srv/api', { activate: true })</pre></div>
+  </div>
+</section>
+
+<section class="band" id="kubernetes">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Kubernetes</span>
+      <h2 class="h1" style="margin-top:12px">A Helm chart that follows your bucket.</h2>
+      <p>An init container fetches and verifies the release before the server starts. A sidecar checks the reference and switches each pod to new releases with an atomic rename, fetching only what changed. No new image, no restart.</p>
+      <p>Releases must be signed by a listed key. Pods run unprivileged with read-only root filesystems. Servers that load their code once, such as Node.js, turn the sidecar off and roll out new pods instead.</p>
+    </div>
+    <div class="code"><pre><span class="p">$ </span>helm install shop charts/websnap \
+    --set source.location=s3://releases/shop \
+    --set source.ref=production \
+    --set source.credentialsSecret=bucket-read \
+    --set 'trust.keys[0]=ed25519:...'
+<span class="c"># every later release</span>
+<span class="p">$ </span>websnap push production s3://releases/shop</pre></div>
   </div>
 </section>
 

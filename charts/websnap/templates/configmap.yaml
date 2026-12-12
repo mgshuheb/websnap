@@ -1,0 +1,45 @@
+{{- if .Values.app.nginx }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "websnap.fullname" . }}-nginx
+  labels:
+    {{- include "websnap.labels" . | nindent 4 }}
+data:
+  nginx.conf: |
+    # Runs as an unprivileged user with a read-only root filesystem: every
+    # writable path is under /tmp.
+    worker_processes auto;
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr warn;
+    events {
+      worker_connections 1024;
+    }
+    http {
+      include /etc/nginx/mime.types;
+      default_type application/octet-stream;
+      access_log /dev/stdout;
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path /tmp/proxy_temp;
+      fastcgi_temp_path /tmp/fastcgi_temp;
+      uwsgi_temp_path /tmp/uwsgi_temp;
+      scgi_temp_path /tmp/scgi_temp;
+      sendfile on;
+      server_tokens off;
+      server {
+        listen {{ .Values.app.port }};
+        # `current` is a symlink that websnap replaces atomically; nginx
+        # resolves it on every request.
+        root {{ .Values.mountPath }}/current;
+        location / {
+          # Files requested by pages served just before a switch are still
+          # found in the previous release.
+          try_files $uri $uri/ @previous;
+        }
+        location @previous {
+          root {{ .Values.mountPath }}/previous;
+          try_files $uri $uri/ =404;
+        }
+      }
+    }
+{{- end }}

@@ -118,6 +118,7 @@ jobs:
             fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n")'
           for p in core vite nextjs webpack frameworks; do (cd "packages/$p" && npm pack --pack-destination ../../dist); done
           rm -f dist/*.node dist/binding.js dist/binding.d.ts
+          helm package charts/websnap --version "$version" --app-version "$version" -d dist
           cargo install cargo-cyclonedx --locked --version 0.5.10
           cargo cyclonedx --format json --all-features --override-filename websnap.cdx
           find crates -name 'websnap.cdx.json' -exec sh -c 'cp "$1" "dist/$(basename "$(dirname "$1")").cdx.json"' _ {} \;

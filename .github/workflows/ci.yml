@@ -122,11 +122,44 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh action/*.sh
+      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh action/*.sh
       - name: Build the image
         run: docker build -t websnap:ci .
       - name: Signed pushes over SSH between containers
         run: IMAGE=websnap:ci e2e/container.sh
+
+  kubernetes:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64
+          echo "517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889  $RUNNER_TEMP/kind" | sha256sum -c -
+          install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          GOBIN=/usr/local/bin go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          kind version && helm version && kubectl version --client
+      - name: Chart
+        run: |
+          helm lint charts/websnap --strict --set source.location=s3://releases/site --set 'trust.keys[0]=ed25519:00'
+          {
+            helm template a charts/websnap --set source.location=s3://releases/site --set 'trust.keys[0]=ed25519:00'
+            helm template b charts/websnap --set source.location=https://cdn.example.com/refs/site.snap.json \
+              --set trust.requireSignature=false --set follow.enabled=false --set app.nginx=false \
+              --set app.image.repository=node --set app.image.tag=24-slim --set 'app.command={node,/srv/app/current/server.js}'
+          } > rendered.yaml
+          kubeconform -strict -summary -kubernetes-version 1.34.0 rendered.yaml
+          # Misconfigurations fail at install time.
+          ! helm template c charts/websnap
+          ! helm template d charts/websnap --set source.location=s3://releases/site
+      - name: Build websnap and its image
+        run: |
+          cargo build --release --locked -p websnap-cli
+          docker build -t websnap:e2e .
+      - name: Chart on a kind cluster
+        run: PATH="$PWD/target/release:$PATH" e2e/kubernetes.sh
 
   object-storage:
     runs-on: ubuntu-24.04

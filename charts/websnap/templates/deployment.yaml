@@ -1,0 +1,138 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "websnap.fullname" . }}
+  labels:
+    {{- include "websnap.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "websnap.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- if .Values.app.nginx }}
+        checksum/nginx: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "websnap.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "websnap.fullname" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        # Fetches and activates the release before the app starts, so a pod
+        # only becomes ready with a complete, verified release.
+        - name: websnap-init
+          image: {{ include "websnap.image" . }}
+          imagePullPolicy: {{ .Values.websnap.image.pullPolicy }}
+          args:
+            {{- include "websnap.syncArgs" . | trim | nindent 12 }}
+          {{- with include "websnap.syncEnv" . | trim }}
+          {{- . | nindent 10 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.websnap.resources | nindent 12 }}
+          volumeMounts:
+            - name: release
+              mountPath: {{ .Values.mountPath }}
+      containers:
+        - name: app
+          image: "{{ .Values.app.image.repository }}:{{ .Values.app.image.tag }}"
+          imagePullPolicy: {{ .Values.app.image.pullPolicy }}
+          {{- with .Values.app.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.app.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.app.env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.app.port }}
+          {{- with .Values.app.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.app.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.appSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.app.resources | nindent 12 }}
+          volumeMounts:
+            - name: release
+              mountPath: {{ .Values.mountPath }}
+              readOnly: true
+            {{- if .Values.app.nginx }}
+            - name: nginx-conf
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- end }}
+        {{- if .Values.follow.enabled }}
+        # Checks the reference every interval and switches to new releases
+        # atomically: requests see either the old or the new release.
+        - name: websnap-follow
+          image: {{ include "websnap.image" . }}
+          imagePullPolicy: {{ .Values.websnap.image.pullPolicy }}
+          args:
+            {{- include "websnap.syncArgs" . | trim | nindent 12 }}
+            - --every
+            - {{ .Values.follow.interval | quote }}
+          {{- with include "websnap.syncEnv" . | trim }}
+          {{- . | nindent 10 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.websnap.resources | nindent 12 }}
+          volumeMounts:
+            - name: release
+              mountPath: {{ .Values.mountPath }}
+        {{- end }}
+      volumes:
+        - name: release
+          {{- toYaml .Values.releaseVolume | nindent 10 }}
+        {{- if .Values.app.nginx }}
+        - name: nginx-conf
+          configMap:
+            name: {{ include "websnap.fullname" . }}-nginx
+        - name: tmp
+          emptyDir: {}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

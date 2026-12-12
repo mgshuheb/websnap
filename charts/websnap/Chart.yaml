@@ -1,0 +1,17 @@
+apiVersion: v2
+name: websnap
+description: Serves a WebSnap release on Kubernetes, fetching only changed content from object storage and switching releases atomically.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/mgshuheb/websnap
+sources:
+  - https://github.com/mgshuheb/websnap
+license: Apache-2.0
+keywords:
+  - websnap
+  - deploy
+  - static-site
+  - object-storage
+maintainers:
+  - name: Mo Shuheb

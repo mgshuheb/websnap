@@ -55,6 +55,13 @@ peer as untrusted input. In particular:
   must use `https://` unless `--allow-http` is given. Everything read from a
   bucket is verified like any other untrusted input, and the trust policy is
   applied to the descriptor before the manifest or any object is fetched.
+- **Kubernetes.** The Helm chart requires releases to be signed by a listed
+  key unless told otherwise, and refuses to render without one. Its pods run
+  as non-root users with read-only root filesystems, no capabilities, the
+  runtime's default seccomp profile and no service account token; the app
+  container mounts releases read-only. Bucket credentials come from a Secret
+  you name and need only read access. A refused release leaves the current
+  one serving.
 - **Enforcing signatures on the receiving host.** `websnap push` over SSH runs
   `websnap serve` on the server, and the pushing side cannot be trusted to ask
   for signature checks. Pin the policy on the server with a forced command in

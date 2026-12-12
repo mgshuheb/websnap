@@ -112,7 +112,7 @@ websnap restore <snapshot> --output ./app
 | Retention | references, pins, history, garbage collection, rollback |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, cancellation and progress |
 | Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, any HTTPS server |
-| Integrations | Vite plugin, Next.js standalone output, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems |
+| Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes |
 
 ## Examples
 
@@ -292,7 +292,43 @@ websnap pull https://cdn.example.com/shop/refs/production.snap.json --trusted-ke
 websnap restore production --output /srv/shop
 ```
 
+`websnap sync` keeps a release root at whatever a bucket reference names: it
+fetches only missing objects, activates the snapshot atomically and removes
+content that no kept release needs. With `--every`, it keeps following the
+reference:
+
+```sh
+websnap sync s3://releases/shop production --root /srv/shop \
+  --trusted-key release.pub --require-signature --every 30s
+```
+
 The bucket layout is specified in [spec/bucket.md](spec/bucket.md).
+
+### Kubernetes
+
+The Helm chart in [`charts/websnap`](charts/websnap) runs pods that serve a
+release from a bucket. An init container fetches and verifies the release
+before the server starts; a sidecar follows the reference and switches each
+pod to new releases atomically, fetching only what changed, without a
+restart or a new image:
+
+```sh
+kubectl create secret generic bucket-read --from-literal=AWS_ACCESS_KEY_ID=... \
+  --from-literal=AWS_SECRET_ACCESS_KEY=...
+helm install shop charts/websnap \
+  --set source.location=s3://releases/shop --set source.ref=production \
+  --set source.credentialsSecret=bucket-read \
+  --set 'trust.keys[0]=ed25519:...'
+
+# Publishing is the same as anywhere else; pods switch within 30 s.
+websnap push production s3://releases/shop
+```
+
+Releases must be signed by a listed key unless `trust.requireSignature` is
+set to false. The default server is nginx with the chart's configuration;
+any other image can serve `/srv/app/current`. Servers that load their code
+once, such as Node.js, should turn the sidecar off and roll out new pods
+instead. See the [chart's README](charts/websnap/README.md).
 
 ## Performance
 
