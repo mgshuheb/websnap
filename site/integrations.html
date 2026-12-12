@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#adapters">Other Node.js apps</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -113,6 +113,35 @@ module.exports = withWebSnap({})</pre></div>
 <span class="c"># on the server</span>
 <span class="p">$ </span>node /srv/app/current/server.js</pre></div>
     </div>
+  </div>
+</section>
+
+<section class="band" id="webpack">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">webpack and Rspack</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">@websnap/webpack</code></h2>
+      <p>One plugin for webpack 5 and Rspack. It snapshots the output directory after a production build succeeds and, with <code>push</code>, sends it. Development builds, watch-mode rebuilds and builds with errors are skipped.</p>
+    </div>
+    <div class="code"><span class="cap">webpack.config.js</span><pre>const WebSnapPlugin = require('@websnap/webpack')
+
+module.exports = {
+  plugins: [
+    new WebSnapPlugin({ push: process.env.DEPLOY_TARGET, activate: true }),
+  ],
+}</pre></div>
+  </div>
+</section>
+
+<section class="band" id="frameworks">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Astro, SvelteKit, Nuxt, React Router, Angular</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">@websnap/frameworks</code></h2>
+      <p><code>websnap-framework</code> recognizes the project and snapshots its production output, static or with a Node.js server. Server builds that need <code>node_modules</code> carry <code>package.json</code> and the lockfile, and the descriptor records the install command to run on the server. Presets never run a build, an install or any project code.</p>
+    </div>
+    <div class="code"><pre><span class="p">$ </span>npm run build
+<span class="p">$ </span>npx websnap-framework . --push ssh://deploy@host/srv/app --activate</pre></div>
   </div>
 </section>
 

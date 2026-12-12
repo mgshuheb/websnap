@@ -75,6 +75,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build -w @websnap/core
           npm test -w @websnap/core
+          npm test -w @websnap/webpack -w @websnap/frameworks
           node --test e2e/install.test.mjs
 
   integrations:

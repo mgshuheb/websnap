@@ -56,6 +56,13 @@ First release.
   adapter contract.
 - `@websnap/vite` plugin, `@websnap/nextjs` standalone integration and a
   generic Node.js adapter.
+- `@websnap/webpack` plugin for webpack 5 and Rspack, which snapshots
+  production builds after they succeed and optionally pushes them.
+- `@websnap/frameworks` presets and the `websnap-framework` command for
+  Astro, SvelteKit, Nuxt, React Router and Angular build output, static or
+  with a Node.js server. Server builds that import packages from
+  `node_modules` carry `package.json` and the lockfile, and the descriptor
+  records the install command to run on the server; presets never run it.
 - GitHub Action that installs a checksum-verified release.
 - Object storage: `push` publishes to `s3://`, `gs://` and `azure://`
   buckets, and `pull` fetches from them or from any HTTPS server in front of

@@ -40,7 +40,7 @@ cargo +nightly fuzz run manifest
 | `crates/websnap-core` | Engine: formats, store, packing, reconstruction, transfer |
 | `crates/websnap-cli` | `websnap` command-line interface |
 | `crates/websnap-node` | Node.js binding (NAPI-RS) |
-| `packages/core`, `packages/vite`, `packages/nextjs` | npm packages |
+| `packages/core`, `packages/vite`, `packages/nextjs`, `packages/webpack`, `packages/frameworks` | npm packages |
 | `action/` | GitHub Action |
 | `spec/` | Snapshot and transfer format specifications and test vectors |
 | `benchmarks/` | Benchmark harness and methodology |

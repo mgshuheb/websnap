@@ -18,9 +18,9 @@ export interface WebSnapViteOptions {
   descriptor?: string
   /** Informational runtime requirements recorded in the descriptor. */
   runtime?: Record<string, string>
-  /** Release root to push to: a local directory or `ssh://host/path`. */
+  /** Where to push: a local directory, `ssh://host/path`, or a bucket (`s3://`, `gs://`, `azure://`). */
   push?: string
-  /** Activate the pushed release atomically. */
+  /** Activate the pushed release atomically (release roots only). */
   activate?: boolean
   /** Called with the pack result. */
   onSnapshot?: (result: PackResult) => void | Promise<void>

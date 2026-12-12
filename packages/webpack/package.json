@@ -1,0 +1,57 @@
+{
+  "name": "@websnap/webpack",
+  "version": "0.1.0",
+  "description": "webpack and Rspack plugin that snapshots the build output and optionally distributes it with WebSnap.",
+  "license": "Apache-2.0",
+  "author": "Mo Shuheb",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mgshuheb/websnap.git",
+    "directory": "packages/webpack"
+  },
+  "keywords": [
+    "webpack-plugin",
+    "rspack",
+    "deploy",
+    "snapshot",
+    "websnap"
+  ],
+  "type": "commonjs",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "peerDependencies": {
+    "@rspack/core": ">=1",
+    "webpack": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "webpack": {
+      "optional": true
+    },
+    "@rspack/core": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@websnap/core": "0.1.0"
+  },
+  "devDependencies": {
+    "@rspack/core": "^1.7.12",
+    "webpack": "^5.113.0"
+  }
+}

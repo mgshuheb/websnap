@@ -114,7 +114,7 @@ jobs:
               pkg.optionalDependencies[n.name] = n.version
             }
             fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n")'
-          for p in core vite nextjs; do (cd "packages/$p" && npm pack --pack-destination ../../dist); done
+          for p in core vite nextjs webpack frameworks; do (cd "packages/$p" && npm pack --pack-destination ../../dist); done
           rm -f dist/*.node dist/binding.js dist/binding.d.ts
           cargo install cargo-cyclonedx --locked --version 0.5.10
           cargo cyclonedx --format json --all-features --override-filename websnap.cdx
@@ -173,7 +173,7 @@ jobs:
           path: dist
       - name: Publish npm packages with provenance
         run: |
-          for f in dist/websnap-core-*-*.tgz dist/websnap-core-0*.tgz dist/websnap-vite-*.tgz dist/websnap-nextjs-*.tgz; do
+          for f in dist/websnap-core-*-*.tgz dist/websnap-core-0*.tgz dist/websnap-vite-*.tgz dist/websnap-nextjs-*.tgz dist/websnap-webpack-*.tgz dist/websnap-frameworks-*.tgz; do
             npm publish "$f" --access public --provenance
           done
       - name: Publish crates

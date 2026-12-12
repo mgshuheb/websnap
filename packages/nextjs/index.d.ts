@@ -14,7 +14,7 @@ export declare function prepareStandalone(
 
 export interface PackNextOptions extends PackOptions {
   distDir?: string
-  /** Release root to push to: a local directory or `ssh://host/path`. */
+  /** Where to push: a local directory, `ssh://host/path`, or a bucket (`s3://`, `gs://`, `azure://`). */
   push?: string
   activate?: boolean
 }

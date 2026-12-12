@@ -36,7 +36,8 @@ cargo install --git https://github.com/mgshuheb/websnap websnap-cli
 Each GitHub release will attach prebuilt binaries for Linux (x86-64, ARM64),
 macOS (x86-64, ARM64) and Windows (x86-64) together with `SHA256SUMS`, SBOMs
 and build provenance. The Node.js SDK and integrations, `@websnap/core`,
-`@websnap/vite` and `@websnap/nextjs`, will be published to npm with
+`@websnap/vite`, `@websnap/nextjs`, `@websnap/webpack` and
+`@websnap/frameworks`, will be published to npm with
 prebuilt native binaries that need no Rust toolchain; until then, use them
 from a checkout of this repository.
 
@@ -171,6 +172,48 @@ node /srv/app/current/server.js
 `websnap-next` completes the standalone output (`.next/static`, `public`) and
 records the server entry and Node.js version in the descriptor. Native
 dependencies must match the destination's platform.
+
+### webpack and Rspack
+
+```js
+// webpack.config.js or rspack.config.js
+const WebSnapPlugin = require('@websnap/webpack')
+
+module.exports = {
+  // ...
+  plugins: [new WebSnapPlugin({ push: process.env.DEPLOY_TARGET, activate: true })],
+}
+```
+
+The plugin snapshots `output.path` after a production build succeeds. It
+skips development builds, watch-mode rebuilds (unless `watch: true`), builds
+with errors, and any build run with `WEBSNAP_DISABLE=1`.
+
+### Astro, SvelteKit, Nuxt, React Router and Angular
+
+```sh
+npm run build
+npx websnap-framework . --push ssh://deploy@host/srv/app --activate
+```
+
+`websnap-framework` detects the framework from the project files (or takes
+`--framework`) and snapshots its production output:
+
+| Framework | Static output | Server output (entry) |
+| --- | --- | --- |
+| Astro | `dist/` | `dist/` with `@astrojs/node` (`server/entry.mjs`) |
+| SvelteKit | `build/` with `adapter-static` | `build/` with `adapter-node` (`index.js`) |
+| Nuxt | `.output/public` from `nuxi generate` | `.output/` (`server/index.mjs`) |
+| React Router | `build/client` with `ssr: false` | `build/` (`server/index.js`) |
+| Angular | `dist/<project>/browser` | `dist/<project>/` (`server/server.mjs`) |
+
+Astro, SvelteKit and React Router server builds import packages from
+`node_modules`, so the preset copies `package.json` and the lockfile into the
+output and records the install command (for example `npm ci --omit=dev`) in
+the descriptor. Run it in the release directory on the server; presets never
+run it, or any other project code. Nuxt bundles its dependencies. From
+JavaScript, `packFramework(dir, options)` does the same, and each preset is
+also an adapter for `packArtifact`.
 
 ### Other Node.js applications and frameworks
 
