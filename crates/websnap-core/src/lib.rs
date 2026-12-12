@@ -19,6 +19,7 @@ pub mod id;
 pub mod manifest;
 pub mod pack;
 pub mod protocol;
+pub mod remote;
 pub mod restore;
 pub mod sign;
 pub mod ssh;

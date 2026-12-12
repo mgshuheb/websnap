@@ -6,8 +6,8 @@ use serde_json::json;
 use websnap_core::bundle::{self, BundleReader, RangeSource};
 use websnap_core::deploy::ReleaseRoot;
 use websnap_core::protocol::Conn;
+use websnap_core::remote;
 use websnap_core::sign::{self, Authenticity, PublicKey, SecretKey};
-use websnap_core::ssh::{SshOptions, SshSession, SshTarget};
 use websnap_core::store::{Access, GcOptions, StoreOptions};
 use websnap_core::sync::{self, ReceiveOptions, SyncReport};
 use websnap_core::{Descriptor, Error, ErrorKind, Manifest, ObjectId, PackOptions, RestoreOptions, Store, diff};
@@ -259,27 +259,7 @@ fn exit_code(e: &Error) -> u8 {
 }
 
 fn store_dir(g: &Global) -> PathBuf {
-    if let Some(s) = &g.store {
-        return s.clone();
-    }
-    if let Some(s) = std::env::var_os("WEBSNAP_STORE") {
-        return PathBuf::from(s);
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(windows) {
-        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(d).join("websnap");
-        }
-    } else if cfg!(target_os = "macos") {
-        if let Some(h) = home {
-            return h.join("Library/Caches/websnap");
-        }
-    } else if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(d).join("websnap");
-    } else if let Some(h) = home {
-        return h.join(".cache/websnap");
-    }
-    PathBuf::from(".websnap")
+    g.store.clone().unwrap_or_else(remote::default_store_dir)
 }
 
 fn store_opts(g: &Global, wait: bool) -> StoreOptions {
@@ -337,24 +317,16 @@ fn load(store: &Store, spec: &str, out: &Out) -> Result<(Descriptor, Manifest), 
     }
 }
 
+fn policy(t: &TrustArgs) -> Result<sign::TrustPolicy, Error> {
+    sign::TrustPolicy::from_specs(&t.trusted_key, t.require_signature)
+}
+
 fn trusted_keys(t: &TrustArgs) -> Result<Vec<PublicKey>, Error> {
-    t.trusted_key
-        .iter()
-        .map(|k| if Path::new(k).is_file() { PublicKey::load(Path::new(k)) } else { PublicKey::parse(k) })
-        .collect()
+    Ok(policy(t)?.trusted)
 }
 
 fn check_trust(d: &Descriptor, t: &TrustArgs) -> Result<Authenticity, Error> {
-    let keys = trusted_keys(t)?;
-    let auth = sign::check(&d.snapshot, &d.signatures, &keys)?;
-    let required = t.require_signature || !keys.is_empty();
-    if required && !matches!(auth, Authenticity::Trusted { .. }) {
-        return Err(Error::Signature(match auth {
-            Authenticity::Unsigned => "snapshot is not signed".into(),
-            _ => "snapshot is not signed by a trusted key".into(),
-        }));
-    }
-    Ok(auth)
+    policy(t)?.enforce(&d.snapshot, &d.signatures)
 }
 
 fn auth_label(a: &Authenticity) -> String {
@@ -684,33 +656,10 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             if source.starts_with("http://") || source.starts_with("https://") =>
         {
             let store = open_store(g, Access::Shared, true)?;
-            let start = std::time::Instant::now();
             let http = websnap_core::http::HttpOptions::from_env(allow_http);
-            let (desc, rep) = with_retries(out, || {
-                let source = websnap_core::http::HttpSource::new(&source, &http)?;
-                let reader = BundleReader::new(source, store.limits())?;
-                let desc = reader.index.descriptor.clone();
-                if let Some(s) = &snapshot {
-                    let hex = s.trim_start_matches("b3:");
-                    if hex.len() < 8 || !desc.snapshot.to_hex().starts_with(hex) {
-                        return Err(Error::InvalidArgument(format!("bundle contains {}, not {s}", desc.snapshot)));
-                    }
-                }
-                check_trust(&desc, &trust)?;
-                let rep = reader.import(&store)?;
-                Ok((desc, rep))
+            let report = with_retries(out, || {
+                remote::pull_http(&store, &source, snapshot.as_deref(), &http, |d| check_trust(d, &trust).map(|_| ()))
             })?;
-            let report = SyncReport {
-                snapshot: desc.snapshot,
-                artifact_bytes: desc.size,
-                objects_sent: rep.objects,
-                payload_bytes: rep.fetched_bytes,
-                missing_bytes: rep.imported_bytes,
-                reused_bytes: desc.size.saturating_sub(rep.imported_bytes),
-                up_to_date: rep.objects == 0,
-                elapsed_ms: start.elapsed().as_millis() as u64,
-                ..Default::default()
-            };
             emit_sync(out, &report);
         }
         Command::Pull { source, snapshot, trust, .. } => {
@@ -838,29 +787,8 @@ fn entry_line(e: &websnap_core::manifest::Entry) -> String {
     }
 }
 
-fn is_ssh(dest: &str) -> bool {
-    dest.starts_with("ssh://")
-        || (!cfg!(windows) && !Path::new(dest).exists() && dest.contains(':') && !dest.contains("://"))
-}
-
 fn transfer_push(g: &Global, store: &Store, id: &ObjectId, dest: &str, activate: bool) -> Result<SyncReport, Error> {
-    if is_ssh(dest) {
-        let target = SshTarget::parse(dest)?;
-        let (session, mut conn) = SshSession::connect(&target, &SshOptions::default())?;
-        let res = sync::push(&mut conn, store, id, activate);
-        session.finish(conn, res)
-    } else {
-        let root = Path::new(dest);
-        std::fs::create_dir_all(root).map_err(|e| Error::Io {
-            op: "create directory",
-            path: root.into(),
-            source: e,
-        })?;
-        let rr = ReleaseRoot::new(root);
-        let dst = rr.open_store(Access::Shared, store_opts(g, true))?;
-        let opts = ReceiveOptions { release_root: Some(root.to_path_buf()), ..Default::default() };
-        sync::push_local(store, &dst, id, &opts, activate)
-    }
+    remote::push_to(store, id, dest, activate, &store_opts(g, true))
 }
 
 fn transfer_pull(
@@ -870,37 +798,14 @@ fn transfer_pull(
     spec: &str,
     opts: &ReceiveOptions,
 ) -> Result<SyncReport, Error> {
-    if is_ssh(source) {
-        let target = SshTarget::parse(source)?;
-        let (session, mut conn) = SshSession::connect(&target, &SshOptions::default())?;
-        let res = sync::pull(&mut conn, store, spec, opts);
-        session.finish(conn, res)
-    } else {
-        let rr = ReleaseRoot::new(source);
-        let src = rr.open_store(Access::Shared, store_opts(g, true))?;
-        let id = src.resolve(spec)?;
-        sync::push_local(&src, store, &id, opts, false)
-    }
+    remote::pull_from(store, source, spec, opts, &store_opts(g, true))
 }
 
-/// Retries transient transport failures with bounded exponential backoff and
-/// jitter. Transfers resume, so a retry only sends what is still missing.
-fn with_retries<T>(out: &Out, mut f: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
-    const ATTEMPTS: u32 = 4;
-    let mut attempt = 1;
-    loop {
-        match f() {
-            Err(e) if e.is_transient() && attempt < ATTEMPTS => {
-                let mut j = [0u8; 1];
-                let _ = getrandom::fill(&mut j);
-                let delay = std::time::Duration::from_millis((500u64 << attempt) + j[0] as u64 * 2);
-                out.warn(&format!("{e}; retrying in {} ms (attempt {}/{ATTEMPTS})", delay.as_millis(), attempt + 1));
-                std::thread::sleep(delay);
-                attempt += 1;
-            }
-            r => return r,
-        }
-    }
+fn with_retries<T>(out: &Out, f: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    remote::with_retries(
+        |e, delay, attempt| out.warn(&format!("{e}; retrying in {} ms (attempt {attempt}/4)", delay.as_millis())),
+        f,
+    )
 }
 
 fn emit_sync(out: &Out, r: &SyncReport) {

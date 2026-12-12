@@ -173,6 +173,42 @@ pub fn check(snapshot: &ObjectId, sigs: &[Signature], trusted: &[PublicKey]) -> 
     Ok(result)
 }
 
+/// Which signers a consumer trusts and whether a trusted signature is
+/// required. Naming any trusted key implies the requirement.
+#[derive(Debug, Clone, Default)]
+pub struct TrustPolicy {
+    pub trusted: Vec<PublicKey>,
+    pub require_signature: bool,
+}
+
+impl TrustPolicy {
+    /// Builds a policy from keys given as `ed25519:<hex>` or as paths to
+    /// files containing one.
+    pub fn from_specs(keys: &[String], require_signature: bool) -> Result<TrustPolicy> {
+        let trusted = keys
+            .iter()
+            .map(|k| if Path::new(k).is_file() { PublicKey::load(Path::new(k)) } else { PublicKey::parse(k) })
+            .collect::<Result<_>>()?;
+        Ok(TrustPolicy { trusted, require_signature })
+    }
+
+    pub fn required(&self) -> bool {
+        self.require_signature || !self.trusted.is_empty()
+    }
+
+    /// Checks a snapshot's signatures and fails if the policy is not met.
+    pub fn enforce(&self, snapshot: &ObjectId, sigs: &[Signature]) -> Result<Authenticity> {
+        let auth = check(snapshot, sigs, &self.trusted)?;
+        if self.required() && !matches!(auth, Authenticity::Trusted { .. }) {
+            return Err(Error::Signature(match auth {
+                Authenticity::Unsigned => "snapshot is not signed".into(),
+                _ => "snapshot is not signed by a trusted key".into(),
+            }));
+        }
+        Ok(auth)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
