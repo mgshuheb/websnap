@@ -89,7 +89,12 @@ step "object storage in the cluster"
 s3_port="$(forward moto 5000)"
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1
 export AWS_ENDPOINT_URL="http://127.0.0.1:$s3_port"
-curl -fsS -X PUT "$AWS_ENDPOINT_URL/releases" > /dev/null
+# The pod is "available" before moto listens; retry until it answers.
+for i in $(seq 60); do
+  curl -fsS -X PUT "$AWS_ENDPOINT_URL/releases" > /dev/null 2>&1 && break
+  ((i < 60)) || fail "moto did not answer"
+  sleep 1
+done
 
 step "publish a signed release"
 mkdir -p "$work/site/assets"
