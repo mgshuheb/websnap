@@ -1,0 +1,124 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const ws = require('..')
+
+function tmp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'websnap-node-'))
+}
+
+function app(dir, extra = '') {
+  fs.mkdirSync(path.join(dir, 'assets'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><script src="assets/app.js"></script>')
+  fs.writeFileSync(path.join(dir, 'assets', 'app.js'), 'console.log("app")' + extra)
+  fs.writeFileSync(path.join(dir, 'assets', 'big.bin'), Buffer.alloc(300_000, 7))
+}
+
+test('pack, inspect, verify, restore round trip', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const p = await ws.pack(src, { store, name: 'v1', runtime: { node: '>=18' } })
+  assert.match(p.snapshot, /^b3:[0-9a-f]{64}$/)
+  assert.equal(p.files, 3)
+  assert.equal(typeof p.elapsedMs, 'number')
+
+  const again = await ws.pack(src, { store })
+  assert.equal(again.snapshot, p.snapshot, 'packing is deterministic')
+  assert.equal(again.newBlobs, 0)
+
+  const info = await ws.inspect('v1', { store })
+  assert.equal(info.descriptor.snapshot, p.snapshot)
+  assert.deepEqual(info.descriptor.runtime, { node: '>=18' })
+
+  const v = await ws.verify('v1', { store })
+  assert.equal(v.integrity, 'passed')
+  assert.equal(v.authenticity, 'unsigned')
+
+  const out = path.join(root, 'out')
+  const r = await ws.restore(p.snapshot, out, { store })
+  assert.equal(r.files, 3)
+  assert.equal(fs.readFileSync(path.join(out, 'assets', 'app.js'), 'utf8'), 'console.log("app")')
+})
+
+test('incremental push to a release root, then rollback', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  const site = path.join(root, 'site')
+  app(src)
+  const a = await ws.pack(src, { store })
+  const first = await ws.push(a.snapshot, site, { store, activate: true })
+  assert.equal(first.activated, true)
+  assert.equal(fs.readlinkSync(path.join(site, 'current')).includes(a.snapshot.slice(3)), true)
+
+  app(src, '\n// v2')
+  const b = await ws.pack(src, { store })
+  const d = await ws.diff(a.snapshot, b.snapshot, { store })
+  assert.equal(d.changes.length, 1)
+  const second = await ws.push(b.snapshot, site, { store, activate: true })
+  assert.ok(second.payloadBytes < 1000, `incremental push sent ${second.payloadBytes} bytes`)
+
+  const rb = await ws.rollback(site)
+  assert.equal(rb.snapshot, a.snapshot)
+  assert.equal(rb.materialized, false)
+})
+
+test('bundles: export, delta export, import', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const a = await ws.pack(src, { store })
+  app(src, '\n// v2')
+  const b = await ws.pack(src, { store })
+  const full = path.join(root, 'a.snap')
+  const delta = path.join(root, 'b.snap.delta')
+  assert.equal((await ws.exportBundle(a.snapshot, full, { store })).complete, true)
+  const dx = await ws.exportBundle(b.snapshot, delta, { store, bases: [a.snapshot] })
+  assert.equal(dx.complete, false)
+
+  const other = path.join(root, 'other')
+  await ws.importBundle(full, { store: other })
+  const imp = await ws.importBundle(delta, { store: other })
+  assert.equal(imp.snapshot, b.snapshot)
+  assert.equal((await ws.verify(b.snapshot, { store: other })).integrity, 'passed')
+})
+
+test('errors carry stable codes', async () => {
+  const root = tmp()
+  await assert.rejects(ws.inspect('nope', { store: path.join(root, 'store') }), (e) => {
+    assert.ok(e instanceof ws.WebSnapError)
+    assert.equal(e.code, 'WEBSNAP_NOT_FOUND')
+    return true
+  })
+  await assert.rejects(ws.pack(path.join(root, 'missing'), { store: path.join(root, 'store') }), { code: 'WEBSNAP_NOT_FOUND' })
+  await assert.rejects(ws.pack(root, { store: 7 }), { code: 'WEBSNAP_INVALID_INPUT' })
+})
+
+test('a required signature is enforced', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const p = await ws.pack(src, { store })
+  await assert.rejects(ws.verify(p.snapshot, { store, requireSignature: true }), { code: 'WEBSNAP_AUTHENTICATION' })
+})
+
+test('gc reclaims removed content', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  await ws.pack(src, { store })
+  app(src, '\n// v2')
+  await ws.pack(src, { store })
+  const r = await ws.gc({ store, keepLast: 1 })
+  assert.equal(r.snapshotsRemoved, 1)
+  assert.ok(r.objectsRemoved >= 1)
+})

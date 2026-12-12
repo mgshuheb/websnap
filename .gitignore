@@ -4,3 +4,5 @@ node_modules/
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts
+packages/core/binding.js
+packages/core/binding.d.ts

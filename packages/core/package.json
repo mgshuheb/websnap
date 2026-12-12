@@ -1,0 +1,32 @@
+{
+  "name": "@websnap/core",
+  "version": "0.1.0",
+  "description": "Package, verify and distribute application snapshots from Node.js. Transfer only what's missing.",
+  "license": "Apache-2.0",
+  "author": "Mo Shuheb",
+  "repository": { "type": "git", "url": "git+https://github.com/mgshuheb/websnap.git", "directory": "packages/core" },
+  "keywords": ["deploy", "artifact", "snapshot", "content-addressed", "incremental"],
+  "type": "commonjs",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": ["index.js", "index.d.ts", "binding.js", "binding.d.ts"],
+  "engines": { "node": ">=18" },
+  "napi": {
+    "binaryName": "websnap",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "scripts": {
+    "build": "napi build --platform --release --manifest-path ../../crates/websnap-node/Cargo.toml --package websnap-node --output-dir . --js binding.js --dts binding.d.ts",
+    "build:debug": "napi build --platform --manifest-path ../../crates/websnap-node/Cargo.toml --package websnap-node --output-dir . --js binding.js --dts binding.d.ts",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.12.0"
+  }
+}

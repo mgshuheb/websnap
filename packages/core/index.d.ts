@@ -1,0 +1,229 @@
+/** Content identity, `b3:` followed by 64 hex digits. */
+export type Id = string
+
+export interface StoreOptions {
+  /** Content store directory. Defaults to `$WEBSNAP_STORE`, then the per-user cache directory. */
+  store?: string
+  /** Sync data to disk before publishing snapshots (default `true`). */
+  fsync?: boolean
+}
+
+export interface TrustOptions {
+  /** Trusted Ed25519 public keys (`ed25519:<hex>`) or files containing one. Naming any key requires a trusted signature. */
+  trustedKeys?: string[]
+  /** Fail unless signed by a trusted key. */
+  requireSignature?: boolean
+}
+
+export interface PackOptions extends StoreOptions {
+  /** Reference name to point at the new snapshot. */
+  name?: string
+  /** Glob patterns to exclude. */
+  exclude?: string[]
+  /** Patterns that override exclusions, including the defaults. */
+  include?: string[]
+  /** Apply the default exclusions (`.git`, `.env*`, `node_modules/.cache`, ...). Default `true`. */
+  defaultExcludes?: boolean
+  /** Secret key file to sign the snapshot with. */
+  signingKey?: string
+  /** Also write a portable `.snap` bundle to this path. */
+  output?: string
+  /** Also write the `.snap.json` reference descriptor to this path. */
+  descriptor?: string
+  /** Informational runtime requirements recorded in the descriptor, e.g. `{ node: ">=20" }`. */
+  runtime?: Record<string, string>
+}
+
+export interface PackResult {
+  snapshot: Id
+  manifest: Id
+  files: number
+  dirs: number
+  symlinks: number
+  bytes: number
+  blobs: number
+  newBlobs: number
+  storedBytes: number
+  reusedBytes: number
+  excluded: string[]
+  /** Paths that look like they contain private keys. Review these before distributing. */
+  suspicious: string[]
+  elapsedMs: number
+}
+
+export interface Signature {
+  key: string
+  sig: string
+}
+
+export interface Descriptor {
+  format: string
+  snapshot: Id
+  manifest: Id
+  size: number
+  files: number
+  requires?: string[]
+  /** Informational runtime requirements, e.g. `{ node: ">=20" }`. Never executed. */
+  runtime?: Record<string, string>
+  signatures?: Signature[]
+}
+
+export interface InspectResult {
+  descriptor: Descriptor
+  stats: { files: number; dirs: number; symlinks: number; bytes: number }
+  profile: string
+}
+
+export type Authenticity = 'unsigned' | 'signed_untrusted' | { trusted: { key: string } }
+
+export interface VerifyResult {
+  snapshot: Id
+  objectsChecked: number
+  integrity: 'passed'
+  authenticity: Authenticity
+}
+
+export interface RestoreOptions extends StoreOptions, TrustOptions {
+  /** Replace an existing output directory atomically. */
+  replace?: boolean
+}
+
+export interface RestoreResult {
+  snapshot: Id
+  files: number
+  bytes: number
+  elapsedMs: number
+  authenticity: Authenticity
+}
+
+export interface PathChange {
+  path: string
+  change: 'added' | 'removed' | 'modified' | 'metadata'
+}
+
+export interface DiffResult {
+  changes: PathChange[]
+  newBytes: number
+  newBlobs: number
+  sharedBytes: number
+}
+
+export interface ExportOptions extends StoreOptions {
+  /** Snapshots the consumer already has; their content is omitted, producing a `.snap.delta`. */
+  bases?: string[]
+}
+
+export interface ExportResult {
+  snapshot: Id
+  bytes: number
+  objects: number
+  omittedObjects: number
+  complete: boolean
+}
+
+export interface ImportResult {
+  snapshot: Id
+  objects: number
+  storedBytes: number
+  fetchedBytes: number
+  importedBytes: number
+}
+
+export interface PushOptions extends StoreOptions {
+  /** Atomically make the snapshot the destination's current release. */
+  activate?: boolean
+  /** Retry transient transport failures, resuming the transfer (default `true`). */
+  retry?: boolean
+}
+
+export interface PullOptions extends StoreOptions, TrustOptions {
+  /** Permit plain `http://` sources. Default `false`. */
+  allowHttp?: boolean
+}
+
+export interface TransferResult {
+  snapshot: Id
+  artifactBytes: number
+  reusedBytes: number
+  missingBytes: number
+  objectsSent: number
+  payloadBytes: number
+  manifestBytes: number
+  protocolBytes: number
+  upToDate: boolean
+  activated: boolean
+  elapsedMs: number
+}
+
+export interface ActivateResult {
+  snapshot: Id
+  previous: Id | null
+  materialized: boolean
+  elapsedMs: number
+}
+
+export interface HistoryResult {
+  /** `time` is seconds since the Unix epoch. */
+  history: { time: number; event: string; snapshot: Id }[]
+  refs: { name: string; snapshot: Id }[]
+}
+
+export interface GcOptions extends StoreOptions {
+  dryRun?: boolean
+  /** Retain only the most recent N unpinned snapshots before collecting. */
+  keepLast?: number
+}
+
+export interface GcResult {
+  snapshotsRemoved: number
+  objectsRemoved: number
+  bytesRemoved: number
+  manifestsRemoved: number
+  objectsRetained: number
+  tempFilesRemoved: number
+}
+
+/** Error raised by every operation. `code` is stable across releases. */
+export declare class WebSnapError extends Error {
+  code:
+    | 'WEBSNAP_IO'
+    | 'WEBSNAP_INVALID_INPUT'
+    | 'WEBSNAP_NOT_FOUND'
+    | 'WEBSNAP_INTEGRITY'
+    | 'WEBSNAP_LIMIT'
+    | 'WEBSNAP_UNSUPPORTED'
+    | 'WEBSNAP_AUTHENTICATION'
+    | 'WEBSNAP_PROTOCOL'
+    | 'WEBSNAP_TRANSPORT'
+    | 'WEBSNAP_CONFLICT'
+    | 'WEBSNAP_CANCELLED'
+}
+
+/** Creates a snapshot of a directory. */
+export declare function pack(dir: string, options?: PackOptions): Promise<PackResult>
+/** Describes a retained snapshot. `snapshot` is a reference name, identity or unique prefix. */
+export declare function inspect(snapshot: string, options?: StoreOptions): Promise<InspectResult>
+/** Verifies every object of a retained snapshot and applies the trust policy. */
+export declare function verify(snapshot: string, options?: StoreOptions & TrustOptions): Promise<VerifyResult>
+/** Reconstructs a snapshot into a directory atomically, verifying all content. */
+export declare function restore(snapshot: string, output: string, options?: RestoreOptions): Promise<RestoreResult>
+/** Compares two retained snapshots. */
+export declare function diff(oldSnapshot: string, newSnapshot: string, options?: StoreOptions): Promise<DiffResult>
+/** Writes a portable `.snap` bundle, or a `.snap.delta` when `bases` is given. */
+export declare function exportBundle(snapshot: string, output: string, options?: ExportOptions): Promise<ExportResult>
+/** Imports a `.snap` or `.snap.delta` bundle, verifying every object. */
+export declare function importBundle(file: string, options?: StoreOptions & TrustOptions): Promise<ImportResult>
+/** Sends a snapshot to a release root: a local directory or `ssh://host/path`. */
+export declare function push(snapshot: string, destination: string, options?: PushOptions): Promise<TransferResult>
+/** Fetches a snapshot from a release root, or a published bundle at an `https://` URL. */
+export declare function pull(source: string, snapshot?: string | null, options?: PullOptions): Promise<TransferResult>
+/** Activates a retained release of a local release root; by default the previous one. */
+export declare function rollback(root: string, snapshot?: string | null, options?: StoreOptions): Promise<ActivateResult>
+/** Names a retained snapshot. */
+export declare function tag(name: string, snapshot: string, options?: StoreOptions): Promise<{ name: string; snapshot: Id }>
+/** Lists snapshot history and references. */
+export declare function history(options?: StoreOptions): Promise<HistoryResult>
+/** Removes content that no retained snapshot references. */
+export declare function gc(options?: GcOptions): Promise<GcResult>
+/** Library version. */
+export declare function version(): string

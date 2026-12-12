@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/websnap-core", "crates/websnap-cli", "benchmarks"]
+members = [
+    "crates/websnap-core",
+    "crates/websnap-cli",
+    "crates/websnap-node",
+    "benchmarks",
+]
 
 [workspace.package]
 version = "0.1.0"
