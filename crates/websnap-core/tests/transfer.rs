@@ -449,6 +449,7 @@ fn activation_builds_the_release_while_objects_arrive() {
     assert!(dst.verify_all(false).unwrap().corrupt.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn previous_link_names_the_replaced_release_and_is_never_recycled() {
     let t = TempDir::new("previous");
