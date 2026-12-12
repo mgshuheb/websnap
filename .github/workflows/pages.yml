@@ -30,6 +30,8 @@ jobs:
           mkdir _site
           cp -R site/index.html site/how-it-works.html site/benchmarks.html \
             site/integrations.html site/security.html site/assets site/fonts _site/
+          mkdir _site/video
+          cp site/video/*.mp4 site/video/*.webm site/video/*.png site/video/recording.json _site/video/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
