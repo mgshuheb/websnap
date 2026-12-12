@@ -53,6 +53,13 @@ test('incremental push to a release root, then rollback', async () => {
   const site = path.join(root, 'site')
   app(src)
   const a = await ws.pack(src, { store })
+  if (process.platform === 'win32') {
+    // Atomic activation needs POSIX symlink semantics and is refused up front.
+    await assert.rejects(ws.push(a.snapshot, site, { store, activate: true }), { code: 'WEBSNAP_UNSUPPORTED' })
+    const r = await ws.push(a.snapshot, site, { store })
+    assert.equal(r.upToDate, false, 'nothing was transferred by the refused push')
+    return
+  }
   const first = await ws.push(a.snapshot, site, { store, activate: true })
   assert.equal(first.activated, true)
   assert.equal(fs.readlinkSync(path.join(site, 'current')).includes(a.snapshot.slice(3)), true)

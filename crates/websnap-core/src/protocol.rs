@@ -59,6 +59,9 @@ pub enum Message {
     Offer {
         descriptor: String,
         activate: bool,
+        /// Reference name the receiver should point at the snapshot once it
+        /// is complete.
+        name: Option<String>,
     },
     /// Initiator asks the peer to act as sender for a snapshot.
     Request {
@@ -145,8 +148,12 @@ impl Message {
                 (2, Value::Array(h.codecs.iter().map(|c| Value::Uint(*c as u64)).collect())),
                 (3, Value::Text(h.agent.clone())),
             ]),
-            Message::Offer { descriptor, activate } => {
-                Value::Map(vec![(0, Value::Text(descriptor.clone())), (1, Value::Bool(*activate))])
+            Message::Offer { descriptor, activate, name } => {
+                let mut m = vec![(0, Value::Text(descriptor.clone())), (1, Value::Bool(*activate))];
+                if let Some(n) = name {
+                    m.push((2, Value::Text(n.clone())));
+                }
+                Value::Map(m)
             }
             Message::Request { snapshot } => Value::Map(vec![(0, Value::Text(snapshot.clone()))]),
             Message::Status { status, bases } => {
@@ -207,9 +214,11 @@ impl Message {
                 codecs: m.required(2)?.into_array()?.iter().filter_map(|c| codec(c).ok()).collect(),
                 agent: m.required(3)?.into_text()?,
             }),
-            FrameType::Offer => {
-                Message::Offer { descriptor: m.required(0)?.into_text()?, activate: m.required(1)?.as_bool()? }
-            }
+            FrameType::Offer => Message::Offer {
+                descriptor: m.required(0)?.into_text()?,
+                activate: m.required(1)?.as_bool()?,
+                name: m.optional(2).map(|v| v.into_text()).transpose()?,
+            },
             FrameType::Request => Message::Request { snapshot: m.required(0)?.into_text()? },
             FrameType::Status => Message::Status {
                 status: match m.required(0)?.as_uint()? {

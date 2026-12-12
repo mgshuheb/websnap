@@ -658,7 +658,8 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
         Command::Push { snapshot, destination, activate } => {
             let store = open_store(g, Access::Shared, true)?;
             let id = store.resolve(&snapshot)?;
-            let r = with_retries(out, || transfer_push(g, &store, &id, &destination, activate))?;
+            let send = remote::send_options(&store, &snapshot, &id, activate);
+            let r = with_retries(out, || transfer_push(g, &store, &id, &destination, &send))?;
             emit_sync(out, &r);
         }
         Command::Pull { source, snapshot, trust, allow_http }
@@ -796,8 +797,14 @@ fn entry_line(e: &websnap_core::manifest::Entry) -> String {
     }
 }
 
-fn transfer_push(g: &Global, store: &Store, id: &ObjectId, dest: &str, activate: bool) -> Result<SyncReport, Error> {
-    remote::push_to(store, id, dest, activate, &store_opts(g, true))
+fn transfer_push(
+    g: &Global,
+    store: &Store,
+    id: &ObjectId,
+    dest: &str,
+    send: &sync::SendOptions,
+) -> Result<SyncReport, Error> {
+    remote::push_to(store, id, dest, send, &store_opts(g, true))
 }
 
 fn transfer_pull(

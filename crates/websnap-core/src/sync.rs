@@ -56,6 +56,21 @@ impl SyncReport {
     }
 }
 
+/// What a sender asks of the receiver.
+#[derive(Debug, Clone, Default)]
+pub struct SendOptions {
+    /// Publish the snapshot as the receiver's current release.
+    pub activate: bool,
+    /// Point this reference name at the snapshot on the receiver.
+    pub name: Option<String>,
+}
+
+impl From<bool> for SendOptions {
+    fn from(activate: bool) -> Self {
+        SendOptions { activate, name: None }
+    }
+}
+
 /// Policy applied by a receiving store.
 #[derive(Debug, Clone, Default)]
 pub struct ReceiveOptions {
@@ -105,11 +120,11 @@ pub fn push<R: Read, W: Write>(
     conn: &mut Conn<R, W>,
     store: &Store,
     snapshot: &ObjectId,
-    activate: bool,
+    opts: impl Into<SendOptions>,
 ) -> Result<SyncReport> {
     let start = Instant::now();
     handshake(conn)?;
-    let mut report = run_sender(conn, store, snapshot, activate)?;
+    let mut report = run_sender(conn, store, snapshot, &opts.into())?;
     report.finish(&conn.stats, start);
     Ok(report)
 }
@@ -140,7 +155,9 @@ pub fn serve<R: Read, W: Write>(conn: &mut Conn<R, W>, store: &Store, opts: &Rec
         match conn.recv()? {
             Message::Request { snapshot } => {
                 let id = store.resolve(&snapshot)?;
-                run_sender(conn, store, &id, false)
+                // A request by reference name names the snapshot on the receiver too.
+                let name = store.get_ref(&snapshot).ok().flatten().filter(|r| *r == id).map(|_| snapshot);
+                run_sender(conn, store, &id, &SendOptions { activate: false, name })
             }
             first @ Message::Offer { .. } => run_receiver(conn, store, first, opts),
             other => Err(unexpected("Offer or Request", &other)),
@@ -162,7 +179,7 @@ fn run_sender<R: Read, W: Write>(
     conn: &mut Conn<R, W>,
     store: &Store,
     snapshot: &ObjectId,
-    activate: bool,
+    opts: &SendOptions,
 ) -> Result<SyncReport> {
     let desc = store.get_descriptor(snapshot)?;
     let manifest_bytes = store.get_manifest_bytes(&desc.manifest)?;
@@ -170,7 +187,7 @@ fn run_sender<R: Read, W: Write>(
     let blobs: std::collections::HashMap<ObjectId, u64> = manifest.unique_blobs().into_iter().collect();
     let mut report = SyncReport { snapshot: *snapshot, artifact_bytes: manifest.stats().bytes, ..Default::default() };
 
-    conn.send(&Message::Offer { descriptor: desc.to_json(), activate })?;
+    conn.send(&Message::Offer { descriptor: desc.to_json(), activate: opts.activate, name: opts.name.clone() })?;
     match conn.recv()? {
         Message::Status { status: Status::Complete, .. } => {
             report.up_to_date = true;
@@ -310,9 +327,12 @@ fn run_receiver<R: Read, W: Write>(
     first: Message,
     opts: &ReceiveOptions,
 ) -> Result<SyncReport> {
-    let Message::Offer { descriptor, activate } = first else {
+    let Message::Offer { descriptor, activate, name } = first else {
         return Err(unexpected("Offer", &first));
     };
+    if let Some(n) = &name {
+        crate::store::validate_ref_name(n)?;
+    }
     let desc = Descriptor::from_json(descriptor.as_bytes())?;
     let auth = sign::check(&desc.snapshot, &desc.signatures, &opts.trusted_keys)?;
     if (opts.require_signature || !opts.trusted_keys.is_empty()) && !matches!(auth, Authenticity::Trusted { .. }) {
@@ -320,6 +340,14 @@ fn run_receiver<R: Read, W: Write>(
     }
     if activate && opts.release_root.is_none() {
         return Err(Error::Unsupported("this receiver is not configured with a release root".into()));
+    }
+    if activate && !cfg!(unix) {
+        // Fail before transferring anything rather than after.
+        return Err(Error::Unsupported(
+            "atomic release activation requires POSIX symlink semantics; push without activation and use \
+             `websnap restore --replace` on Windows"
+                .into(),
+        ));
     }
     let mut report = SyncReport { snapshot: desc.snapshot, artifact_bytes: desc.size, ..Default::default() };
 
@@ -331,7 +359,7 @@ fn run_receiver<R: Read, W: Write>(
         report.up_to_date = true;
         report.reused_bytes = desc.size;
         merge_signatures(store, &desc)?;
-        return finish_receiver(conn, store, &desc, activate, opts, report);
+        return finish_receiver(conn, store, &desc, activate, name.as_deref(), opts, report);
     }
 
     let manifest = if store.has_manifest(&desc.manifest) {
@@ -436,7 +464,7 @@ fn run_receiver<R: Read, W: Write>(
     store.put_descriptor(&desc)?;
     store.record_history(&desc.snapshot, "receive")?;
     store.end_transfer(&desc.manifest)?;
-    finish_receiver(conn, store, &desc, activate, opts, report)
+    finish_receiver(conn, store, &desc, activate, name.as_deref(), opts, report)
 }
 
 /// Keeps signatures from both the stored and the offered descriptor.
@@ -459,9 +487,13 @@ fn finish_receiver<R: Read, W: Write>(
     store: &Store,
     desc: &Descriptor,
     activate: bool,
+    name: Option<&str>,
     opts: &ReceiveOptions,
     mut report: SyncReport,
 ) -> Result<SyncReport> {
+    if let Some(n) = name {
+        store.set_ref(n, &desc.snapshot)?;
+    }
     if activate {
         let root = ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer"));
         root.activate(store, &desc.snapshot, true)?;
@@ -478,8 +510,9 @@ pub fn push_local(
     dst: &Store,
     snapshot: &ObjectId,
     opts: &ReceiveOptions,
-    activate: bool,
+    send: impl Into<SendOptions>,
 ) -> Result<SyncReport> {
+    let send = send.into();
     let (r1, w1) = std::io::pipe().map_err(|e| Error::Transport(format!("creating pipe: {e}")))?;
     let (r2, w2) = std::io::pipe().map_err(|e| Error::Transport(format!("creating pipe: {e}")))?;
     std::thread::scope(|s| {
@@ -488,7 +521,7 @@ pub fn push_local(
             serve(&mut conn, dst, opts)
         });
         let mut conn = Conn::new(r2, std::io::BufWriter::with_capacity(1 << 20, w1));
-        let res = push(&mut conn, src, snapshot, activate);
+        let res = push(&mut conn, src, snapshot, send);
         drop(conn);
         let server_res = server.join().map_err(|_| Error::Protocol("receiver panicked".into()))?;
         match (res, server_res) {

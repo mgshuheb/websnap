@@ -18,7 +18,10 @@ fn restore_of_pack_is_identity() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(src.join("bin/run"), fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("../index.html", src.join("assets/index-link")).unwrap();
-        // Non-UTF-8 file name.
+    }
+    // Non-UTF-8 file name (APFS only accepts UTF-8 names).
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
         use std::os::unix::ffi::OsStrExt;
         fs::write(src.join(std::ffi::OsStr::from_bytes(b"latin1-\xe9.txt")), b"x").unwrap();
     }

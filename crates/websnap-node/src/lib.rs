@@ -393,13 +393,16 @@ pub fn push(
         let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let id = store.resolve(&snapshot)?;
-        let activate = o.bool("activate", false)?;
+        let mut send = remote::send_options(&store, &snapshot, &id, o.bool("activate", false)?);
+        if let Some(name) = o.str("name")? {
+            send.name = Some(name);
+        }
         let sopts = o.store_options()?;
         let retry = o.bool("retry", true)?;
         let r = if retry {
-            remote::with_retries(|_, _, _| {}, || remote::push_to(&store, &id, &destination, activate, &sopts))?
+            remote::with_retries(|_, _, _| {}, || remote::push_to(&store, &id, &destination, &send, &sopts))?
         } else {
-            remote::push_to(&store, &id, &destination, activate, &sopts)?
+            remote::push_to(&store, &id, &destination, &send, &sopts)?
         };
         Ok(to_value(&r))
     })

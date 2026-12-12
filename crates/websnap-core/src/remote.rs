@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::deploy::ReleaseRoot;
 use crate::ssh::{SshOptions, SshSession, SshTarget};
 use crate::store::{Access, StoreOptions};
-use crate::sync::{self, ReceiveOptions, SyncReport};
+use crate::sync::{self, ReceiveOptions, SendOptions, SyncReport};
 use crate::{Error, ObjectId, Result, Store};
 
 /// The store used when none is configured: `$WEBSNAP_STORE`, else the
@@ -40,12 +40,12 @@ pub fn is_ssh(dest: &str) -> bool {
         || (!cfg!(windows) && !Path::new(dest).exists() && dest.contains(':') && !dest.contains("://"))
 }
 
-/// Sends a snapshot to a release root, optionally activating it.
-pub fn push_to(store: &Store, id: &ObjectId, dest: &str, activate: bool, opts: &StoreOptions) -> Result<SyncReport> {
+/// Sends a snapshot to a release root, optionally activating and naming it.
+pub fn push_to(store: &Store, id: &ObjectId, dest: &str, send: &SendOptions, opts: &StoreOptions) -> Result<SyncReport> {
     if is_ssh(dest) {
         let target = SshTarget::parse(dest)?;
         let (session, mut conn) = SshSession::connect(&target, &SshOptions::default())?;
-        let res = sync::push(&mut conn, store, id, activate);
+        let res = sync::push(&mut conn, store, id, send.clone());
         session.finish(conn, res)
     } else {
         let root = Path::new(dest);
@@ -59,7 +59,7 @@ pub fn push_to(store: &Store, id: &ObjectId, dest: &str, activate: bool, opts: &
         // sender ends the transfer.
         let dst = rr.open_store(Access::Shared, StoreOptions { control: Default::default(), ..opts.clone() })?;
         let ropts = ReceiveOptions { release_root: Some(root.to_path_buf()), ..Default::default() };
-        sync::push_local(store, &dst, id, &ropts, activate)
+        sync::push_local(store, &dst, id, &ropts, send.clone())
     }
 }
 
@@ -83,6 +83,13 @@ pub fn pull_from(
         let id = src.resolve(spec)?;
         sync::push_local(&src, store, &id, recv, false)
     }
+}
+
+/// The send options for pushing `spec`: when it is a reference name, the
+/// destination gets the same reference.
+pub fn send_options(store: &Store, spec: &str, id: &ObjectId, activate: bool) -> SendOptions {
+    let name = store.get_ref(spec).ok().flatten().filter(|r| r == id).map(|_| spec.to_string());
+    SendOptions { activate, name }
 }
 
 /// Retries transient transport failures with bounded exponential backoff and

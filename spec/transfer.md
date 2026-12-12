@@ -15,7 +15,7 @@ payload          canonical CBOR map (spec/snapshot.md §2)
 | Type | Name     | Payload keys                                                    |
 |------|----------|-----------------------------------------------------------------|
 | 1    | Hello    | 0 version, 1 max frame bytes, 2 codec ids, 3 agent string       |
-| 2    | Offer    | 0 descriptor JSON, 1 activate (bool)                            |
+| 2    | Offer    | 0 descriptor JSON, 1 activate (bool), ? 2 reference name        |
 | 3    | Request  | 0 snapshot reference (text)                                     |
 | 4    | Status   | 0: 0 complete, 1 need manifest, 2 have manifest; 1 base manifests |
 | 5    | Manifest | 0 codec, 1 raw length, 2 payload, ? 3 base manifest             |
@@ -37,6 +37,11 @@ equal; both sides must support raw and zstd.
 The initiator then sends either `Offer` (it is the sender, as in `push`) or
 `Request` (it wants the peer to send, as in `pull`, after which the peer
 sends `Offer`).
+
+An `Offer` may carry a reference name (same rules as store reference names).
+The receiver validates it before the transfer and points the reference at the
+snapshot only after the snapshot is complete and verified. A sender answering
+a `Request` for a reference name offers that name.
 
 ```
 sender                                  receiver

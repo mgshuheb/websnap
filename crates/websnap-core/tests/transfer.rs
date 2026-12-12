@@ -138,7 +138,7 @@ fn receiver_rejects_malicious_sender() {
             }))
             .unwrap();
             let _ = c.recv();
-            c.send(&Message::Offer { descriptor: desc.to_json(), activate: false }).unwrap();
+            c.send(&Message::Offer { descriptor: desc.to_json(), activate: false, name: None }).unwrap();
             let _ = c.recv(); // status
             c.send(&Message::Manifest {
                 codec: websnap_core::codec::Codec::Raw,
@@ -243,4 +243,34 @@ fn manifest_is_sent_as_delta_against_a_held_release() {
     let second = sync::push_local(&src, &dst, &m2.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
     assert!(second.manifest_bytes * 20 < first.manifest_bytes, "{} vs {}", second.manifest_bytes, first.manifest_bytes);
     assert_eq!(dst.get_manifest(&dst.get_descriptor(&m2.snapshot_id()).unwrap().manifest).unwrap(), m2);
+}
+
+#[test]
+fn references_follow_transfers() {
+    let t = TempDir::new("sync-refs");
+    let src = store_at(&t.join("src"));
+    let dst = store_at(&t.join("dst"));
+    sample_app(&t.join("v1"), 1);
+    let (m, _) = create_snapshot(&src, &t.join("v1"), &PackOptions::default()).unwrap();
+    src.set_ref("web", &m.snapshot_id()).unwrap();
+    let send = websnap_core::remote::send_options(&src, "web", &m.snapshot_id(), false);
+    assert_eq!(send.name.as_deref(), Some("web"));
+    sync::push_local(&src, &dst, &m.snapshot_id(), &ReceiveOptions::default(), send).unwrap();
+    assert_eq!(dst.get_ref("web").unwrap(), Some(m.snapshot_id()));
+
+    // Pulling by reference names the snapshot locally as well.
+    let back = store_at(&t.join("back"));
+    let (r1, w1) = std::io::pipe().unwrap();
+    let (r2, w2) = std::io::pipe().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| sync::serve(&mut Conn::new(r1, w2), &dst, &ReceiveOptions::default()));
+        sync::pull(&mut Conn::new(r2, w1), &back, "web", &ReceiveOptions::default()).unwrap();
+    });
+    assert_eq!(back.get_ref("web").unwrap(), Some(m.snapshot_id()));
+
+    // An invalid name is rejected before any content is accepted.
+    let bad = sync::SendOptions { activate: false, name: Some("../x".into()) };
+    let other = store_at(&t.join("other"));
+    assert!(sync::push_local(&src, &other, &m.snapshot_id(), &ReceiveOptions::default(), bad).is_err());
+    assert!(!other.has_snapshot(&m.snapshot_id()));
 }

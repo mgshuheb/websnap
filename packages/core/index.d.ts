@@ -147,6 +147,8 @@ export interface ImportResult {
 export interface PushOptions extends StoreOptions {
   /** Atomically make the snapshot the destination's current release. */
   activate?: boolean
+  /** Reference name to set on the destination. Defaults to `snapshot` when that is a reference name. */
+  name?: string
   /** Retry transient transport failures, resuming the transfer (default `true`). */
   retry?: boolean
 }
