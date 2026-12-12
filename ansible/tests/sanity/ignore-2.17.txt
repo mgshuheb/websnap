@@ -1,0 +1,3 @@
+plugins/modules/websnap_push.py validate-modules:missing-gplv3-license
+plugins/modules/websnap_rollback.py validate-modules:missing-gplv3-license
+plugins/modules/websnap_sync.py validate-modules:missing-gplv3-license

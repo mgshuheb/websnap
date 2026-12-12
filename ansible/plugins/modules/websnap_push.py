@@ -37,8 +37,10 @@ options:
     type: path
 attributes:
   check_mode:
+    description: Cannot run in check mode; it would have to send content to know the outcome.
     support: none
   diff_mode:
+    description: Will return details on what has changed when in diff mode.
     support: none
 notes:
   - Signature checks are enforced by the receiving side; pin them there with a forced command (see SECURITY.md).

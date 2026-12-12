@@ -39,8 +39,10 @@ options:
     default: 3
 attributes:
   check_mode:
+    description: Can run in check mode and return changed status prediction without modifying target.
     support: full
   diff_mode:
+    description: Will return details on what has changed when in diff mode.
     support: none
 """
 
