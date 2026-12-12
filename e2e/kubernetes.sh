@@ -36,8 +36,12 @@ fail() {
   "${kc[@]}" get pods -o wide || true
   "${kc[@]}" logs deployment/s3 --tail 20 || true
   for p in $("${kc[@]}" get pods -l app.kubernetes.io/name=websnap -o name 2> /dev/null); do
-    echo "--- $p"
-    "${kc[@]}" logs "$p" --all-containers --tail 30 || true
+    "${kc[@]}" describe "$p" | sed -n '/^Init Containers:/,/^Conditions:/p' || true
+    for c in websnap-init app websnap-follow; do
+      echo "--- $p $c"
+      "${kc[@]}" logs "$p" -c "$c" --tail 30 2>&1 || true
+      "${kc[@]}" logs "$p" -c "$c" --previous --tail 30 2> /dev/null || true
+    done
   done
   exit 1
 }
