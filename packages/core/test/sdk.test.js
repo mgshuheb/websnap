@@ -122,3 +122,34 @@ test('gc reclaims removed content', async () => {
   assert.equal(r.snapshotsRemoved, 1)
   assert.ok(r.objectsRemoved >= 1)
 })
+
+test('progress is reported and AbortSignal cancels', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const events = []
+  const p = await ws.pack(src, { store, onProgress: (e) => events.push(e) })
+  await new Promise((r) => setImmediate(r))
+  assert.ok(events.length >= 1)
+  assert.deepEqual(events.at(-1), { phase: 'pack', done: p.bytes, total: p.bytes })
+
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(ws.restore(p.snapshot, path.join(root, 'out'), { store, signal: ac.signal }), {
+    code: 'WEBSNAP_CANCELLED',
+  })
+  const ac2 = new AbortController()
+  const pending = ws.restore(p.snapshot, path.join(root, 'out2'), {
+    store,
+    signal: ac2.signal,
+    onProgress: () => ac2.abort(),
+  })
+  // Restoring a three-file artifact may finish before the abort lands; both outcomes are valid.
+  try {
+    await pending
+  } catch (e) {
+    assert.equal(e.code, 'WEBSNAP_CANCELLED')
+    assert.equal(fs.existsSync(path.join(root, 'out2')), false)
+  }
+})

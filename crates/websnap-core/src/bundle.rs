@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use crate::cbor::{self, MapReader, Value};
 use crate::codec::{self, Codec};
+use crate::control::Phase;
 use crate::descriptor::Descriptor;
 use crate::id::{ObjectId, domain};
 use crate::manifest::Manifest;
@@ -282,11 +283,14 @@ impl<S: RangeSource> BundleReader<S> {
             .num_threads(8)
             .build()
             .map_err(|e| Error::Unsupported(format!("thread pool: {e}")))?;
+        let control = store.control();
+        control.begin(Phase::Import, wanted.iter().map(|e| e.raw_len).sum());
         let results: Vec<Result<(u64, u64, u64, u64)>> = pool.install(|| {
             use rayon::prelude::*;
             batches
                 .par_iter()
                 .map(|batch| {
+                    control.check()?;
                     let start = batch[0].offset;
                     let end = batch.iter().map(|e| e.offset + e.len).max().unwrap();
                     let data = self.source.read_at(start, end - start)?;
@@ -295,7 +299,9 @@ impl<S: RangeSource> BundleReader<S> {
                         let p = &data[(e.offset - start) as usize..(e.offset - start + e.len) as usize];
                         stored += store.put_encoded_untrusted(&e.id, e.codec, p, e.raw_len)?;
                     }
-                    Ok((batch.len() as u64, stored, end - start, batch.iter().map(|e| e.raw_len).sum::<u64>()))
+                    let raw = batch.iter().map(|e| e.raw_len).sum::<u64>();
+                    control.advance(raw)?;
+                    Ok((batch.len() as u64, stored, end - start, raw))
                 })
                 .collect()
         });

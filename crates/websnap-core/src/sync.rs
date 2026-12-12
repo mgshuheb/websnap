@@ -15,6 +15,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::codec::{self, Codec};
+use crate::control::Phase;
 use crate::deploy::ReleaseRoot;
 use crate::descriptor::Descriptor;
 use crate::id::{ObjectId, domain};
@@ -241,8 +242,13 @@ fn run_sender<R: Read, W: Write>(
                 }
             }
         });
+        let control = store.control();
+        control.begin(Phase::Send, report.missing_bytes);
         for objs in rx {
-            conn.send(&Message::Objects(objs?))?;
+            let objs = objs?;
+            let n: u64 = objs.iter().map(|o| o.raw_len).sum();
+            conn.send(&Message::Objects(objs))?;
+            control.advance(n)?;
         }
         Ok(())
     })?;
@@ -378,13 +384,17 @@ fn run_receiver<R: Read, W: Write>(
     let mut pending: HashSet<ObjectId> = ids.into_iter().collect();
     let expected: std::collections::HashMap<ObjectId, u64> = missing.into_iter().collect();
     // Verify and store each batch on a worker while the next one is read.
+    let expected_total = report.missing_bytes;
     let (tx, rx) = sync_channel::<Vec<WireObject>>(3);
     std::thread::scope(|s| -> Result<()> {
         let worker = s.spawn(move || -> Result<()> {
+            let control = store.control();
+            control.begin(Phase::Receive, expected_total);
             for batch in rx {
                 batch
                     .par_iter()
                     .try_for_each(|o| store.put_encoded_untrusted(&o.id, o.codec, &o.payload, o.raw_len).map(|_| ()))?;
+                control.advance(batch.iter().map(|o| o.raw_len).sum())?;
             }
             Ok(())
         });

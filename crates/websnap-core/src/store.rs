@@ -59,11 +59,13 @@ pub struct StoreOptions {
     /// Wait for the lock instead of failing when the store is busy.
     pub wait: bool,
     pub limits: Limits,
+    /// Cancellation and progress for operations using this store.
+    pub control: crate::control::Control,
 }
 
 impl Default for StoreOptions {
     fn default() -> Self {
-        StoreOptions { durable: true, wait: true, limits: Limits::default() }
+        StoreOptions { durable: true, wait: true, limits: Limits::default(), control: Default::default() }
     }
 }
 
@@ -259,6 +261,10 @@ impl Store {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn control(&self) -> &crate::control::Control {
+        &self.opts.control
     }
 
     pub fn limits(&self) -> &Limits {

@@ -411,3 +411,30 @@ fn reuse_source_is_verified_not_trusted() {
     assert_eq!(scan_id(&out), m2.snapshot_id());
     assert_eq!(fs::read(out.join("assets/vendor.js")).unwrap(), vendor);
 }
+
+#[test]
+fn cancelled_operations_leave_no_partial_output() {
+    use websnap_core::control::{Control, Phase};
+    use websnap_core::store::{Access, StoreOptions};
+    let t = TempDir::new("cancel");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let control = Control::with_progress(move |p| sink.lock().unwrap().push(p));
+    let opts = StoreOptions { control: control.clone(), ..Default::default() };
+    let store = websnap_core::Store::open_with(t.join("s"), Access::Shared, opts).unwrap();
+    let (m, r) = create_snapshot(&store, &src, &PackOptions::default()).unwrap();
+    let last = *seen.lock().unwrap().last().unwrap();
+    assert_eq!((last.phase, last.done, last.total), (Phase::Pack, r.bytes, r.bytes));
+
+    control.cancel();
+    let out = t.join("out");
+    let err = restore(&store, &m, &out, &RestoreOptions::default()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Cancelled);
+    assert!(!out.exists());
+    let leftovers: Vec<_> = fs::read_dir(&t.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(leftovers.len(), 2, "no staging directory remains: {leftovers:?}");
+    sample_app(&src, 2);
+    assert_eq!(create_snapshot(&store, &src, &PackOptions::default()).unwrap_err().kind(), ErrorKind::Cancelled);
+}

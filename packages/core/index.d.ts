@@ -1,11 +1,26 @@
 /** Content identity, `b3:` followed by 64 hex digits. */
 export type Id = string
 
+export interface ProgressEvent {
+  phase: 'pack' | 'restore' | 'send' | 'receive' | 'import'
+  /** Logical content bytes processed in this phase. */
+  done: number
+  /** Logical content bytes this phase will process. */
+  total: number
+}
+
 export interface StoreOptions {
   /** Content store directory. Defaults to `$WEBSNAP_STORE`, then the per-user cache directory. */
   store?: string
   /** Sync data to disk before publishing snapshots (default `true`). */
   fsync?: boolean
+  /** Called with progress at most every 100 ms and at phase boundaries. */
+  onProgress?: (event: ProgressEvent) => void
+  /**
+   * Cancels the operation. It stops at the next file or object boundary and
+   * rejects with code `WEBSNAP_CANCELLED`; stores and outputs keep their previous state.
+   */
+  signal?: AbortSignal
 }
 
 export interface TrustOptions {

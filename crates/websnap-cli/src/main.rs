@@ -42,6 +42,9 @@ struct Global {
     /// Skip fsync. Faster, but a power loss may lose recently written data
     #[arg(long, global = true)]
     no_fsync: bool,
+    /// Report progress on stderr as JSON lines ({"phase","done","total"})
+    #[arg(long, global = true)]
+    progress: bool,
 }
 
 #[derive(Subcommand)]
@@ -263,7 +266,13 @@ fn store_dir(g: &Global) -> PathBuf {
 }
 
 fn store_opts(g: &Global, wait: bool) -> StoreOptions {
-    StoreOptions { durable: !g.no_fsync, wait, ..Default::default() }
+    let control = websnap_core::control::Control::new();
+    if g.progress {
+        control.set_throttled_progress(std::time::Duration::from_millis(200), |p| {
+            eprintln!("{}", json!(p));
+        });
+    }
+    StoreOptions { durable: !g.no_fsync, wait, control, ..Default::default() }
 }
 
 fn open_store(g: &Global, access: Access, wait: bool) -> Result<Store, Error> {

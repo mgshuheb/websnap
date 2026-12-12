@@ -4,18 +4,36 @@ const native = require('./binding.js')
 
 const CODE = /^\[websnap:([a-z_]+)\] /
 
-/** Rewrites native errors so they carry a stable `code`, e.g. `WEBSNAP_INTEGRITY`. */
-function wrap(fn) {
+/**
+ * Adapts a native operation taking `arity` positional arguments followed by
+ * options. `onProgress` and `signal` are split off the options and passed
+ * natively; errors are rewritten to carry a stable `code`.
+ */
+function wrap(fn, arity) {
   return async function websnapCall(...args) {
+    const positional = args.slice(0, arity)
+    while (positional.length < arity) positional.push(undefined)
+    const { onProgress, signal, ...options } = args[arity] ?? {}
+    if (onProgress !== undefined && typeof onProgress !== 'function') {
+      throw new WebSnapError('option `onProgress` must be a function', 'WEBSNAP_INVALID_INPUT')
+    }
+    let token = null
+    let detach = () => {}
+    if (signal) {
+      if (signal.aborted) throw new WebSnapError('operation cancelled', 'WEBSNAP_CANCELLED')
+      token = new native.CancelToken()
+      const abort = () => token.cancel()
+      signal.addEventListener('abort', abort, { once: true })
+      detach = () => signal.removeEventListener('abort', abort)
+    }
     try {
-      return await fn(...args)
+      return await fn(...positional, options, onProgress ?? null, token)
     } catch (err) {
       const m = err && typeof err.message === 'string' && CODE.exec(err.message)
-      if (m) {
-        const e = new WebSnapError(err.message.slice(m[0].length), 'WEBSNAP_' + m[1].toUpperCase())
-        throw e
-      }
+      if (m) throw new WebSnapError(err.message.slice(m[0].length), 'WEBSNAP_' + m[1].toUpperCase())
       throw err
+    } finally {
+      detach()
     }
   }
 }
@@ -28,10 +46,24 @@ class WebSnapError extends Error {
   }
 }
 
-const ops = ['pack', 'inspect', 'verify', 'restore', 'diff', 'exportBundle', 'importBundle', 'push', 'pull', 'rollback', 'tag', 'history', 'gc']
+const ops = {
+  pack: 1,
+  inspect: 1,
+  verify: 1,
+  restore: 2,
+  diff: 2,
+  exportBundle: 2,
+  importBundle: 1,
+  push: 2,
+  pull: 2,
+  rollback: 2,
+  tag: 2,
+  history: 0,
+  gc: 0,
+}
 
-for (const name of ops) {
-  module.exports[name] = wrap(native[name])
+for (const [name, arity] of Object.entries(ops)) {
+  module.exports[name] = wrap(native[name], arity)
 }
 module.exports.version = native.version
 module.exports.WebSnapError = WebSnapError

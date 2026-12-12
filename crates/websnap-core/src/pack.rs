@@ -8,6 +8,7 @@ use std::time::{Instant, SystemTime};
 use rayon::prelude::*;
 
 use crate::chunk::Profile;
+use crate::control::Phase;
 use crate::descriptor::Descriptor;
 use crate::manifest::{ChunkRef, Entry, EntryKind, Manifest, validate_symlink};
 use crate::store::{Compression, Store};
@@ -135,6 +136,9 @@ fn build(store: Option<&Store>, dir: &Path, opts: &PackOptions) -> Result<(Manif
         return Err(Error::LimitExceeded(format!("{} entries; limit is {}", items.len(), limits.max_entries)));
     }
 
+    let control = store.map(|s| s.control().clone()).unwrap_or_default();
+    let total = items.iter().map(|i| if let Source::File { size, .. } = i.source { size } else { 0 }).sum();
+    control.begin(Phase::Pack, total);
     let results: Vec<Result<(Entry, FileStats)>> = items
         .par_iter()
         .map(|item| {
@@ -142,7 +146,9 @@ fn build(store: Option<&Store>, dir: &Path, opts: &PackOptions) -> Result<(Manif
                 Source::Dir => (EntryKind::Dir, FileStats::default()),
                 Source::Symlink(t) => (EntryKind::Symlink { target: t.clone() }, FileStats::default()),
                 Source::File { size, executable } => {
+                    control.check()?;
                     let (content, chunks, size, stats) = pack_file(store, &item.abs, *size, opts)?;
+                    control.advance(size)?;
                     (EntryKind::File { executable: *executable, size, content, chunks }, stats)
                 }
             };

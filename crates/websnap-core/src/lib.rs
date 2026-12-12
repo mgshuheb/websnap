@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod cbor;
 pub mod chunk;
 pub mod codec;
+pub mod control;
 pub mod deploy;
 pub mod descriptor;
 pub mod diff;

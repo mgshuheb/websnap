@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+use crate::control::Phase;
 use crate::manifest::{Entry, EntryKind, Manifest};
 use crate::store::{Store, sync_dir, sync_filesystem};
 use crate::{Error, ObjectId, Result};
@@ -149,11 +150,14 @@ fn materialize_with(store: &Store, manifest: &Manifest, dest: &Path, reuse: Opti
     // Where the whole filesystem can be flushed with one call, files are not
     // synced individually.
     let per_file_sync = store.durable() && !cfg!(target_os = "linux");
-    manifest
-        .entries
-        .par_iter()
-        .filter(|e| matches!(e.kind, EntryKind::File { .. }))
-        .try_for_each(|e| write_file(store, e, dest, per_file_sync, reuse))?;
+    let control = store.control();
+    control.begin(Phase::Restore, manifest.stats().bytes);
+    manifest.entries.par_iter().try_for_each(|e| {
+        let EntryKind::File { size, .. } = e.kind else { return Ok(()) };
+        control.check()?;
+        write_file(store, e, dest, per_file_sync, reuse)?;
+        control.advance(size)
+    })?;
     for e in &manifest.entries {
         if let EntryKind::Symlink { target } = &e.kind {
             make_symlink(target, &join(dest, e)?, e)?;

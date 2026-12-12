@@ -55,7 +55,9 @@ pub fn push_to(store: &Store, id: &ObjectId, dest: &str, activate: bool, opts: &
             source: e,
         })?;
         let rr = ReleaseRoot::new(root);
-        let dst = rr.open_store(Access::Shared, opts.clone())?;
+        // The destination reports no progress of its own; cancelling the
+        // sender ends the transfer.
+        let dst = rr.open_store(Access::Shared, StoreOptions { control: Default::default(), ..opts.clone() })?;
         let ropts = ReceiveOptions { release_root: Some(root.to_path_buf()), ..Default::default() };
         sync::push_local(store, &dst, id, &ropts, activate)
     }
@@ -77,7 +79,7 @@ pub fn pull_from(
         session.finish(conn, res)
     } else {
         let rr = ReleaseRoot::new(source);
-        let src = rr.open_store(Access::Shared, opts.clone())?;
+        let src = rr.open_store(Access::Shared, StoreOptions { control: Default::default(), ..opts.clone() })?;
         let id = src.resolve(spec)?;
         sync::push_local(&src, store, &id, recv, false)
     }

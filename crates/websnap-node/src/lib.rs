@@ -6,8 +6,10 @@
 use std::path::{Path, PathBuf};
 
 use napi::bindgen_prelude::*;
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 use serde_json::{Map, Value, json};
+use websnap_core::control::{Control, Progress};
 use websnap_core::deploy::ReleaseRoot;
 use websnap_core::sign::{SecretKey, TrustPolicy};
 use websnap_core::store::{Access, GcOptions, StoreOptions};
@@ -82,15 +84,62 @@ fn camel(v: Value) -> Value {
     }
 }
 
+/// A progress report delivered to JavaScript.
+#[napi(object)]
+pub struct ProgressEvent {
+    /// `pack`, `restore`, `send`, `receive` or `import`.
+    pub phase: String,
+    /// Logical bytes processed in this phase.
+    pub done: f64,
+    /// Logical bytes this phase will process.
+    pub total: f64,
+}
+
+type ProgressFn = ThreadsafeFunction<ProgressEvent, (), ProgressEvent, Status, false>;
+
+/// Cancels the operations it is passed to. Created by the JavaScript wrapper
+/// from an `AbortSignal`.
+#[napi]
+pub struct CancelToken {
+    control: Control,
+}
+
+#[napi]
+impl CancelToken {
+    #[napi(constructor)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> CancelToken {
+        CancelToken { control: Control::new() }
+    }
+
+    #[napi]
+    pub fn cancel(&self) {
+        self.control.cancel();
+    }
+}
+
+/// Builds the control for one call: cancellation from `token` and progress,
+/// throttled to one report per 100 ms plus phase boundaries and completion.
+fn control(progress: Option<ProgressFn>, token: Option<&CancelToken>) -> Control {
+    let c = token.map(|t| t.control.clone()).unwrap_or_default();
+    if let Some(f) = progress {
+        c.set_throttled_progress(std::time::Duration::from_millis(100), move |p: Progress| {
+            let phase = serde_json::to_value(p.phase).ok().and_then(|v| v.as_str().map(str::to_owned));
+            let ev = ProgressEvent { phase: phase.unwrap_or_default(), done: p.done as f64, total: p.total as f64 };
+            f.call(ev, ThreadsafeFunctionCallMode::NonBlocking);
+        });
+    }
+    c
+}
+
 /// Options shared by every call.
-#[derive(Default)]
-struct Opts(Map<String, Value>);
+struct Opts(Map<String, Value>, Control);
 
 impl Opts {
-    fn new(v: Option<Value>) -> websnap_core::Result<Opts> {
+    fn new(v: Option<Value>, control: Control) -> websnap_core::Result<Opts> {
         match v {
-            None | Some(Value::Null) => Ok(Opts::default()),
-            Some(Value::Object(m)) => Ok(Opts(m)),
+            None | Some(Value::Null) => Ok(Opts(Map::new(), control)),
+            Some(Value::Object(m)) => Ok(Opts(m, control)),
             Some(_) => Err(Error::InvalidArgument("options must be an object".into())),
         }
     }
@@ -133,7 +182,7 @@ impl Opts {
         }
     }
     fn store_options(&self) -> websnap_core::Result<StoreOptions> {
-        Ok(StoreOptions { durable: self.bool("fsync", true)?, ..Default::default() })
+        Ok(StoreOptions { durable: self.bool("fsync", true)?, control: self.1.clone(), ..Default::default() })
     }
     fn store(&self, access: Access) -> websnap_core::Result<Store> {
         let dir = self.str("store")?.map(PathBuf::from).unwrap_or_else(remote::default_store_dir);
@@ -150,9 +199,15 @@ fn to_value<T: serde::Serialize>(v: &T) -> Value {
 
 /// Creates a snapshot of `dir`.
 #[napi(ts_return_type = "Promise<PackResult>")]
-pub fn pack(dir: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn pack(
+    dir: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let opts = PackOptions {
             exclude: o.strs("exclude")?,
@@ -194,9 +249,15 @@ pub fn pack(dir: String, options: Option<Value>) -> AsyncTask<Work> {
 
 /// Describes a retained snapshot.
 #[napi(ts_return_type = "Promise<InspectResult>")]
-pub fn inspect(snapshot: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn inspect(
+    snapshot: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let id = store.resolve(&snapshot)?;
         let d = store.get_descriptor(&id)?;
@@ -207,9 +268,15 @@ pub fn inspect(snapshot: String, options: Option<Value>) -> AsyncTask<Work> {
 
 /// Verifies every object of a retained snapshot and applies the trust policy.
 #[napi(ts_return_type = "Promise<VerifyResult>")]
-pub fn verify(snapshot: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn verify(
+    snapshot: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let id = store.resolve(&snapshot)?;
         let d = store.get_descriptor(&id)?;
@@ -226,9 +293,16 @@ pub fn verify(snapshot: String, options: Option<Value>) -> AsyncTask<Work> {
 
 /// Reconstructs a snapshot into `output`, atomically.
 #[napi(ts_return_type = "Promise<RestoreResult>")]
-pub fn restore(snapshot: String, output: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn restore(
+    snapshot: String,
+    output: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let id = store.resolve(&snapshot)?;
         let d = store.get_descriptor(&id)?;
@@ -246,9 +320,16 @@ pub fn restore(snapshot: String, output: String, options: Option<Value>) -> Asyn
 
 /// Compares two retained snapshots.
 #[napi(ts_return_type = "Promise<DiffResult>")]
-pub fn diff(old: String, new: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn diff(
+    old: String,
+    new: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let load = |s: &str| -> websnap_core::Result<_> {
             let d = store.get_descriptor(&store.resolve(s)?)?;
@@ -261,9 +342,16 @@ pub fn diff(old: String, new: String, options: Option<Value>) -> AsyncTask<Work>
 /// Writes a portable `.snap` bundle, or an incremental `.snap.delta` bundle
 /// when `bases` names snapshots the consumer already has.
 #[napi(js_name = "exportBundle", ts_return_type = "Promise<ExportResult>")]
-pub fn export_bundle(snapshot: String, output: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn export_bundle(
+    snapshot: String,
+    output: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let id = store.resolve(&snapshot)?;
         let bases = o.strs("bases")?.iter().map(|b| store.resolve(b)).collect::<websnap_core::Result<Vec<_>>>()?;
@@ -273,9 +361,15 @@ pub fn export_bundle(snapshot: String, output: String, options: Option<Value>) -
 
 /// Imports a `.snap` or `.snap.delta` bundle, verifying every object.
 #[napi(js_name = "importBundle", ts_return_type = "Promise<ImportResult>")]
-pub fn import_bundle(file: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn import_bundle(
+    file: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let reader = bundle::BundleReader::open(Path::new(&file), store.limits())?;
         let d = &reader.index.descriptor;
@@ -287,9 +381,16 @@ pub fn import_bundle(file: String, options: Option<Value>) -> AsyncTask<Work> {
 /// Sends a snapshot to a release root (a local directory or
 /// `ssh://host/path`), transferring only missing content.
 #[napi(ts_return_type = "Promise<TransferResult>")]
-pub fn push(snapshot: String, destination: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn push(
+    snapshot: String,
+    destination: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let id = store.resolve(&snapshot)?;
         let activate = o.bool("activate", false)?;
@@ -307,9 +408,16 @@ pub fn push(snapshot: String, destination: String, options: Option<Value>) -> As
 /// Fetches a snapshot from a release root (local or `ssh://`) or a published
 /// bundle (`https://.../app.snap`) into the store.
 #[napi(ts_return_type = "Promise<TransferResult>")]
-pub fn pull(source: String, snapshot: Option<String>, options: Option<Value>) -> AsyncTask<Work> {
+pub fn pull(
+    source: String,
+    snapshot: Option<String>,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let policy = o.trust()?;
         if source.starts_with("https://") || source.starts_with("http://") {
@@ -340,9 +448,16 @@ pub fn pull(source: String, snapshot: Option<String>, options: Option<Value>) ->
 /// Makes a retained snapshot (default: the previously active one) the
 /// current release of a local release root.
 #[napi(ts_return_type = "Promise<ActivateResult>")]
-pub fn rollback(root: String, snapshot: Option<String>, options: Option<Value>) -> AsyncTask<Work> {
+pub fn rollback(
+    root: String,
+    snapshot: Option<String>,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let rr = ReleaseRoot::new(&root);
         let store = rr.open_store(Access::Shared, o.store_options()?)?;
         let id = match snapshot {
@@ -357,9 +472,16 @@ pub fn rollback(root: String, snapshot: Option<String>, options: Option<Value>) 
 
 /// Names a retained snapshot.
 #[napi(ts_return_type = "Promise<{ name: string; snapshot: string }>")]
-pub fn tag(name: String, snapshot: String, options: Option<Value>) -> AsyncTask<Work> {
+pub fn tag(
+    name: String,
+    snapshot: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let id = store.resolve(&snapshot)?;
         if !store.has_snapshot(&id) {
@@ -372,9 +494,10 @@ pub fn tag(name: String, snapshot: String, options: Option<Value>) -> AsyncTask<
 
 /// Lists snapshot history and references.
 #[napi(ts_return_type = "Promise<HistoryResult>")]
-pub fn history(options: Option<Value>) -> AsyncTask<Work> {
+pub fn history(options: Option<Value>, progress: Option<ProgressFn>, cancel: Option<&CancelToken>) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Shared)?;
         let refs: Vec<Value> = store.list_refs()?.into_iter().map(|(n, i)| json!({"name": n, "snapshot": i})).collect();
         Ok(json!({"history": store.history()?, "refs": refs}))
@@ -383,9 +506,10 @@ pub fn history(options: Option<Value>) -> AsyncTask<Work> {
 
 /// Removes content no retained snapshot references.
 #[napi(ts_return_type = "Promise<GcResult>")]
-pub fn gc(options: Option<Value>) -> AsyncTask<Work> {
+pub fn gc(options: Option<Value>, progress: Option<ProgressFn>, cancel: Option<&CancelToken>) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
     spawn(move || {
-        let o = Opts::new(options)?;
+        let o = Opts::new(options, control)?;
         let store = o.store(Access::Exclusive)?;
         let r = store
             .gc(GcOptions { dry_run: o.bool("dryRun", false)?, keep_last: o.u64("keepLast")?.map(|n| n as usize) })?;
