@@ -447,3 +447,33 @@ fn cancelled_operations_leave_no_partial_output() {
     sample_app(&src, 2);
     assert_eq!(create_snapshot(&store, &src, &PackOptions::default()).unwrap_err().kind(), ErrorKind::Cancelled);
 }
+
+#[test]
+fn streamed_large_files_chunk_like_small_ones() {
+    // Files above 64 MiB are chunked while streaming; the layout must match
+    // chunking the whole file in memory.
+    let t = TempDir::new("streamed");
+    let src = t.join("src");
+    let mut big = noise(70 << 20, 9);
+    big[69 << 20..(69 << 20) + 31].copy_from_slice(b"-----BEGIN PRIVATE KEY-----\nMII");
+    write(&src, "big.bin", &big);
+    let store = store_at(&t.join("store"));
+    let (m, report) = create_snapshot(&store, &src, &PackOptions::default()).unwrap();
+    assert_eq!(report.suspicious, vec!["big.bin".to_string()]);
+    let entry = m.entries.iter().find(|e| e.path == b"big.bin").unwrap();
+    let websnap_core::manifest::EntryKind::File { content, chunks, size, .. } = &entry.kind else {
+        panic!("not a file")
+    };
+    assert_eq!(*size, big.len() as u64);
+    assert_eq!(*content, websnap_core::ObjectId::blob(&big));
+    let expected: Vec<_> = websnap_core::chunk::PROFILE_1
+        .cut(&big)
+        .into_iter()
+        .map(|(off, len)| (websnap_core::ObjectId::blob(&big[off..off + len]), len as u32))
+        .collect();
+    let got: Vec<_> = chunks.iter().map(|c| (c.id, c.len)).collect();
+    assert_eq!(got, expected);
+    let out = t.join("out");
+    restore(&store, &m, &out, &RestoreOptions::default()).unwrap();
+    assert_eq!(fs::read(out.join("big.bin")).unwrap(), big);
+}

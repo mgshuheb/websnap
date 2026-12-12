@@ -37,6 +37,8 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
 /// Files larger than this are chunked while streaming instead of being read
 /// into memory at once.
 const STREAM_THRESHOLD: u64 = 64 << 20;
+/// Chunks of a streamed file processed together (about 2 MiB at profile 1).
+const STREAM_WINDOW: usize = 32;
 
 #[derive(Debug, Clone)]
 pub struct PackOptions {
@@ -243,8 +245,11 @@ fn put(store: Option<&Store>, id: &ObjectId, data: &[u8], opts: &PackOptions, st
     Ok(())
 }
 
+const SECRET_MARKER: &[u8] = b"PRIVATE KEY-----";
+const SECRET_MARKER_SPAN: usize = SECRET_MARKER.len() - 1;
+
 fn looks_secret(data: &[u8]) -> bool {
-    memchr::memmem::find(data, b"PRIVATE KEY-----").is_some()
+    memchr::memmem::find(data, SECRET_MARKER).is_some()
 }
 
 fn pack_file(
@@ -298,6 +303,30 @@ fn pack_file(
         let mut hasher = ObjectId::blob_hasher();
         let mut chunks = Vec::new();
         let mut size = 0u64;
+        // Chunk boundaries are found sequentially; hashing and compressing
+        // the chunks of a window runs in parallel.
+        let mut window: Vec<Vec<u8>> = Vec::with_capacity(STREAM_WINDOW);
+        let mut tail = Vec::new();
+        let flush = |window: &mut Vec<Vec<u8>>, chunks: &mut Vec<ChunkRef>, stats: &mut FileStats| -> Result<()> {
+            let results: Vec<Result<(ChunkRef, FileStats)>> = window
+                .par_iter()
+                .map(|piece| {
+                    let id = ObjectId::blob(piece);
+                    let mut s = FileStats::default();
+                    put(store, &id, piece, opts, &mut s)?;
+                    Ok((ChunkRef { id, len: piece.len() as u32 }, s))
+                })
+                .collect();
+            for r in results {
+                let (c, s) = r?;
+                stats.new_blobs += s.new_blobs;
+                stats.stored_bytes += s.stored_bytes;
+                stats.reused_bytes += s.reused_bytes;
+                chunks.push(c);
+            }
+            window.clear();
+            Ok(())
+        };
         let stream = fastcdc::v2020::StreamCDC::with_level(
             &mut f,
             p.min_size as usize,
@@ -308,12 +337,22 @@ fn pack_file(
         for chunk in stream {
             let chunk = chunk.map_err(|e| Error::io("read", path)(std::io::Error::other(e.to_string())))?;
             hasher.update(&chunk.data);
-            stats.suspicious |= looks_secret(&chunk.data);
-            let id = ObjectId::blob(&chunk.data);
-            put(store, &id, &chunk.data, opts, &mut stats)?;
+            if !stats.suspicious {
+                // Also catch a marker that straddles two chunks.
+                let head = &chunk.data[..chunk.data.len().min(SECRET_MARKER_SPAN)];
+                tail.extend_from_slice(head);
+                stats.suspicious = looks_secret(&tail) || looks_secret(&chunk.data);
+                tail.clear();
+                let from = chunk.data.len().saturating_sub(SECRET_MARKER_SPAN);
+                tail.extend_from_slice(&chunk.data[from..]);
+            }
             size += chunk.length as u64;
-            chunks.push(ChunkRef { id, len: chunk.length as u32 });
+            window.push(chunk.data);
+            if window.len() == STREAM_WINDOW {
+                flush(&mut window, &mut chunks, &mut stats)?;
+            }
         }
+        flush(&mut window, &mut chunks, &mut stats)?;
         if size != expected {
             return Err(changed());
         }
