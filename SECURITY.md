@@ -49,6 +49,12 @@ peer as untrusted input. In particular:
   `https://`, at most five are followed, and every phase of a request has a
   timeout. TLS failures are reported as authentication errors and are not
   retried.
+- **Object storage.** Bucket credentials come only from the environment
+  (`AWS_*`, `AZURE_STORAGE_SAS_TOKEN`); S3 requests are presigned for 15
+  minutes and neither credentials nor signed URLs appear in output. Endpoints
+  must use `https://` unless `--allow-http` is given. Everything read from a
+  bucket is verified like any other untrusted input, and the trust policy is
+  applied to the descriptor before the manifest or any object is fetched.
 - **Enforcing signatures on the receiving host.** `websnap push` over SSH runs
   `websnap serve` on the server, and the pushing side cannot be trusted to ask
   for signature checks. Pin the policy on the server with a forced command in

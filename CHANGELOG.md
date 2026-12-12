@@ -57,6 +57,10 @@ First release.
 - `@websnap/vite` plugin, `@websnap/nextjs` standalone integration and a
   generic Node.js adapter.
 - GitHub Action that installs a checksum-verified release.
+- Object storage: `push` publishes to `s3://`, `gs://` and `azure://`
+  buckets, and `pull` fetches from them or from any HTTPS server in front of
+  one (`.../refs/<name>.snap.json`), moving only missing objects in either
+  direction (`spec/bucket.md`).
 - Container image (`linux/amd64`, `linux/arm64`) with the `websnap-ci`
   helper, and recipes for GitLab CI, Bitbucket Pipelines, CircleCI, Jenkins,
   Azure Pipelines and Buildkite.

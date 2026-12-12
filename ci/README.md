@@ -38,8 +38,8 @@ own user.
 | `WEBSNAP_NAME` | Reference name, e.g. the branch |
 | `WEBSNAP_STORE` | Content store directory. Cache it between runs |
 | `WEBSNAP_SIGNING_KEY` | Ed25519 signing key: the key line or a file path |
-| `WEBSNAP_DESTINATION` | Release root: a directory or `ssh://user@host/path` |
-| `WEBSNAP_ACTIVATE` | `true` to switch the server to the new release atomically |
+| `WEBSNAP_DESTINATION` | Release root (a directory or `ssh://user@host/path`) or bucket (`s3://`, `gs://`, `azure://`, with the store's usual `AWS_*` or `AZURE_STORAGE_SAS_TOKEN` variables) |
+| `WEBSNAP_ACTIVATE` | `true` to switch a release root to the new release atomically (not for buckets) |
 | `WEBSNAP_SSH_PRIVATE_KEY` | Deploy key: key text or a file path |
 | `WEBSNAP_SSH_KNOWN_HOSTS` | known_hosts line(s) for the server: text or a file path |
 | `WEBSNAP_OUTPUT` | Also write a portable `.snap` bundle |

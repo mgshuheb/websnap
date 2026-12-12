@@ -110,6 +110,7 @@ websnap restore <snapshot> --output ./app
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, cancellation and progress |
+| Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, any HTTPS server |
 | Integrations | Vite plugin, Next.js standalone output, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems |
 
 ## Examples
@@ -228,6 +229,27 @@ deploy:
 [`ci/`](ci) has recipes for GitLab CI, Bitbucket Pipelines, CircleCI,
 Jenkins, Azure Pipelines and Buildkite, and shows how to prepare the server
 so that its deploy key accepts only signed releases.
+
+### Object storage
+
+Publish to S3, Cloudflare R2, Google Cloud Storage, MinIO or Azure Blob
+Storage, and pull from the bucket or from any web server in front of it.
+Each blob is its own object, so both directions move only what is missing:
+
+```sh
+# S3 and S3-compatible stores read the standard AWS_* variables;
+# R2 and MinIO also set AWS_ENDPOINT_URL. GCS uses HMAC keys.
+websnap push production s3://releases/shop
+websnap push production gs://releases/shop
+AZURE_STORAGE_SAS_TOKEN=... websnap push production azure://account/releases/shop
+
+# Pull on a server, with the signature required.
+websnap pull s3://releases/shop production --trusted-key release.pub
+websnap pull https://cdn.example.com/shop/refs/production.snap.json --trusted-key release.pub
+websnap restore production --output /srv/shop
+```
+
+The bucket layout is specified in [spec/bucket.md](spec/bucket.md).
 
 ## Performance
 

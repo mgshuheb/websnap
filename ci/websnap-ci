@@ -11,7 +11,8 @@
 #   WEBSNAP_SIGNING_KEY       Ed25519 secret key: the key text or a file path
 #   WEBSNAP_OUTPUT            also write a portable .snap bundle here
 #   WEBSNAP_DESCRIPTOR        also write the .snap.json descriptor here
-#   WEBSNAP_DESTINATION       release root: a directory or ssh://user@host/path
+#   WEBSNAP_DESTINATION       release root (directory, ssh://user@host/path) or
+#                             bucket (s3://, gs://, azure://)
 #   WEBSNAP_ACTIVATE          "true" to activate the pushed release
 #   WEBSNAP_SSH_PRIVATE_KEY   SSH private key: the key text or a file path
 #   WEBSNAP_SSH_KNOWN_HOSTS   known_hosts lines for the destination: text or path
