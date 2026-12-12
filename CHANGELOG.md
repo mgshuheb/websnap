@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes are documented here. The project follows
+[Semantic Versioning](https://semver.org/); formats are versioned separately
+in `spec/`.
+
+## [0.1.0] - Unreleased
+
+First release.
+
+### Engine
+
+- Deterministic snapshots of directory trees: regular files, directories,
+  relative symbolic links and the executable bit. Identities are BLAKE3 hashes
+  of a canonical CBOR manifest and do not depend on timestamps, ownership,
+  traversal order or the machine that packed them.
+- Content-addressed store with whole-file deduplication, FastCDC chunking of
+  large files, adaptive zstd compression (skipped for incompressible data),
+  batched durability with crash recovery, locking, pins, references, history,
+  verification with repair, and garbage collection with retention by count.
+- Three representations: `.snap.json` reference descriptors, `.snap`
+  portable bundles and `.snap.delta` incremental bundles against any set of
+  base snapshots.
+- Atomic reconstruction through a verified staging directory; detection of
+  path collisions on case-insensitive filesystems.
+- Release roots with atomic activation, reuse of unchanged files from the
+  active release, and rollback (POSIX systems).
+- Ed25519 signing and trust policies.
+- Cooperative cancellation and progress reporting.
+
+### Distribution
+
+- Receiver-driven transfer protocol over SSH or local pipes: the receiver
+  requests exactly the objects it lacks, from any combination of earlier
+  releases. Manifests are sent as deltas against releases the receiver holds.
+  Interrupted transfers resume, and in-progress content is protected from
+  garbage collection. On slow links the sender compresses whole object
+  batches so that compression spans small files. References travel with
+  pushed and pulled snapshots.
+- Retrieval of published bundles over HTTPS with coalesced, parallel range
+  requests, fetching only missing objects.
+
+### Interfaces
+
+- `websnap` CLI with JSON output, stable exit codes, retries with backoff for
+  transient transport failures, and `--progress` JSON events.
+- Rust library `websnap-core`.
+- Node.js SDK `@websnap/core` (NAPI-RS, prebuilt binaries for Linux x64/arm64,
+  macOS x64/arm64 and Windows x64) with TypeScript definitions, structured
+  error codes, progress callbacks, `AbortSignal` cancellation and a framework
+  adapter contract.
+- `@websnap/vite` plugin, `@websnap/nextjs` standalone integration and a
+  generic Node.js adapter.
+- GitHub Action that installs a checksum-verified release.
+
+### Compatibility
+
+- Atomic activation of release roots is not available on Windows; use
+  `websnap restore --replace` there.
+- Ownership, timestamps, extended attributes, ACLs, hard links, device files
+  and sockets are not represented in snapshots.

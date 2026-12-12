@@ -1,2 +1,240 @@
-# websnap
-A fast, open-source engine for packaging, verifying and distributing application snapshots. Transfer only what's missing.
+# WebSnap
+
+WebSnap packages, verifies and distributes application build artifacts as
+content-addressed snapshots. A destination receives only the content it does
+not already have, checks every byte, and switches to the new release
+atomically.
+
+**Build normally. Ship only what's missing.**
+
+- Transfer only missing application content, reusing anything the destination
+  holds from any earlier release, with no patch chains.
+- Restore verified artifacts: every object is checked against its BLAKE3
+  identity before it is written, and outputs are published atomically.
+- Use your existing build and deployment workflow: a CLI, a Rust library, a
+  Node.js SDK, Vite and Next.js integrations and a GitHub Action.
+
+WebSnap is at version 0.1.0. The snapshot and transfer formats are specified
+in [`spec/`](spec/) and versioned.
+
+## Installation
+
+Prebuilt binaries for Linux (x86-64, ARM64), macOS (x86-64, ARM64) and
+Windows (x86-64) are attached to each
+[GitHub release](https://github.com/mgshuheb/websnap/releases) together with
+`SHA256SUMS`, SBOMs and build provenance. To build from source:
+
+```sh
+cargo install --git https://github.com/mgshuheb/websnap websnap-cli
+```
+
+The Node.js SDK and integrations are `@websnap/core`, `@websnap/vite` and
+`@websnap/nextjs`; they ship prebuilt native binaries and need no Rust
+toolchain.
+
+## Quick start
+
+```sh
+npm run build                                  # your normal build
+websnap pack dist --name web                   # snapshot it
+websnap push web ssh://deploy@host/srv/app --activate
+```
+
+The destination needs `websnap` on its `PATH` (or set
+`WEBSNAP_REMOTE_COMMAND`). It keeps a content store and one directory per
+release under `/srv/app`, and `/srv/app/current` points at the active one.
+After the next build, `push` sends only new content:
+
+```sh
+npm run build && websnap pack dist --name web
+websnap push web ssh://deploy@host/srv/app --activate
+websnap rollback --root /srv/app               # on the server: previous release
+```
+
+Without a server process, publish a bundle to any static host and fetch it
+with range requests, again downloading only missing objects:
+
+```sh
+websnap export web --output app.snap           # or a .snap.delta against older releases
+websnap pull https://cdn.example.com/app.snap
+websnap restore <snapshot> --output ./app
+```
+
+## How it works
+
+1. `pack` walks the artifact, splits large files with content-defined
+   chunking (FastCDC), stores each unique object once (zstd-compressed when
+   that helps) and records the tree in a canonical manifest. The snapshot
+   identity is the BLAKE3 hash of that tree: the same files produce the same
+   identity on any machine, independent of timestamps.
+2. `push` offers the snapshot; the receiver compares the manifest with its
+   store and asks for exactly the objects it lacks. Manifests travel as
+   deltas against releases the receiver already has. Interrupted transfers
+   resume where they stopped.
+3. The receiver verifies every object, reconstructs the release in a staging
+   directory, reusing unchanged files from the active release after
+   re-hashing them, and activates it with an atomic rename.
+
+## Capabilities
+
+| | |
+|---|---|
+| Representations | `.snap.json` reference descriptors, `.snap` portable bundles, `.snap.delta` incremental bundles |
+| Transports | local directories, SSH (system `ssh`), static HTTPS with range requests |
+| Integrity | BLAKE3 identities, verification on every read, corruption detection and repair, atomic publication |
+| Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
+| Retention | references, pins, history, garbage collection, rollback |
+| Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, cancellation and progress |
+| Integrations | Vite plugin, Next.js standalone output, generic Node.js applications, GitHub Action |
+
+## Examples
+
+### Signing
+
+```sh
+websnap key generate --output release.key      # keep this secret
+websnap key public release.key                 # ed25519:...
+websnap pack dist --name web --sign release.key
+websnap pull ssh://ci@build/srv/artifacts web --trusted-key ed25519:...
+```
+
+### Node.js
+
+```js
+import { pack, push } from '@websnap/core'
+
+const snap = await pack('./dist', { name: 'web', onProgress: (p) => console.log(p) })
+const result = await push(snap.snapshot, 'ssh://deploy@host/srv/app', { activate: true })
+console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)
+```
+
+Errors are `WebSnapError` instances with a stable `code` such as
+`WEBSNAP_INTEGRITY` or `WEBSNAP_NOT_FOUND`. Every operation accepts an
+`AbortSignal`.
+
+### Vite
+
+```js
+// vite.config.js
+import { defineConfig } from 'vite'
+import websnap from '@websnap/vite'
+
+export default defineConfig({
+  plugins: [websnap({ push: process.env.DEPLOY_TARGET, activate: true })],
+})
+```
+
+Without `push`, the plugin only snapshots the build output into the local
+store; it never changes the output.
+
+### Next.js
+
+```js
+// next.config.js
+const { withWebSnap } = require('@websnap/nextjs')
+module.exports = withWebSnap({})
+```
+
+```sh
+next build
+npx websnap-next . --push ssh://deploy@host/srv/app --activate
+# on the server
+node /srv/app/current/server.js
+```
+
+`websnap-next` completes the standalone output (`.next/static`, `public`) and
+records the server entry and Node.js version in the descriptor. Native
+dependencies must match the destination's platform.
+
+### Other Node.js applications and frameworks
+
+`packArtifact(adapter, projectDir)` packs whatever an adapter reports. The
+built-in `nodeAdapter({ dir: 'build' })` packs a prebuilt application
+directory that already contains its production dependencies; it never runs
+package scripts. An adapter is a plain object with an optional
+`detect(projectDir)`, a required `artifact(projectDir)` that returns
+`{ root, include?, exclude?, runtime? }`, and an optional `packed(result)`.
+Adapters are always passed explicitly.
+
+### GitHub Actions
+
+```yaml
+permissions:
+  contents: read
+steps:
+  - uses: actions/checkout@v4
+  - run: npm ci && npm run build
+  - uses: actions/cache@v4               # optional: reuse content between runs
+    with:
+      path: ${{ runner.temp }}/websnap-store
+      key: websnap-${{ github.sha }}
+      restore-keys: websnap-
+  - uses: mgshuheb/websnap/action@v0.1.0
+    with:
+      version: 0.1.0
+      path: dist
+      store: ${{ runner.temp }}/websnap-store
+      signing-key: ${{ secrets.WEBSNAP_SIGNING_KEY }}
+      output: app.snap
+```
+
+Hosted runners start with an empty store. Incremental transfer is decided by
+the destination, so pushes stay incremental either way; caching the store only
+avoids re-storing unchanged content during `pack`. The action's outputs are
+`snapshot`, `pack-report` and `push-report` (JSON).
+
+## Performance
+
+Measured on a 4-core Linux machine with a synthetic 1 GB web release
+(24,782 files) and its one-edit successor, over SSH through an emulated
+20 ms, 100 Mbit/s link. Medians of 3 runs; the method, the full results and
+what was not measured are in [benchmarks/README.md](benchmarks/README.md).
+
+| Scenario | websnap | rsync -az |
+|---|---:|---:|
+| Next release (one edit), sent bytes | 64.4 KiB | 767.4 KiB |
+| Next release, verified in store | 0.53 s | |
+| Next release, verified and activated atomically | 1.49 s | 1.13 s (in place) |
+| Identical release, already active | 0.69 s, 8 KiB | 1.08 s, 561 KiB |
+| Cold distribution of 1 GB | 50.9 s, 580 MiB | 48.7 s, 575 MiB |
+| Pack 1 GB into an empty store (local) | 2.5 s | |
+
+Atomic activation writes the whole release to a fresh directory, so it costs
+about a second more than updating files in place; cold distribution is
+within 5% of rsync and `tar | zstd | ssh`.
+
+## Supported platforms
+
+| Platform | CLI | Node.js SDK | Atomic release activation |
+|---|---|---|---|
+| Linux x86-64, ARM64 (glibc) | yes | yes | yes |
+| macOS x86-64, ARM64 | yes | yes | yes |
+| Windows x86-64 | yes | yes | no; use `restore --replace` |
+
+Snapshots record regular files, directories, relative symbolic links within
+the artifact and the executable bit. Ownership, timestamps, extended
+attributes, ACLs, hard links and special files are not recorded. Restoring a
+snapshot whose paths collide on a case-insensitive filesystem, or that needs
+symbolic links where they are unavailable, fails instead of producing a
+different tree.
+
+## Documentation
+
+- [Snapshot format](spec/snapshot.md) and [transfer protocol](spec/transfer.md)
+- [Benchmark methodology and results](benchmarks/README.md)
+- `websnap help <command>` for every CLI option
+- [Changelog](CHANGELOG.md)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Participation is governed by the
+[code of conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md),
+which also summarizes the threat model.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
