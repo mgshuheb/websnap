@@ -431,7 +431,7 @@ fn run_receiver<R: Read, W: Write>(
     if let Some(id) = pending.iter().next() {
         return Err(Error::MissingObject(*id));
     }
-    store.sync_object_dirs()?;
+    store.commit()?;
     store.put_descriptor(&desc)?;
     store.record_history(&desc.snapshot, "receive")?;
     store.end_transfer(&desc.manifest)?;

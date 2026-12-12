@@ -16,10 +16,19 @@
 //!                            exclusive for garbage collection
 //! ```
 //!
-//! Objects are written to `tmp/`, optionally synced, and renamed into place,
-//! so a reader never observes a partially written object under its final
-//! name. Every read verifies the BLAKE3 identity, so damaged objects are
-//! detected rather than trusted.
+//! Objects are written to `tmp/` and renamed into place, so a reader never
+//! observes a partially written object under its final name. Every read
+//! verifies the BLAKE3 identity, so damaged objects are detected rather than
+//! trusted.
+//!
+//! Durability is batched. A writer first creates a locked marker in
+//! `sessions/`, writes objects without individual syncs, and before any
+//! snapshot descriptor is published it makes all of them durable at once
+//! (`syncfs` on Linux, per-file sync elsewhere) and removes the marker. If
+//! the process dies first, the marker survives unlocked; the next process
+//! to open the store re-verifies every object written since the marker was
+//! created and removes damaged ones, so a crash cannot leave a corrupt
+//! object that later operations would trust because it exists.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -67,6 +76,15 @@ pub struct Store {
     opts: StoreOptions,
     _lock: File,
     access: Access,
+    session: std::sync::Mutex<Option<Session>>,
+}
+
+/// Objects written since the last durability point.
+struct Session {
+    marker: PathBuf,
+    _file: File,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pending: Vec<PathBuf>,
 }
 
 /// Where and how a blob is stored.
@@ -126,6 +144,13 @@ pub struct HistoryEntry {
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Reach a durability point so the next open need not re-verify.
+        let _ = self.commit();
+    }
+}
+
 impl Store {
     pub fn open(root: impl Into<PathBuf>) -> Result<Store> {
         Self::open_with(root, Access::Shared, StoreOptions::default())
@@ -133,7 +158,16 @@ impl Store {
 
     pub fn open_with(root: impl Into<PathBuf>, access: Access, opts: StoreOptions) -> Result<Store> {
         let root = root.into();
-        for d in ["objects", "manifests", "snapshots", "refs", "pins", "transfers", "tmp"] {
+        for d in [
+            "objects",
+            "manifests",
+            "snapshots",
+            "refs",
+            "pins",
+            "transfers",
+            "tmp",
+            "sessions",
+        ] {
             let p = root.join(d);
             fs::create_dir_all(&p).map_err(Error::io("create directory", &p))?;
         }
@@ -151,12 +185,105 @@ impl Store {
             (Access::Shared, false) => lock.try_lock_shared().map_err(|_| busy())?,
             (Access::Exclusive, false) => lock.try_lock().map_err(|_| busy())?,
         }
-        Ok(Store {
+        let store = Store {
             root,
             opts,
             _lock: lock,
             access,
-        })
+            session: std::sync::Mutex::new(None),
+        };
+        store.recover_sessions()?;
+        Ok(store)
+    }
+
+    /// Re-verifies objects written by sessions that ended without reaching a
+    /// durability point (see the module documentation).
+    fn recover_sessions(&self) -> Result<()> {
+        let dir = self.root.join("sessions");
+        for e in fs::read_dir(&dir).map_err(Error::io("read directory", &dir))? {
+            let path = e.map_err(Error::io("read directory", &dir))?.path();
+            let Ok(f) = OpenOptions::new().write(true).open(&path) else {
+                continue;
+            };
+            if f.try_lock().is_err() {
+                continue; // a live session in another process
+            }
+            let since = f
+                .metadata()
+                .and_then(|m| m.modified())
+                .map(|t| t - std::time::Duration::from_secs(2))
+                .unwrap_or(UNIX_EPOCH);
+            let mut suspect = Vec::new();
+            self.for_each_object(|id, p, _| {
+                if fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|m| m >= since) {
+                    suspect.push(id);
+                }
+            })?;
+            for id in suspect {
+                if self.get_blob(&id).is_err() {
+                    self.remove_blob(&id)?;
+                }
+            }
+            for m in list_hex_dir_suffix(&self.root.join("manifests"), ".zst")? {
+                if self.get_manifest_bytes(&m).is_err() {
+                    let p = self.manifest_path(&m);
+                    fs::remove_file(&p).map_err(Error::io("remove", &p))?;
+                }
+            }
+            drop(f);
+            let _ = fs::remove_file(&path);
+        }
+        Ok(())
+    }
+
+    fn note_written(&self, path: &Path) -> Result<()> {
+        if !self.opts.durable {
+            return Ok(());
+        }
+        let mut s = self.session.lock().unwrap();
+        if s.is_none() {
+            let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let marker = self.root.join("sessions").join(format!("{}-{n}", std::process::id()));
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+                .map_err(Error::io("create", &marker))?;
+            file.lock().map_err(Error::io("lock", &marker))?;
+            file.sync_all().map_err(Error::io("sync", &marker))?;
+            sync_dir(&self.root.join("sessions"))?;
+            *s = Some(Session {
+                marker,
+                _file: file,
+                pending: Vec::new(),
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        s.as_mut().unwrap().pending.push(path.to_path_buf());
+        let _ = path;
+        Ok(())
+    }
+
+    /// Makes every object written so far durable. Called automatically
+    /// before a snapshot descriptor is published.
+    pub fn commit(&self) -> Result<()> {
+        let mut s = self.session.lock().unwrap();
+        let Some(session) = s.take() else { return Ok(()) };
+        if !sync_filesystem(&self.root)? {
+            session
+                .pending
+                .par_iter()
+                .try_for_each(|p| File::open(p).and_then(|f| f.sync_all()).map_err(Error::io("sync", p)))?;
+            let dirs: HashSet<PathBuf> = session
+                .pending
+                .iter()
+                .filter_map(|p| p.parent().map(Path::to_path_buf))
+                .collect();
+            dirs.par_iter().try_for_each(|d| sync_dir(d))?;
+        }
+        drop(session._file);
+        let _ = fs::remove_file(&session.marker);
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -382,6 +509,7 @@ impl Store {
 
     /// Retains a snapshot. The manifest must already be stored.
     pub fn put_descriptor(&self, d: &Descriptor) -> Result<()> {
+        self.commit()?;
         let path = self.descriptor_path(&d.snapshot);
         self.publish_replace(&path, d.to_json().as_bytes())
     }
@@ -564,7 +692,8 @@ impl Store {
     /// Writes `data` to `dest` atomically. If `dest` already exists the new
     /// copy is discarded: content-addressed files are immutable.
     fn publish(&self, dest: &Path, data: &[u8]) -> Result<()> {
-        let tmp = self.write_temp(data)?;
+        self.note_written(dest)?;
+        let tmp = self.write_temp(data, false)?;
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
         }
@@ -583,7 +712,7 @@ impl Store {
 
     /// Atomically replaces a mutable metadata file.
     fn publish_replace(&self, dest: &Path, data: &[u8]) -> Result<()> {
-        let tmp = self.write_temp(data)?;
+        let tmp = self.write_temp(data, self.opts.durable)?;
         fs::rename(&tmp, dest).map_err(|e| {
             let _ = fs::remove_file(&tmp);
             Error::io("rename", dest)(e)
@@ -596,7 +725,7 @@ impl Store {
         Ok(())
     }
 
-    fn write_temp(&self, data: &[u8]) -> Result<PathBuf> {
+    fn write_temp(&self, data: &[u8], sync: bool) -> Result<PathBuf> {
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -613,29 +742,13 @@ impl Store {
             .map_err(Error::io("create", &tmp))?;
         let res = f
             .write_all(data)
-            .and_then(|_| if self.opts.durable { f.sync_data() } else { Ok(()) });
+            .and_then(|_| if sync { f.sync_data() } else { Ok(()) });
         if let Err(e) = res {
             drop(f);
             let _ = fs::remove_file(&tmp);
             return Err(Error::io("write", &tmp)(e));
         }
         Ok(tmp)
-    }
-
-    /// Makes previously published objects durable before a snapshot that
-    /// references them is recorded: syncs every object fan-out directory.
-    pub fn sync_object_dirs(&self) -> Result<()> {
-        if !self.opts.durable {
-            return Ok(());
-        }
-        let objects = self.root.join("objects");
-        let dirs: Vec<PathBuf> = fs::read_dir(&objects)
-            .map_err(Error::io("read directory", &objects))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
-        dirs.par_iter().try_for_each(|d| sync_dir(d))?;
-        sync_dir(&objects)?;
-        sync_dir(&self.root.join("manifests"))
     }
 
     pub fn stats(&self) -> Result<StoreStats> {
@@ -851,6 +964,23 @@ pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
         // metadata updates such as renames.
         let _ = dir;
         Ok(())
+    }
+}
+
+/// Flushes all written data of the filesystem containing `path` with one
+/// call where the platform supports it. Returns false when unsupported, in
+/// which case callers sync files individually.
+pub(crate) fn sync_filesystem(path: &Path) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let f = File::open(path).map_err(Error::io("open", path))?;
+        rustix::fs::syncfs(&f).map_err(|e| Error::io("sync filesystem", path)(e.into()))?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(false)
     }
 }
 

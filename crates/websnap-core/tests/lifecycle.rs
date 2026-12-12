@@ -406,3 +406,38 @@ fn source_modification_during_pack_is_detected() {
     writer.join().unwrap();
     assert!(saw_conflict, "concurrent modification was never detected");
 }
+
+#[test]
+fn interrupted_write_session_is_reverified_on_open() {
+    let t = TempDir::new("session");
+    let root = t.join("store");
+    sample_app(&t.join("src"), 1);
+    let m = {
+        let s = websnap_core::Store::open_with(&root, websnap_core::store::Access::Shared, Default::default()).unwrap();
+        create_snapshot(&s, &t.join("src"), &PackOptions::default()).unwrap().0
+    };
+    assert_eq!(
+        fs::read_dir(root.join("sessions")).unwrap().count(),
+        0,
+        "commit removes the marker"
+    );
+
+    // Simulate a crash: a marker left behind by a dead process, and an object
+    // whose data never reached the disk.
+    let (victim, _) = m.unique_blobs()[0];
+    let s = store_at(&root);
+    let path = s.locate_blob(&victim).unwrap().path;
+    drop(s);
+    fs::write(root.join("sessions").join("999999-0"), b"").unwrap();
+    fs::write(&path, b"").unwrap();
+
+    let s = websnap_core::Store::open_with(&root, websnap_core::store::Access::Shared, Default::default()).unwrap();
+    assert!(
+        !s.has_blob(&victim),
+        "damaged object from the interrupted session must not be trusted"
+    );
+    assert_eq!(fs::read_dir(root.join("sessions")).unwrap().count(), 0);
+    // Repacking restores it.
+    create_snapshot(&s, &t.join("src"), &PackOptions::default()).unwrap();
+    assert!(s.get_blob(&victim).is_ok());
+}

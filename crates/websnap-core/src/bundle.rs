@@ -369,7 +369,7 @@ impl<S: RangeSource> BundleReader<S> {
         if let Some(first) = missing.first() {
             return Err(Error::MissingObject(*first));
         }
-        store.sync_object_dirs()?;
+        store.commit()?;
         store.put_descriptor(&self.index.descriptor)?;
         store.record_history(&report.snapshot, "import")?;
         Ok(report)

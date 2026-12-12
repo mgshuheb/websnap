@@ -99,7 +99,7 @@ struct Item {
 /// Packs `dir` into `store`, retains the snapshot and returns its manifest.
 pub fn create_snapshot(store: &Store, dir: &Path, opts: &PackOptions) -> Result<(Manifest, PackReport)> {
     let (manifest, mut report) = build(Some(store), dir, opts)?;
-    store.sync_object_dirs()?;
+    store.commit()?;
     let mid = store.put_manifest(&manifest)?;
     let desc = Descriptor::for_manifest(&manifest);
     store.put_descriptor(&desc)?;

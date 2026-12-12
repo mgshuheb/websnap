@@ -13,7 +13,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::manifest::{Entry, EntryKind, Manifest};
-use crate::store::{Store, sync_dir};
+use crate::store::{Store, sync_dir, sync_filesystem};
 use crate::{Error, ObjectId, Result};
 
 #[derive(Debug, Clone, Default)]
@@ -121,17 +121,20 @@ pub fn materialize(store: &Store, manifest: &Manifest, dest: &Path) -> Result<()
                 .map_err(|err| collision(e, err).unwrap_or_else(|err| Error::io("create directory", &p)(err)))?;
         }
     }
+    // Where the whole filesystem can be flushed with one call, files are not
+    // synced individually.
+    let per_file_sync = store.durable() && !cfg!(target_os = "linux");
     manifest
         .entries
         .par_iter()
         .filter(|e| matches!(e.kind, EntryKind::File { .. }))
-        .try_for_each(|e| write_file(store, e, dest))?;
+        .try_for_each(|e| write_file(store, e, dest, per_file_sync))?;
     for e in &manifest.entries {
         if let EntryKind::Symlink { target } = &e.kind {
             make_symlink(target, &join(dest, e)?, e)?;
         }
     }
-    if store.durable() {
+    if store.durable() && !sync_filesystem(dest)? {
         for e in &manifest.entries {
             if matches!(e.kind, EntryKind::Dir) {
                 sync_dir(&join(dest, e)?)?;
@@ -156,7 +159,7 @@ fn collision(e: &Entry, err: std::io::Error) -> std::result::Result<Error, std::
     }
 }
 
-fn write_file(store: &Store, e: &Entry, dest: &Path) -> Result<()> {
+fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool) -> Result<()> {
     let EntryKind::File {
         executable,
         size,
@@ -203,7 +206,7 @@ fn write_file(store: &Store, e: &Entry, dest: &Path) -> Result<()> {
         }
     }
     set_mode(&f, *executable, &path)?;
-    if store.durable() {
+    if sync {
         f.sync_all().map_err(Error::io("sync", &path))?;
     }
     Ok(())
