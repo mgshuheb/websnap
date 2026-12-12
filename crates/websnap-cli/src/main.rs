@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
+use websnap_core::bucket;
 use websnap_core::bundle::{self, BundleReader, RangeSource};
 use websnap_core::deploy::ReleaseRoot;
 use websnap_core::protocol::Conn;
@@ -135,16 +136,24 @@ enum Command {
     /// Send a snapshot to a release root (local directory or ssh://host/path)
     Push {
         snapshot: String,
+        /// Release root (directory, ssh://host/path) or bucket (s3://, gs://, azure://)
         destination: String,
-        /// Publish it as the destination's current release
+        /// Publish it as the destination's current release (release roots only)
         #[arg(long)]
         activate: bool,
+        /// Reference to set at the destination (default: SNAPSHOT, when it is a reference)
+        #[arg(long)]
+        name: Option<String>,
+        /// Allow a plain http:// object storage endpoint (local development only)
+        #[arg(long)]
+        allow_http: bool,
     },
     /// Fetch a snapshot into the store from a release root (local or
-    /// ssh://) or a published bundle (https://.../app.snap)
+    /// ssh://), a bucket (s3://, gs://, azure:// or https://.../refs/NAME.snap.json)
+    /// or a published bundle (https://.../app.snap)
     Pull {
         source: String,
-        /// Reference, identity or prefix known to the source (not used for bundle URLs)
+        /// Reference, identity or prefix known to the source (for URLs, an identity the snapshot must match)
         snapshot: Option<String>,
         #[command(flatten)]
         trust: TrustArgs,
@@ -666,11 +675,51 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let k = SecretKey::load(&key)?;
             out.emit(json!({"public_key": k.public().to_string()}), || vec![("Public key", k.public().to_string())]);
         }
-        Command::Push { snapshot, destination, activate } => {
+        Command::Push { snapshot, destination, activate, name, allow_http } if bucket::is_bucket(&destination) => {
+            if activate {
+                return Err(Error::InvalidArgument(
+                    "buckets have no current release to activate; publish a reference with --name and pull it".into(),
+                ));
+            }
             let store = open_store(g, Access::Shared, true)?;
             let id = store.resolve(&snapshot)?;
-            let send = remote::send_options(&store, &snapshot, &id, activate);
+            let name = name.or_else(|| remote::send_options(&store, &snapshot, &id, false).name);
+            let target = bucket::open(&destination, &websnap_core::http::HttpOptions::from_env(allow_http))?;
+            let r = with_retries(out, || bucket::publish(&store, target.as_ref(), &id, name.as_deref()))?;
+            emit_sync(out, &r);
+        }
+        Command::Push { snapshot, destination, activate, name, .. } => {
+            let store = open_store(g, Access::Shared, true)?;
+            let id = store.resolve(&snapshot)?;
+            let mut send = remote::send_options(&store, &snapshot, &id, activate);
+            if name.is_some() {
+                send.name = name;
+            }
             let r = with_retries(out, || transfer_push(g, &store, &id, &destination, &send))?;
+            emit_sync(out, &r);
+        }
+        Command::Pull { source, snapshot, trust, allow_http }
+            if bucket::is_bucket(&source) || bucket::is_descriptor_url(&source) =>
+        {
+            let store = open_store(g, Access::Shared, true)?;
+            let http = websnap_core::http::HttpOptions::from_env(allow_http);
+            let (source, key, expected, name) = if bucket::is_bucket(&source) {
+                let spec = snapshot.ok_or_else(|| {
+                    Error::InvalidArgument("pulling from a bucket needs a reference name or snapshot identity".into())
+                })?;
+                let key = bucket::descriptor_key(&spec)?;
+                let name = key.starts_with("refs/").then(|| spec.clone());
+                (bucket::open(&source, &http)?, key, None, name)
+            } else {
+                let (b, key) = bucket::open_descriptor_url(&source, &http)?;
+                let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json")).map(String::from);
+                (b, key, snapshot, name)
+            };
+            let r = with_retries(out, || {
+                bucket::fetch(&store, source.as_ref(), &key, expected.as_deref(), name.as_deref(), |d| {
+                    check_trust(d, &trust).map(|_| ())
+                })
+            })?;
             emit_sync(out, &r);
         }
         Command::Pull { source, snapshot, trust, allow_http }

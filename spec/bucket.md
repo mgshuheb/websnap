@@ -1,0 +1,76 @@
+# WebSnap bucket layout, version 1
+
+Status: draft for v0.1. A *bucket* is any key-value object store that can
+serve keys over HTTPS: S3 and S3-compatible stores (Cloudflare R2, Google
+Cloud Storage through its XML API, MinIO), Azure Blob Storage, or a static
+directory behind a web server or CDN. A bucket holds snapshots as
+individually addressed objects, so a publisher uploads only objects the
+bucket lacks and a reader downloads only objects it lacks. No WebSnap server
+runs next to the bucket.
+
+## Keys
+
+All keys are relative to a *prefix* chosen by the publisher (it may be
+empty). `<hex>` is the 64-digit lowercase hexadecimal form of an identity.
+
+| Key | Content | Mutable |
+|-----|---------|---------|
+| `objects/<hex[0..2]>/<hex>` | a blob (see Object encoding) | no |
+| `manifests/<hex>` | a manifest (see Object encoding) | no |
+| `snapshots/<hex>.snap.json` | the snapshot's descriptor (`spec/snapshot.md`), with signatures | no¹ |
+| `refs/<name>.snap.json` | descriptor of the snapshot the reference names | yes |
+
+¹ A publisher may rewrite it to add signatures; its snapshot never changes.
+
+Reference names follow the store's rules: 1–128 characters of `[A-Za-z0-9._-]`,
+not starting with `.`.
+
+## Object encoding
+
+An object's bytes are either a single zstd frame that declares its content
+size, or the raw content. Readers tell them apart by the zstd magic number
+`28 B5 2F FD` at the start. A writer must therefore zstd-encode any content
+that itself starts with those four bytes. Readers decode with the content
+size bounded by the manifest (for blobs) or the manifest size limit (for
+manifests), and verify the identity of the decoded bytes before storing them.
+An object that fails verification is an error, never retried as the other
+encoding.
+
+## Publishing
+
+A publisher uploads, in this order:
+
+1. every blob of the snapshot that the bucket lacks,
+2. the manifest,
+3. `snapshots/<hex>.snap.json`,
+4. `refs/<name>.snap.json`, when a reference is published.
+
+Each step starts only after the previous one completed, so a reader that
+finds a descriptor finds everything it refers to. Uploads are idempotent:
+an interrupted publish is resumed by publishing again.
+
+To decide which blobs the bucket lacks without listing it, a publisher may
+assume that every blob of a snapshot whose `snapshots/` descriptor exists is
+present, and so are the blobs of the snapshot the published reference
+currently names. Other blobs are uploaded.
+
+Immutable keys are sent with `Cache-Control: public, max-age=31536000,
+immutable`; references with `Cache-Control: no-cache`.
+
+## Reading
+
+A reader starts from a descriptor: a reference (`refs/<name>.snap.json`) or a
+snapshot (`snapshots/<hex>.snap.json`). It applies its trust policy to the
+descriptor first, then fetches the manifest unless it has it, checks that the
+manifest describes the descriptor's snapshot, and fetches the blobs it lacks.
+
+Over plain HTTPS the bucket's base URL is the descriptor URL without its
+`refs/…` or `snapshots/…` suffix, so a bucket served by any web server can be
+read with only the descriptor's URL.
+
+## Deletion
+
+Version 1 defines no garbage collection for buckets. Objects are never
+rewritten, so a bucket can be pruned with the store's own lifecycle rules
+(for example by age) only if references to old snapshots are pruned with
+them.

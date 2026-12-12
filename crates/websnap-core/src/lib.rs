@@ -5,6 +5,8 @@
 //! [`restore`], [`bundle`] and [`sync`]. The on-disk and wire formats are
 //! specified in `spec/snapshot.md` and `spec/transfer.md`.
 
+#[cfg(feature = "http")]
+pub mod bucket;
 pub mod bundle;
 pub mod cbor;
 pub mod chunk;

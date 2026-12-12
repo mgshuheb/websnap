@@ -26,13 +26,15 @@ zeroize = "1"
 memchr = "2"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto"], optional = true }
+url = { version = "2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
 [features]
 default = ["http"]
-http = ["dep:ureq", "dep:rustls"]
+http = ["dep:ureq", "dep:rustls", "dep:rusty-s3", "dep:url"]
 
 [dev-dependencies]
 getrandom = "0.3"

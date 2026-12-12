@@ -1,0 +1,692 @@
+//! Object storage: publishing snapshots to, and fetching them from, a bucket
+//! laid out as described in `spec/bucket.md`.
+//!
+//! A bucket holds each blob under its own key, so publishing uploads only the
+//! objects the bucket lacks and fetching downloads only the objects the local
+//! store lacks. Supported buckets:
+//!
+//! - `s3://bucket/prefix`: Amazon S3 and S3-compatible stores (Cloudflare R2,
+//!   MinIO, ...), signed with the standard `AWS_*` environment variables.
+//! - `gs://bucket/prefix`: Google Cloud Storage through its S3-compatible
+//!   XML API, with HMAC keys in the same variables.
+//! - `azure://account/container/prefix`: Azure Blob Storage with a SAS token.
+//! - `https://host/prefix/refs/<name>.snap.json`: read-only, any web server.
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::codec::{self, Codec};
+use crate::control::Phase;
+use crate::http::{HttpOptions, call_error, redact};
+use crate::store::{Compression, validate_ref_name};
+use crate::sync::SyncReport;
+use crate::{Descriptor, Error, Manifest, ObjectId, Result, Store};
+
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const MUTABLE: &str = "no-cache";
+const DESCRIPTOR_LIMIT: u64 = 1 << 20;
+/// Concurrent requests per transfer.
+const CONCURRENCY: usize = 16;
+
+/// Whether a key may change after it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mutability {
+    Immutable,
+    Mutable,
+}
+
+/// A key-value store holding a bucket layout.
+pub trait Bucket: Sync {
+    /// Reads `key`, or `None` if it does not exist. Fails if the object is
+    /// larger than `limit` bytes.
+    fn get(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>>;
+    /// Writes `key`. `content_type` and the cache policy are advisory.
+    fn put(&self, key: &str, body: &[u8], content_type: &str, mutability: Mutability) -> Result<()>;
+    /// A description safe to print: no credentials.
+    fn describe(&self) -> String;
+}
+
+/// Whether `location` names a bucket that can be published to.
+pub fn is_bucket(location: &str) -> bool {
+    ["s3://", "gs://", "azure://"].iter().any(|p| location.starts_with(p))
+}
+
+/// Whether `location` is the HTTPS URL of a bucket descriptor.
+pub fn is_descriptor_url(location: &str) -> bool {
+    (location.starts_with("https://") || location.starts_with("http://"))
+        && location.split(['?', '#']).next().is_some_and(|p| p.ends_with(".snap.json"))
+}
+
+/// Opens a bucket named by an `s3://`, `gs://` or `azure://` location.
+pub fn open(location: &str, http: &HttpOptions) -> Result<Box<dyn Bucket>> {
+    if let Some(rest) = location.strip_prefix("s3://") {
+        Ok(Box::new(S3Bucket::new(rest, None, http)?))
+    } else if let Some(rest) = location.strip_prefix("gs://") {
+        Ok(Box::new(S3Bucket::new(rest, Some("https://storage.googleapis.com"), http)?))
+    } else if let Some(rest) = location.strip_prefix("azure://") {
+        Ok(Box::new(AzureBucket::new(rest, http)?))
+    } else {
+        Err(Error::InvalidArgument(format!("{location} is not an s3://, gs:// or azure:// location")))
+    }
+}
+
+/// Opens the bucket a descriptor URL belongs to and returns the
+/// descriptor's key within it.
+pub fn open_descriptor_url(url: &str, http: &HttpOptions) -> Result<(Box<dyn Bucket>, String)> {
+    let (path, query) = match url.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (url, None),
+    };
+    let path = path.split('#').next().unwrap_or(path);
+    let cut = ["/refs/", "/snapshots/"].iter().filter_map(|m| path.rfind(m)).max().ok_or_else(|| {
+        Error::InvalidArgument(format!(
+            "{}: a bucket descriptor URL ends in /refs/<name>.snap.json or /snapshots/<id>.snap.json",
+            redact(url)
+        ))
+    })?;
+    let base = &path[..cut];
+    let key = path[cut + 1..].to_string();
+    Ok((Box::new(HttpBucket::new(base, query, http)?), key))
+}
+
+/// The descriptor key for a reference name or a full snapshot identity.
+pub fn descriptor_key(spec: &str) -> Result<String> {
+    let hex = spec.strip_prefix("b3:").unwrap_or(spec);
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(format!("snapshots/{}.snap.json", hex.to_ascii_lowercase()));
+    }
+    validate_ref_name(spec)?;
+    Ok(format!("refs/{spec}.snap.json"))
+}
+
+fn object_key(id: &ObjectId) -> String {
+    let hex = id.to_hex();
+    format!("objects/{}/{hex}", &hex[..2])
+}
+
+fn manifest_key(id: &ObjectId) -> String {
+    format!("manifests/{}", id.to_hex())
+}
+
+fn snapshot_key(id: &ObjectId) -> String {
+    format!("snapshots/{}.snap.json", id.to_hex())
+}
+
+/// The bytes stored for content given in a store's representation: canonical
+/// zstd frames as they are, raw content unless it could be mistaken for zstd.
+fn object_body(codec: Codec, payload: &[u8], raw_len: u64, id: ObjectId) -> Result<Cow<'_, [u8]>> {
+    match codec {
+        Codec::Zstd => Ok(Cow::Borrowed(payload)),
+        Codec::Raw if !payload.starts_with(&ZSTD_MAGIC) => Ok(Cow::Borrowed(payload)),
+        Codec::Raw => Ok(Cow::Owned(codec::encode(Codec::Zstd, payload))),
+        c => Ok(Cow::Owned(codec::encode(Codec::Zstd, &codec::decode(c, payload, raw_len as usize, id)?))),
+    }
+}
+
+/// The largest object a blob of `raw_len` bytes may be stored as.
+fn object_limit(raw_len: u64) -> u64 {
+    raw_len + raw_len / 64 + 4096
+}
+
+/// Decodes a manifest object, bounded by the store's manifest limit, and
+/// checks its identity.
+fn decode_manifest(store: &Store, id: &ObjectId, body: &[u8]) -> Result<Vec<u8>> {
+    let max = store.limits().max_manifest_bytes;
+    let bytes = if body.starts_with(&ZSTD_MAGIC) {
+        let size = codec::zstd_content_size(body).filter(|&s| s <= max).ok_or_else(|| Error::CorruptObject {
+            id: *id,
+            reason: "manifest frame size missing or too large".into(),
+        })?;
+        codec::decode(Codec::Zstd, body, size as usize, *id)?
+    } else {
+        body.to_vec()
+    };
+    if ObjectId::hash(crate::id::domain::MANIFEST, &bytes) != *id {
+        return Err(Error::CorruptObject { id: *id, reason: "manifest does not match its identity".into() });
+    }
+    Ok(bytes)
+}
+
+fn get_descriptor(bucket: &dyn Bucket, key: &str) -> Result<Option<Descriptor>> {
+    bucket.get(key, DESCRIPTOR_LIMIT)?.map(|b| Descriptor::from_json(&b)).transpose()
+}
+
+/// Runs `f` over `items` on up to `CONCURRENCY` threads, stopping at the
+/// first error or cancellation.
+fn parallel<T: Sync>(store: &Store, items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
+    let next = AtomicUsize::new(0);
+    let failed: Mutex<Option<Error>> = Mutex::new(None);
+    let threads = CONCURRENCY.min(items.len());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    if failed.lock().unwrap().is_some() {
+                        return;
+                    }
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { return };
+                    if let Err(e) = store.control().check().and_then(|_| f(item)) {
+                        failed.lock().unwrap().get_or_insert(e);
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    match failed.into_inner().unwrap() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Uploads a snapshot and, with `name`, points the bucket's reference at it.
+pub fn publish(store: &Store, bucket: &dyn Bucket, snapshot: &ObjectId, name: Option<&str>) -> Result<SyncReport> {
+    let start = Instant::now();
+    if let Some(n) = name {
+        validate_ref_name(n)?;
+    }
+    let desc = store.get_descriptor(snapshot)?;
+    let manifest = store.get_manifest(&desc.manifest)?;
+    let blobs = manifest.unique_blobs();
+    let mut report = SyncReport { snapshot: *snapshot, artifact_bytes: desc.size, ..Default::default() };
+
+    let complete = get_descriptor(bucket, &snapshot_key(snapshot))?.is_some();
+    let mut wanted: Vec<(ObjectId, u64)> = Vec::new();
+    if !complete {
+        let mut present = std::collections::HashSet::new();
+        if let Some(prev) = name.map(|n| get_descriptor(bucket, &format!("refs/{n}.snap.json"))).transpose()?.flatten()
+        {
+            let m = if store.has_manifest(&prev.manifest) {
+                store.get_manifest(&prev.manifest)?
+            } else {
+                match bucket.get(&manifest_key(&prev.manifest), store.limits().max_manifest_bytes + 4096)? {
+                    Some(body) => Manifest::decode(&decode_manifest(store, &prev.manifest, &body)?, store.limits())?,
+                    None => Manifest { entries: Vec::new(), ..manifest.clone() },
+                }
+            };
+            present.extend(m.unique_blobs().into_iter().map(|(id, _)| id));
+        }
+        wanted = blobs.iter().copied().filter(|(id, _)| !present.contains(id)).collect();
+    }
+
+    let sent_bytes = AtomicU64::new(0);
+    store.control().begin(Phase::Send, wanted.iter().map(|(_, n)| n).sum());
+    parallel(store, &wanted, |&(id, len)| {
+        let (c, payload) = store.read_stored(&id)?;
+        let body = object_body(c, &payload, len, id)?;
+        bucket.put(&object_key(&id), &body, "application/octet-stream", Mutability::Immutable)?;
+        sent_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
+        store.control().advance(len)
+    })?;
+    report.objects_sent = wanted.len() as u64;
+    report.missing_bytes = wanted.iter().map(|(_, n)| n).sum();
+    report.reused_bytes = desc.size.saturating_sub(report.missing_bytes);
+    report.payload_bytes = sent_bytes.into_inner();
+
+    let descriptor = desc.to_json();
+    if !complete {
+        let encoded = codec::encode(Codec::Zstd, &store.get_manifest_bytes(&desc.manifest)?);
+        bucket.put(&manifest_key(&desc.manifest), &encoded, "application/octet-stream", Mutability::Immutable)?;
+        report.manifest_bytes = encoded.len() as u64;
+        bucket.put(&snapshot_key(snapshot), descriptor.as_bytes(), "application/json", Mutability::Immutable)?;
+    }
+    if let Some(n) = name {
+        bucket.put(&format!("refs/{n}.snap.json"), descriptor.as_bytes(), "application/json", Mutability::Mutable)?;
+    }
+    report.up_to_date = complete;
+    report.protocol_bytes = report.payload_bytes + report.manifest_bytes + descriptor.len() as u64;
+    report.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(report)
+}
+
+/// Fetches the snapshot a bucket descriptor names into `store`. `expected`,
+/// when given, is an identity or prefix the snapshot must match; `check`
+/// sees the descriptor before anything else is fetched (for authenticity
+/// policy). With `name`, the store's reference of that name is set.
+pub fn fetch(
+    store: &Store,
+    bucket: &dyn Bucket,
+    descriptor: &str,
+    expected: Option<&str>,
+    name: Option<&str>,
+    check: impl Fn(&Descriptor) -> Result<()>,
+) -> Result<SyncReport> {
+    let start = Instant::now();
+    let desc = get_descriptor(bucket, descriptor)?
+        .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
+    if let Some(s) = expected {
+        let hex = s.trim_start_matches("b3:");
+        if hex.len() < 8 || !desc.snapshot.to_hex().starts_with(hex) {
+            return Err(Error::InvalidArgument(format!("{descriptor} names {}, not {s}", desc.snapshot)));
+        }
+    }
+    check(&desc)?;
+    let mut report = SyncReport { snapshot: desc.snapshot, artifact_bytes: desc.size, ..Default::default() };
+
+    store.begin_transfer(&desc.manifest)?;
+    let result = (|| {
+        let manifest = if store.has_manifest(&desc.manifest) {
+            let m = store.get_manifest(&desc.manifest)?;
+            desc.check_manifest(&m)?;
+            m
+        } else {
+            let body = bucket
+                .get(&manifest_key(&desc.manifest), store.limits().max_manifest_bytes + 4096)?
+                .ok_or(Error::MissingObject(desc.manifest))?;
+            report.manifest_bytes = body.len() as u64;
+            store.put_manifest_for(&desc, &decode_manifest(store, &desc.manifest, &body)?)?
+        };
+        let wanted: Vec<(ObjectId, u64)> =
+            manifest.unique_blobs().into_iter().filter(|(id, _)| !store.has_blob(id)).collect();
+        let fetched = AtomicU64::new(0);
+        store.control().begin(Phase::Receive, wanted.iter().map(|(_, n)| n).sum());
+        parallel(store, &wanted, |&(id, len)| {
+            let body = bucket.get(&object_key(&id), object_limit(len))?.ok_or(Error::MissingObject(id))?;
+            fetched.fetch_add(body.len() as u64, Ordering::Relaxed);
+            if body.starts_with(&ZSTD_MAGIC) {
+                store.put_encoded_untrusted(&id, Codec::Zstd, &body, len)?;
+            } else if body.len() as u64 != len {
+                return Err(Error::CorruptObject { id, reason: "length differs from manifest".into() });
+            } else {
+                store.put_blob_untrusted(&id, &body, Compression::Auto)?;
+            }
+            store.control().advance(len)
+        })?;
+        report.objects_sent = wanted.len() as u64;
+        report.missing_bytes = wanted.iter().map(|(_, n)| n).sum();
+        report.reused_bytes = desc.size.saturating_sub(report.missing_bytes);
+        report.payload_bytes = fetched.into_inner();
+        report.up_to_date = wanted.is_empty() && report.manifest_bytes == 0;
+        store.commit()?;
+        store.put_descriptor(&desc)?;
+        if let Some(n) = name {
+            store.set_ref(n, &desc.snapshot)?;
+        }
+        store.record_history(&desc.snapshot, "pull")
+    })();
+    store.end_transfer(&desc.manifest)?;
+    result?;
+    report.protocol_bytes = report.payload_bytes + report.manifest_bytes;
+    report.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(report)
+}
+
+fn join_key(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() { key.to_string() } else { format!("{prefix}/{key}") }
+}
+
+/// Splits `bucket/prefix` and normalizes the prefix.
+fn split_location(rest: &str) -> Result<(String, String)> {
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (name, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+    if name.is_empty() {
+        return Err(Error::InvalidArgument("bucket name is missing".into()));
+    }
+    let prefix = prefix.trim_matches('/');
+    check_key_chars(prefix)?;
+    Ok((name.to_string(), prefix.to_string()))
+}
+
+/// Keys are kept to characters every store and URL accepts unescaped.
+fn check_key_chars(key: &str) -> Result<()> {
+    let ok = key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+        && !key.split('/').any(|c| c == "." || c == "..");
+    if ok { Ok(()) } else { Err(Error::InvalidArgument(format!("bucket prefix {key:?} must use [A-Za-z0-9._/-]"))) }
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+fn require_https(url: &str, http: &HttpOptions) -> Result<()> {
+    if url.starts_with("https://") || (http.allow_insecure && url.starts_with("http://")) {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "{}: object storage requires https:// (plain http needs an explicit insecure opt-in)",
+            redact(url)
+        )))
+    }
+}
+
+/// Sends a request and maps the response status. Returns the body of a
+/// successful GET, `None` for 404.
+fn send(
+    agent: &ureq::Agent,
+    display: &str,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    limit: u64,
+) -> Result<Option<Vec<u8>>> {
+    let resp = match (method, body) {
+        ("PUT", Some(b)) => {
+            let mut req = agent.put(url);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            req.send(b)
+        }
+        _ => {
+            let mut req = agent.get(url);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            req.call()
+        }
+    };
+    let mut resp = resp.map_err(|e| call_error(display, e))?;
+    let status = resp.status().as_u16();
+    match status {
+        200..=299 => {}
+        404 if method == "GET" => return Ok(None),
+        401 | 403 => return Err(Error::Authentication(format!("{display}: access denied (HTTP {status})"))),
+        s if s >= 500 || s == 429 || s == 408 => {
+            return Err(Error::Transport(format!("{display}: server error HTTP {s}")));
+        }
+        s => {
+            let text = resp.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
+            let detail: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
+            return Err(Error::Protocol(format!("{display}: unexpected HTTP {s} {detail}")));
+        }
+    }
+    if method != "GET" {
+        return Ok(None);
+    }
+    let data = resp.body_mut().with_config().limit(limit + 1).read_to_vec().map_err(|e| match e {
+        ureq::Error::BodyExceedsLimit(_) => {
+            Error::LimitExceeded(format!("{display}: object larger than {limit} bytes"))
+        }
+        e => Error::Transport(format!("{display}: reading body: {e}")),
+    })?;
+    if data.len() as u64 > limit {
+        return Err(Error::LimitExceeded(format!("{display}: object larger than {limit} bytes")));
+    }
+    Ok(Some(data))
+}
+
+/// Amazon S3 and S3-compatible stores, with presigned requests.
+pub struct S3Bucket {
+    agent: ureq::Agent,
+    bucket: rusty_s3::Bucket,
+    credentials: Option<rusty_s3::Credentials>,
+    prefix: String,
+    display: String,
+}
+
+impl S3Bucket {
+    /// `rest` is `bucket/prefix`. The endpoint comes from
+    /// `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL`, else `default_endpoint`,
+    /// else AWS in `AWS_REGION`. Credentials come from `AWS_ACCESS_KEY_ID`,
+    /// `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; without them requests
+    /// are unsigned (public buckets).
+    pub fn new(rest: &str, default_endpoint: Option<&str>, http: &HttpOptions) -> Result<S3Bucket> {
+        let (name, prefix) = split_location(rest)?;
+        let custom = env("AWS_ENDPOINT_URL_S3").or_else(|| env("AWS_ENDPOINT_URL"));
+        let region = env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION")).unwrap_or_else(|| {
+            if custom.is_some() || default_endpoint.is_some() { "auto" } else { "us-east-1" }.into()
+        });
+        let aws = custom.is_none() && default_endpoint.is_none();
+        let endpoint = custom
+            .or_else(|| default_endpoint.map(String::from))
+            .unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+        require_https(&endpoint, http)?;
+        let url: url::Url = endpoint
+            .parse()
+            .map_err(|e| Error::InvalidArgument(format!("object storage endpoint {}: {e}", redact(&endpoint))))?;
+        // Virtual-hosted addressing on AWS (required for new buckets there),
+        // path-style elsewhere, which every compatible store accepts.
+        let style = if aws && !name.contains('.') { rusty_s3::UrlStyle::VirtualHost } else { rusty_s3::UrlStyle::Path };
+        let bucket = rusty_s3::Bucket::new(url, style, name.clone(), region)
+            .map_err(|e| Error::InvalidArgument(format!("bucket {name}: {e}")))?;
+        let credentials = match (env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY")) {
+            (Some(k), Some(s)) => Some(match env("AWS_SESSION_TOKEN") {
+                Some(t) => rusty_s3::Credentials::new_with_token(k, s, t),
+                None => rusty_s3::Credentials::new(k, s),
+            }),
+            _ => None,
+        };
+        let display = if prefix.is_empty() { format!("s3://{name}") } else { format!("s3://{name}/{prefix}") };
+        Ok(S3Bucket { agent: crate::http::agent(http), bucket, credentials, prefix, display })
+    }
+}
+
+/// Presigned URLs need only live for the request they are made for.
+const SIGNATURE_LIFETIME: Duration = Duration::from_secs(15 * 60);
+
+impl Bucket for S3Bucket {
+    fn get(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        use rusty_s3::S3Action;
+        let shown = format!("{}/{key}", self.display);
+        let key = join_key(&self.prefix, key);
+        let url = self.bucket.get_object(self.credentials.as_ref(), &key).sign(SIGNATURE_LIFETIME);
+        send(&self.agent, &shown, "GET", url.as_str(), &[], None, limit)
+    }
+
+    fn put(&self, key: &str, body: &[u8], content_type: &str, mutability: Mutability) -> Result<()> {
+        use rusty_s3::S3Action;
+        let shown = format!("{}/{key}", self.display);
+        let key = join_key(&self.prefix, key);
+        let url = self.bucket.put_object(self.credentials.as_ref(), &key).sign(SIGNATURE_LIFETIME);
+        let cache = if mutability == Mutability::Immutable { IMMUTABLE } else { MUTABLE };
+        let headers = [("Content-Type", content_type), ("Cache-Control", cache)];
+        send(&self.agent, &shown, "PUT", url.as_str(), &headers, Some(body), 0).map(|_| ())
+    }
+
+    fn describe(&self) -> String {
+        self.display.clone()
+    }
+}
+
+/// Azure Blob Storage, authorized with a shared access signature.
+pub struct AzureBucket {
+    agent: ureq::Agent,
+    base: String,
+    sas: Option<String>,
+    prefix: String,
+    display: String,
+}
+
+impl AzureBucket {
+    /// `rest` is `account/container/prefix`. The SAS token comes from
+    /// `AZURE_STORAGE_SAS_TOKEN`; `AZURE_STORAGE_BLOB_ENDPOINT` overrides
+    /// `https://<account>.blob.core.windows.net` (for example for Azurite).
+    pub fn new(rest: &str, http: &HttpOptions) -> Result<AzureBucket> {
+        let (account, rest) = rest
+            .split_once('/')
+            .ok_or_else(|| Error::InvalidArgument("azure:// locations are azure://account/container/prefix".into()))?;
+        let (container, prefix) = split_location(rest)?;
+        if account.is_empty() || !account.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(Error::InvalidArgument(format!("storage account name {account:?} is invalid")));
+        }
+        let endpoint =
+            env("AZURE_STORAGE_BLOB_ENDPOINT").unwrap_or_else(|| format!("https://{account}.blob.core.windows.net"));
+        require_https(&endpoint, http)?;
+        let base = format!("{}/{container}", endpoint.trim_end_matches('/'));
+        let sas = env("AZURE_STORAGE_SAS_TOKEN").map(|s| s.trim_start_matches('?').to_string());
+        let display = format!("azure://{account}/{container}{}{prefix}", if prefix.is_empty() { "" } else { "/" });
+        Ok(AzureBucket { agent: crate::http::agent(http), base, sas, prefix, display })
+    }
+
+    fn url(&self, key: &str) -> String {
+        let mut url = format!("{}/{key}", self.base);
+        if let Some(s) = &self.sas {
+            url.push('?');
+            url.push_str(s);
+        }
+        url
+    }
+}
+
+impl Bucket for AzureBucket {
+    fn get(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        let shown = format!("{}/{key}", self.display);
+        let key = join_key(&self.prefix, key);
+        let headers = [("x-ms-version", "2021-12-02")];
+        send(&self.agent, &shown, "GET", &self.url(&key), &headers, None, limit)
+    }
+
+    fn put(&self, key: &str, body: &[u8], content_type: &str, mutability: Mutability) -> Result<()> {
+        let shown = format!("{}/{key}", self.display);
+        let key = join_key(&self.prefix, key);
+        let cache = if mutability == Mutability::Immutable { IMMUTABLE } else { MUTABLE };
+        let headers = [
+            ("x-ms-version", "2021-12-02"),
+            ("x-ms-blob-type", "BlockBlob"),
+            ("x-ms-blob-content-type", content_type),
+            ("x-ms-blob-cache-control", cache),
+        ];
+        send(&self.agent, &shown, "PUT", &self.url(&key), &headers, Some(body), 0).map(|_| ())
+    }
+
+    fn describe(&self) -> String {
+        self.display.clone()
+    }
+}
+
+/// A bucket served by any web server: read-only.
+pub struct HttpBucket {
+    agent: ureq::Agent,
+    base: String,
+    query: Option<String>,
+    auth: Option<String>,
+    display: String,
+}
+
+impl HttpBucket {
+    /// `base` is the bucket's URL; `query`, if any, is appended to every
+    /// request (for example a signed-URL token). Credentials for an
+    /// `Authorization` header come from `http`.
+    pub fn new(base: &str, query: Option<&str>, http: &HttpOptions) -> Result<HttpBucket> {
+        require_https(base, http)?;
+        Ok(HttpBucket {
+            agent: crate::http::agent(http),
+            base: base.trim_end_matches('/').to_string(),
+            query: query.map(String::from),
+            auth: http.authorization.clone(),
+            display: redact(base),
+        })
+    }
+}
+
+impl Bucket for HttpBucket {
+    fn get(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        let mut url = format!("{}/{key}", self.base);
+        if let Some(q) = &self.query {
+            url.push('?');
+            url.push_str(q);
+        }
+        let auth = self.auth.as_deref().map(|a| [("Authorization", a)]);
+        let headers: &[(&str, &str)] = auth.as_ref().map_or(&[], |h| &h[..]);
+        send(&self.agent, &format!("{}/{key}", self.display), "GET", &url, headers, None, limit)
+    }
+
+    fn put(&self, _: &str, _: &[u8], _: &str, _: Mutability) -> Result<()> {
+        Err(Error::Unsupported(format!(
+            "{} is read-only over plain HTTP; publish with s3://, gs:// or azure://",
+            self.display
+        )))
+    }
+
+    fn describe(&self) -> String {
+        self.display.clone()
+    }
+}
+
+/// A bucket in a local directory, for example the document root of a web
+/// server. Writes go through a temporary file and a rename.
+pub struct DirBucket {
+    root: PathBuf,
+}
+
+impl DirBucket {
+    pub fn new(root: impl Into<PathBuf>) -> DirBucket {
+        DirBucket { root: root.into() }
+    }
+
+    fn path(&self, key: &str) -> Result<PathBuf> {
+        check_key_chars(key)?;
+        Ok(self.root.join(key))
+    }
+}
+
+impl Bucket for DirBucket {
+    fn get(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        let path = self.path(key)?;
+        match std::fs::metadata(&path) {
+            Ok(m) if m.len() > limit => {
+                Err(Error::LimitExceeded(format!("{}: object larger than {limit} bytes", path.display())))
+            }
+            Ok(_) => std::fs::read(&path).map(Some).map_err(Error::io("read", &path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::io("read", &path)(e)),
+        }
+    }
+
+    fn put(&self, key: &str, body: &[u8], _: &str, _: Mutability) -> Result<()> {
+        let path = self.path(key)?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir).map_err(Error::io("create directory", dir))?;
+        let mut suffix = [0u8; 8];
+        getrandom::fill(&mut suffix).map_err(|e| Error::Unsupported(format!("random: {e}")))?;
+        let tmp = dir.join(format!(".tmp-{}", suffix.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        std::fs::write(&tmp, body).map_err(Error::io("write", &tmp))?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            Error::io("rename", &path)(e)
+        })
+    }
+
+    fn describe(&self) -> String {
+        self.root.display().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_locations() {
+        let id = ObjectId::blob(b"x");
+        let hex = id.to_hex();
+        assert_eq!(object_key(&id), format!("objects/{}/{hex}", &hex[..2]));
+        assert_eq!(descriptor_key("main").unwrap(), "refs/main.snap.json");
+        assert_eq!(descriptor_key(&format!("b3:{hex}")).unwrap(), format!("snapshots/{hex}.snap.json"));
+        assert!(descriptor_key("../x").is_err());
+        assert_eq!(split_location("b/a/b/").unwrap(), ("b".into(), "a/b".into()));
+        assert!(split_location("b/../x").is_err());
+        assert!(split_location("b/a b").is_err());
+        assert!(is_bucket("s3://b") && is_bucket("gs://b/p") && is_bucket("azure://a/c"));
+        assert!(!is_bucket("https://x/y.snap"));
+        assert!(is_descriptor_url("https://cdn.example.com/app/refs/main.snap.json?sig=1"));
+        assert!(!is_descriptor_url("https://cdn.example.com/app.snap"));
+    }
+
+    #[test]
+    fn descriptor_urls_name_their_bucket() {
+        let http = HttpOptions::default();
+        let (b, key) = open_descriptor_url("https://cdn.example.com/app/refs/main.snap.json?t=1", &http).unwrap();
+        assert_eq!(key, "refs/main.snap.json");
+        assert_eq!(b.describe(), "https://cdn.example.com/app");
+        assert!(open_descriptor_url("https://cdn.example.com/app/main.snap.json", &http).is_err());
+        assert!(open_descriptor_url("http://cdn.example.com/refs/main.snap.json", &http).is_err());
+    }
+
+    #[test]
+    fn raw_content_that_looks_like_zstd_is_encoded() {
+        let id = ObjectId::blob(b"");
+        let plain = b"hello";
+        assert!(matches!(object_body(Codec::Raw, plain, 5, id).unwrap(), Cow::Borrowed(_)));
+        let tricky = [&ZSTD_MAGIC[..], b"not a frame"].concat();
+        let body = object_body(Codec::Raw, &tricky, tricky.len() as u64, id).unwrap();
+        assert!(body.starts_with(&ZSTD_MAGIC));
+        assert_eq!(codec::decode(Codec::Zstd, &body, tricky.len(), id).unwrap(), tricky);
+    }
+}
