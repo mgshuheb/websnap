@@ -47,6 +47,24 @@
     })
   }
 
+  // Videos rendered in light and dark: follow the page's theme.
+  const dark = matchMedia('(prefers-color-scheme: dark)')
+  const themeVideos = () => {
+    const t = document.documentElement.dataset.theme
+    const theme = t === 'dark' || t === 'light' ? t : dark.matches ? 'dark' : 'light'
+    for (const v of document.querySelectorAll('video[data-theme-src]')) {
+      const base = v.dataset.themeSrc.replace('{theme}', theme)
+      if (v.dataset.shown === base || (!v.paused && v.currentTime > 0)) continue
+      v.dataset.shown = base
+      v.poster = v.dataset.themePoster.replace('{theme}', theme)
+      v.innerHTML = `<source src="${base}.webm" type="video/webm"><source src="${base}.mp4" type="video/mp4">`
+      v.load()
+    }
+  }
+  themeVideos()
+  dark.addEventListener('change', themeVideos)
+  new MutationObserver(themeVideos).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+
   // Tooltips on figure bars
   const tip = document.createElement('div')
   tip.className = 'tip'

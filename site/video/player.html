@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<title>WebSnap comparison video</title>
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+html, body { width: 1280px; height: 720px; overflow: hidden; }
+body { background: var(--paper); }
+.scene { position: absolute; inset: 0; padding: 48px 64px; display: none; flex-direction: column; gap: 24px; }
+.scene.on { display: flex; }
+.top-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; }
+.kicker { font: 500 14px/18px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.title { font: 600 36px/42px var(--sans); letter-spacing: -0.02em; margin-top: 8px; }
+.clock { text-align: right; }
+.clock .t { font: 500 64px/64px var(--mono); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.clock .s { font: 14px/20px var(--mono); color: var(--muted); margin-top: 8px; }
+.speed { display: inline-block; margin-top: 10px; }
+.screen { flex: 1; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.screen .bar { padding: 10px 20px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+.screen pre { margin: 0; padding: 16px 20px; font: 16px/24px var(--mono); white-space: pre-wrap; overflow: hidden; flex: 1; }
+.screen .cmd { font-weight: 500; }
+.screen .k { color: var(--muted); }
+.screen .hi { color: var(--signal); }
+.screen .ok { color: var(--success); }
+.cursor { display: inline-block; width: 10px; height: 20px; background: var(--ink); vertical-align: -3px; }
+.wire { display: grid; gap: 10px; }
+.wire .meter { font: 15px/20px var(--mono); }
+.chunks { height: 36px; }
+.legend { display: flex; gap: 20px; font: 13px/18px var(--mono); color: var(--muted); }
+.legend i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; }
+
+#intro { justify-content: center; gap: 32px; }
+#intro .lock svg { height: 56px; width: auto; color: var(--ink); }
+#intro h1 { font: 600 52px/58px var(--sans); letter-spacing: -0.02em; }
+#intro p { font: 20px/30px var(--sans); color: var(--muted); max-width: 900px; }
+
+#results .rows { display: grid; gap: 28px; }
+#results .grp { display: grid; gap: 10px; }
+#results .row { display: grid; grid-template-columns: 300px minmax(0, 1fr); align-items: center; gap: 16px; }
+#results .who { font: 17px/22px var(--sans); color: var(--muted); }
+#results .who b { color: var(--ink); font-weight: 600; }
+#results .tr { display: flex; align-items: center; gap: 12px; height: 30px; }
+#results .fill { height: 100%; background: var(--line-strong); border-radius: 0 3px 3px 0; min-width: 3px; }
+#results .fill.me { background: var(--ink); }
+#results .val { font: 16px/20px var(--mono); white-space: nowrap; }
+#results .notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; border-top: 1px solid var(--line); padding-top: 20px; font: 14px/20px var(--sans); color: var(--muted); }
+#results .notes b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 4px; }
+.foot { font: 13px/18px var(--mono); color: var(--muted); }
+</style>
+</head>
+<body>
+<section class="scene" id="intro">
+  <div class="lock"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></div>
+  <h1>Deploying the next release<br>of a 1 GB build.</h1>
+  <p id="intro-sub"></p>
+</section>
+
+<section class="scene" id="run">
+  <div class="top-row">
+    <div><div class="kicker" id="run-kicker"></div><div class="title" id="run-title"></div></div>
+    <div class="clock"><div class="t" id="run-clock">0.0 s</div><div class="s" id="run-speed"></div></div>
+  </div>
+  <div class="screen">
+    <div class="bar"><span class="kicker" id="run-host"></span><span class="badge" id="run-state"></span></div>
+    <pre id="run-term"></pre>
+  </div>
+  <div class="wire">
+    <div class="meter" style="display:flex;justify-content:space-between"><span id="run-bytes"></span><span class="muted" id="run-scale"></span></div>
+    <div class="chunks" id="run-chunks"></div>
+    <div class="legend"><span><i style="background:var(--ink)"></i>sent over the link</span><span><i style="background:var(--signal)"></i>in flight</span><span><i style="background:var(--line)"></i>not sent</span></div>
+  </div>
+</section>
+
+<section class="scene" id="results">
+  <div><div class="kicker">Result · median of 3 recorded runs each</div><div class="title">Next release of a 1 GB build, one edit</div></div>
+  <div class="rows" id="res-rows"></div>
+  <div class="notes" id="res-notes"></div>
+  <div class="foot" id="res-foot"></div>
+</section>
+
+<script>
+{
+  const SEGMENTS = 48
+  const ease = (x) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3)
+  const fmtBytes = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MiB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KiB' : b + ' B'
+  const fmtS = (ms) => (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + ' s'
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+  const $ = (id) => document.getElementById(id)
+
+  // Colors the label column of websnap's human output, as in the terminal.
+  const styleOut = (text) => esc(text).replace(/^([A-Z][A-Za-z ]+:)(\s*)(.*)$/gm, (_, k, sp, v) => {
+    const cls = /^(Payload sent|Stored):/.test(k) ? 'hi' : v === 'passed' ? 'ok' : ''
+    return `<span class="k">${k}</span>${sp}${cls ? `<span class="${cls}">${v}</span>` : v}`
+  })
+
+  let rec, plan
+  const bytesAt = (series, t) => {
+    let v = 0
+    for (const [ms, b] of series) if (ms <= t) v = Math.max(v, b)
+    return v
+  }
+
+  function build(r) {
+    rec = r
+    const up = r.runs.find((x) => x.id === 'upload')
+    const ws = r.runs.find((x) => x.id === 'websnap')
+    const scale = up.steps.reduce((t, s) => t + s.wire, 0)
+    const runScene = (run, speed, kicker) => {
+      const steps = run.steps
+      const total = steps.reduce((t, s) => t + s.ms, 0)
+      return { kind: 'run', run, speed, kicker, scale, total, dur: 900 + total / speed + 3200 }
+    }
+    plan = [
+      { kind: 'intro', dur: 3600 },
+      runScene(up, 4, 'The conventional way'),
+      runScene(ws, 1, 'With websnap'),
+      { kind: 'results', dur: 9000 },
+    ]
+    let at = 0
+    for (const s of plan) { s.start = at; at += s.dur }
+    window.duration = at
+    $('intro-sub').textContent = `${r.dataset.files.toLocaleString('en')} files, ${fmtBytes(r.dataset.bytes)}. The next build changes ${r.dataset.change}. Pushed over SSH through an emulated ${r.link.rtt_ms} ms, ${r.link.mbps} Mbit/s link. Every run below is a real recording.`
+    buildResults()
+  }
+
+  function buildResults() {
+    const order = ['upload', 'rsync', 'websnap']
+    const runs = order.map((id) => rec.runs.find((x) => x.id === id))
+    const label = { upload: 'Upload the whole build', rsync: 'rsync -az --delete', websnap: 'websnap pack + push' }
+    const ms = runs.map((r) => r.steps.reduce((t, s) => t + s.ms, 0))
+    const wire = runs.map((r) => r.steps.reduce((t, s) => t + s.wire, 0))
+    const grp = (title, vals, fmt) => `<div class="grp"><div class="kicker">${title}</div>` + runs.map((r, i) =>
+      `<div class="row"><span class="who">${r.id === 'websnap' ? '<b>' + label[r.id] + '</b>' : label[r.id]}</span><div class="tr"><span class="fill${r.id === 'websnap' ? ' me' : ''}" data-w="${vals[i] / Math.max(...vals)}"></span><span class="val">${fmt(vals[i])}</span></div></div>`).join('') + '</div>'
+    $('res-rows').innerHTML = grp('Time to the new release', ms, fmtS) + grp('Bytes on the wire', wire, fmtBytes)
+    $('res-notes').innerHTML = [
+      ['Upload the whole build', 'Compresses and sends everything, unpacks into a new directory and switches a link. Nothing is verified end to end.'],
+      ['rsync', 'Compares file lists and sends the changed files. Updates the live directory in place: no atomic switch, no rollback, no end-to-end verification.'],
+      ['websnap', 'Pack hashes the build locally; push sends only missing objects, verifies every one, builds the release aside and switches atomically. Older releases stay for rollback.'],
+    ].map(([t, d]) => `<div><b>${t}</b>${d}</div>`).join('')
+    $('res-foot').textContent = `Recorded ${rec.recorded} on ${rec.machine}. Link emulated by a userspace TCP proxy. Method and repeatable benchmarks: github.com/mgshuheb/websnap/tree/main/benchmarks`
+  }
+
+  function renderRun(s, local) {
+    const run = s.run
+    const pre = 900
+    const t = Math.max(0, (local - pre) * s.speed) // real milliseconds into the run
+    $('run-kicker').textContent = s.kicker
+    $('run-title').textContent = run.id === 'upload' ? 'Upload the whole build' : 'Send only what is missing'
+    $('run-speed').innerHTML = s.speed === 1 ? 'real time' : `played at ${s.speed}× · clock shows real time`
+    const done = t >= s.total
+    $('run-clock').textContent = fmtS(Math.min(t, s.total))
+    $('run-host').textContent = 'deploy@build → server · 20 ms, 100 Mbit/s'
+    $('run-state').className = 'badge ' + (done ? 'ok' : local < pre ? '' : 'live')
+    $('run-state').textContent = done ? '✓ Done' : local < pre ? 'Ready' : '● Running'
+
+    // Terminal: each step's command is typed during the pre-roll or as the
+    // previous step ends, then its output appears at its recorded times.
+    let html = ''
+    let offset = 0
+    let sent = 0
+    for (const [i, step] of run.steps.entries()) {
+      const rel = t - offset
+      if (i > 0 && rel < 0) break
+      const cmd = step.display
+      const typed = i === 0 ? Math.min(cmd.length, Math.floor(cmd.length * Math.min(1, local / (pre * 0.8)))) : cmd.length
+      html += `<span class="cmd">$ ${esc(cmd.slice(0, typed))}</span>`
+      if (local < pre && i === 0) { html += '<span class="cursor"></span>'; break }
+      html += '\n'
+      const out = step.output.filter(([ms]) => ms <= rel).map(([, d]) => d).join('')
+      html += styleOut(out)
+      if (out && !out.endsWith('\n')) html += '\n'
+      sent += rel >= step.ms ? step.wire : bytesAt(step.bytes, rel)
+      if (rel < step.ms) { html += '<span class="cursor"></span>'; break }
+      if (out) html += '\n'
+      offset += step.ms
+    }
+    if (done) html += '<span class="cmd">$ </span><span class="cursor"></span>'
+    const term = $('run-term')
+    term.innerHTML = html
+    term.scrollTop = term.scrollHeight
+    $('run-bytes').textContent = `${fmtBytes(sent)} on the wire`
+    $('run-scale').textContent = `bar: ${fmtBytes(s.scale)}, the whole-build upload`
+    const frac = sent / s.scale
+    const full = Math.floor(frac * SEGMENTS)
+    const cells = []
+    for (let k = 0; k < SEGMENTS; k++) {
+      const c = k < full ? 'done' : k === full && frac > 0 && !done ? 'fly' : k === full && frac > 0 && done && frac * SEGMENTS > full ? 'done' : ''
+      cells.push(`<i class="${c}"${k === full && frac > 0 && frac * SEGMENTS - full < 0.08 ? ' style="flex:0 0 3px"' : ''}></i>`)
+    }
+    $('run-chunks').innerHTML = cells.join('')
+  }
+
+  function renderResults(local) {
+    const p = ease((local - 400) / 1400)
+    for (const f of document.querySelectorAll('#results .fill')) f.style.width = `calc((100% - 9em) * ${Number(f.dataset.w) * p})`
+  }
+
+  window.render = (time) => {
+    const s = plan.find((x) => time >= x.start && time < x.start + x.dur) ?? plan[plan.length - 1]
+    for (const el of document.querySelectorAll('.scene')) el.classList.remove('on')
+    const local = time - s.start
+    if (s.kind === 'intro') $('intro').classList.add('on')
+    if (s.kind === 'run') { $('run').classList.add('on'); renderRun(s, local) }
+    if (s.kind === 'results') { $('results').classList.add('on'); renderResults(local) }
+  }
+
+  window.ready = fetch(new URLSearchParams(location.search).get('rec') ?? 'recording.json')
+    .then((r) => r.json())
+    .then((r) => { build(r); render(0); return document.fonts.ready })
+}
+</script>
+</body>
+</html>

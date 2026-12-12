@@ -28,7 +28,7 @@
     <span class="label">Benchmarks</span>
     <h1 class="display">64.5 KiB for the next 1 GB release.</h1>
     <p class="lede">A synthetic 1 GB web release and its one-edit successor, pushed over SSH through an emulated 20 ms, 100 Mbit/s link. WebSnap against rsync and tar with zstd, on the same data, machine and link. Medians of three runs.</p>
-    <nav class="toc" aria-label="On this page"><a href="#charts">Charts</a><a href="#network">Network results</a><a href="#local">Local results</a><a href="#method">Method</a><a href="#not-measured">Not measured</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#charts">Charts</a><a href="#recorded">Video</a><a href="#network">Network results</a><a href="#local">Local results</a><a href="#method">Method</a><a href="#not-measured">Not measured</a></nav>
   </div>
 </section>
 
@@ -53,6 +53,23 @@
 <div class="figrow"><span class="who">tar | zstd -3 | ssh</span><div class="track" data-tip="tar | zstd -3 | ssh: 48.4 s. 572.8 MiB on the wire."><span class="fill" style="--w:0.9725"></span><span class="val">48.4 s</span></div></div>
 </div></figure>
     <p class="small muted">Highlighted bars are WebSnap. Hover a bar for what the command guarantees. WebSnap verifies every object end to end; rsync and tar do not, and rsync updates files in place.</p>
+  </div>
+</section>
+
+<section class="band" id="recorded">
+  <div class="wrap grid" style="gap:24px">
+    <div class="head" style="margin:0">
+      <span class="label">Recorded</span>
+      <h2 class="h1">Watch the next release go out.</h2>
+      <p class="muted">The same 1 GB dataset and link, recorded with <code>site/video/record.mjs</code>: three runs of each method, the median shown. These runs include websnap's local <code>pack</code> step, which the tables below measure separately.</p>
+    </div>
+    <figure class="video">
+      <video controls playsinline preload="none" poster="video/poster-light.png" data-theme-src="video/comparison-{theme}" data-theme-poster="video/poster-{theme}.png" aria-describedby="video-cap">
+        <source src="video/comparison-light.webm" type="video/webm">
+        <source src="video/comparison-light.mp4" type="video/mp4">
+      </video>
+      <figcaption id="video-cap" class="small muted">Real recordings over an emulated 20 ms, 100 Mbit/s link: the median of three runs of each method. The whole-build upload plays at 4×; everything else is real time. Counting the local <code>pack</code> step, websnap took 1.81 s against rsync's 1.19 s, while sending 12× fewer bytes, verifying every object and switching the release atomically. Raw data: <a href="video/recording.json">recording.json</a>; scripts in <a href="https://github.com/mgshuheb/websnap/tree/main/site/video">site/video</a>.</figcaption>
+    </figure>
   </div>
 </section>
 

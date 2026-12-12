@@ -197,6 +197,10 @@ section.band.ink .muted, section.band.ink .label, section.band.ink .vs { color: 
 .stat .n { font: 600 clamp(32px, 4.4vw, 44px)/1.05 var(--sans); letter-spacing: -0.02em; }
 .stat .vs { font: 13px/18px var(--mono); color: var(--muted); }
 
+/* Video */
+.video { margin: 0; display: grid; gap: 12px; }
+.video video { width: 100%; height: auto; aspect-ratio: 16 / 9; display: block; background: var(--sunken); border: 1px solid var(--line); }
+
 /* Tables */
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; }
