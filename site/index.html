@@ -70,6 +70,149 @@
   </div>
 </section>
 
+<section class="band" id="change" aria-labelledby="change-h">
+  <div class="wrap grid" style="gap:32px">
+    <div class="head" style="margin:0">
+      <span class="label">Why websnap</span>
+      <h2 class="h1" id="change-h">One small change shouldn't mean one big deployment.</h2>
+      <p class="lede">Git changed how we distribute source code. Docker changed how we distribute application layers. WebSnap changes how we distribute deployable applications.</p>
+    </div>
+
+    <div class="cx-top">
+      <div class="cx-diff" aria-label="The code change">
+        <span class="cap">src/shipping.js</span>
+        <code class="del">- export const freeShippingOver = 50</code>
+        <code class="add hl">+ export const freeShippingOver = 40</code>
+      </div>
+      <div class="cx-ctl" hidden>
+        <button class="btn primary" type="button" id="cx-run">Make a code change</button>
+        <label>Application <output id="cx-size-o" for="cx-size">500 MB</output>
+          <input type="range" id="cx-size" min="0" max="4" step="1" value="2" aria-valuetext="500 MB"></label>
+        <label>Changed in the build <output id="cx-change-o" for="cx-change">1.0 MB</output>
+          <input type="range" id="cx-change" min="0" max="8" step="1" value="3" aria-valuetext="1.0 MB"></label>
+      </div>
+    </div>
+
+    <div class="cx-key small">
+      <span class="badge">Illustrative model · not measured</span>
+      <span><i class="sw"></i>Already in place</span>
+      <span><i class="sw new"></i>Changed: must be transferred</span>
+    </div>
+
+    <div class="lanes">
+      <article class="lane" data-lane="full" aria-labelledby="ln-full">
+        <header>
+          <span class="label">Conventional full-artifact CI/CD</span>
+          <h3 id="ln-full">GitHub CI/CD</h3>
+          <p class="small muted">A GitHub Actions job uploads the whole build.</p>
+        </header>
+        <div class="viz" role="img" aria-label="The whole 500 MB artifact is uploaded again.">
+          <div class="who"><span>CI runner</span><span data-f="size">500 MB</span></div>
+          <div class="art src"><span class="seg new" style="--f:1"></span></div>
+          <div class="pipe"></div>
+          <div class="who"><span>Server</span></div>
+          <div class="art dst"><span class="seg new" style="--f:1"></span></div>
+          <div class="scale"><span>One artifact: build output, dependencies, runtime files</span></div>
+        </div>
+        <ol class="lsteps">
+          <li data-at="0">Code change</li>
+          <li data-at="1">Build</li>
+          <li data-at="2">Package the whole artifact</li>
+          <li data-at="3">Upload the whole artifact</li>
+          <li data-at="4">Replace the release</li>
+        </ol>
+        <div class="lane-out">
+          <span class="n" data-out>500 MB</span>
+          <span class="sub" data-sub>the whole artifact, transferred</span>
+          <p class="lane-cap">A new release is packaged and shipped as a complete artifact.</p>
+          <span class="lane-done" data-done>✓ Complete release · <span data-f="size">500 MB</span></span>
+        </div>
+      </article>
+
+      <article class="lane" data-lane="docker" aria-labelledby="ln-docker">
+        <header>
+          <span class="label">Container image</span>
+          <h3 id="ln-docker">Docker</h3>
+          <p class="small muted">The same application as four image layers.</p>
+        </header>
+        <div class="viz" role="img" aria-label="The server reuses 450 MB of layers; the 50 MB application layer is transferred in full.">
+          <div class="who"><span>CI runner</span><span data-f="size">500 MB</span></div>
+          <div class="art src"><span class="seg" style="--f:40"></span><span class="seg" style="--f:20"></span><span class="seg" style="--f:30"></span><span class="seg new" style="--f:10"></span></div>
+          <div class="pipe"></div>
+          <div class="who"><span>Server</span></div>
+          <div class="art dst"><span class="seg" style="--f:40"></span><span class="seg" style="--f:20"></span><span class="seg" style="--f:30"></span><span class="seg new" style="--f:10"></span></div>
+          <div class="scale layers"><span style="--f:40">OS <b data-l="0.4">200 MB</b></span><span style="--f:20">Runtime <b data-l="0.2">100 MB</b></span><span style="--f:30">Deps <b data-l="0.3">150 MB</b></span><span style="--f:10">App <b data-l="0.1">50 MB</b></span></div>
+        </div>
+        <ol class="lsteps">
+          <li data-at="0">Code change</li>
+          <li data-at="1">Build</li>
+          <li data-at="2">Build the image layers</li>
+          <li data-at="3">Push and pull the changed layer</li>
+          <li data-at="4">Start the new container</li>
+        </ol>
+        <div class="lane-out">
+          <span class="n" data-out>50 MB</span>
+          <span class="sub" data-sub>the whole application layer, transferred</span>
+          <p class="lane-cap">Unchanged layers are reused. Modified layers are transferred in full.</p>
+          <span class="lane-done" data-done>✓ Complete release · <span data-f="size">500 MB</span></span>
+        </div>
+      </article>
+
+      <article class="lane me" data-lane="ws" aria-labelledby="ln-ws">
+        <header>
+          <span class="label">Content-addressed</span>
+          <h3 id="ln-ws">WebSnap</h3>
+          <p class="small muted">The same application as content-addressed chunks.</p>
+        </header>
+        <div class="viz" role="img" aria-label="The server already holds every chunk except 17; only those and the manifest are transferred.">
+          <div class="who"><span>CI runner</span><span data-f="size">500 MB</span></div>
+          <div class="art src cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="new"></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="pipe"></div>
+          <div class="who"><span>Server</span><span class="cur" data-cur>current → new release</span></div>
+          <div class="art dst cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="new"></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="scale"><span>Each square is 1% of the application; real chunks average 64 KiB</span></div>
+        </div>
+        <ol class="lsteps">
+          <li data-at="0">Code change</li>
+          <li data-at="1">Build</li>
+          <li data-at="2">Find the chunks the server lacks</li>
+          <li data-at="3">Send only those chunks</li>
+          <li data-at="4">Reconstruct and verify every byte</li>
+          <li data-at="5">Activate atomically</li>
+        </ol>
+        <div class="lane-out">
+          <span class="n"><span data-out>1.1 MB</span> <small>+ manifest</small></span>
+          <span class="sub" data-sub>17 missing chunks of about 64 KiB</span>
+          <p class="lane-cap">Transfer what changed. Reconstruct the complete release.</p>
+          <span class="lane-done" data-done>✓ Complete release · <span data-f="size">500 MB</span></span>
+        </div>
+      </article>
+    </div>
+
+    <p class="sr" aria-live="polite" id="cx-live"></p>
+
+    <details class="fine">
+      <summary>What this model simplifies</summary>
+      <ul>
+        <li>The first lane is a conventional full-artifact pipeline, not GitHub itself. Git already transfers only the objects a repository lacks, and a GitHub Actions job can run any deploy step, websnap included.</li>
+        <li>Docker reuses content-addressed layers it already has. A layer that changes is sent whole. The four-layer split is an example and scales with the application size.</li>
+        <li>A small source change does not always mean a small build change: bundlers rename hashed files and minified output shifts. The slider sets how much of the build output changed, not how many source lines.</li>
+        <li>The websnap figure assumes the change sits in one place: the chunks it covers plus one neighbour, at the 64 KiB average chunk size. Chunk boundaries, build determinism, compression, metadata and what the server already holds decide real sizes. The manifest is sent as a delta against a release the server holds.</li>
+        <li>Sizes are before compression. Every lane animates for the same length; the animation does not show time. Atomic activation uses release roots on Unix servers.</li>
+        <li>websnap does not replace CI or containers: it runs after your build, and a container can serve the release it activates, as in the <a href="integrations.html#together">GitHub, Docker and websnap example</a>. Measured results are in the 1 GB challenge below and on <a href="benchmarks.html">Benchmarks</a>.</li>
+      </ul>
+    </details>
+
+    <div class="cx-close">
+      <p class="close3"><span>Git distributes code.</span><span>Docker distributes layers.</span><span>WebSnap distributes change.</span></p>
+      <div class="grid" style="gap:16px;align-content:end">
+        <p class="lede">Deliver complete application releases without repeatedly transferring content your infrastructure already has.</p>
+        <p><a href="#quick-start">Get started: three commands after your build</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section class="band ink">
   <div class="wrap">
     <div class="head">
