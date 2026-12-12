@@ -58,6 +58,33 @@ First release.
   generic Node.js adapter.
 - GitHub Action that installs a checksum-verified release.
 
+### Security hardening
+
+- Symbolic link targets may not pass through another symlink in the same
+  snapshot, closing a chain that could point outside the artifact.
+- Manifest and protocol decoding is bounded relative to input size, and a
+  bundle's trust policy is checked before its manifest is imported.
+- Received zstd objects are stored only in canonical single-frame form.
+- Release roots: activation re-checks the manifest, refuses non-directory
+  release paths, and reuses earlier files only if they are regular, singly
+  linked, owned by the deploying user and not group- or world-writable.
+  Restored modes no longer depend on the umask.
+- HTTPS retrieval refuses redirects to plain HTTP, follows at most five
+  redirects and applies timeouts to every phase of a request.
+- SSH destinations accept bracketed IPv6 addresses; local paths containing a
+  colon are no longer mistaken for SSH destinations.
+- Terminal output escapes control characters from snapshot paths and peers.
+- Secret signing key material is wiped from memory after use.
+- GitHub Action arguments are passed after `--`; workflows pin actions by
+  commit and the release job that installs build tools has no write access.
+
+### Performance
+
+- Files over 64 MiB are hashed and compressed in parallel while streaming,
+  and restored with parallel chunk reads.
+- zstd contexts are reused per thread; small blobs are compressed once.
+- Fewer system calls per stored object.
+
 ### Compatibility
 
 - Atomic activation of release roots is not available on Windows; use
