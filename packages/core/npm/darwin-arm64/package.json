@@ -1,0 +1,32 @@
+{
+  "name": "@websnap/core-darwin-arm64",
+  "version": "0.1.0",
+  "cpu": [
+    "arm64"
+  ],
+  "main": "websnap.darwin-arm64.node",
+  "files": [
+    "websnap.darwin-arm64.node"
+  ],
+  "description": "Package, verify and distribute application snapshots from Node.js. Transfer only what's missing.",
+  "keywords": [
+    "deploy",
+    "artifact",
+    "snapshot",
+    "content-addressed",
+    "incremental"
+  ],
+  "author": "Mo Shuheb",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mgshuheb/websnap.git",
+    "directory": "packages/core"
+  },
+  "os": [
+    "darwin"
+  ]
+}

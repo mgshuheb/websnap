@@ -4,13 +4,31 @@
   "description": "Package, verify and distribute application snapshots from Node.js. Transfer only what's missing.",
   "license": "Apache-2.0",
   "author": "Mo Shuheb",
-  "repository": { "type": "git", "url": "git+https://github.com/mgshuheb/websnap.git", "directory": "packages/core" },
-  "keywords": ["deploy", "artifact", "snapshot", "content-addressed", "incremental"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mgshuheb/websnap.git",
+    "directory": "packages/core"
+  },
+  "keywords": [
+    "deploy",
+    "artifact",
+    "snapshot",
+    "content-addressed",
+    "incremental"
+  ],
   "type": "commonjs",
   "main": "index.js",
   "types": "index.d.ts",
-  "files": ["index.js", "index.d.ts", "binding.js", "binding.d.ts"],
-  "engines": { "node": ">=18" },
+  "files": [
+    "index.js",
+    "index.mjs",
+    "index.d.ts",
+    "binding.js",
+    "binding.d.ts"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "napi": {
     "binaryName": "websnap",
     "targets": [
@@ -28,5 +46,13 @@
   },
   "devDependencies": {
     "@napi-rs/cli": "3.12.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.js"
+    },
+    "./package.json": "./package.json"
   }
 }

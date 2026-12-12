@@ -1,0 +1,30 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      size:
+        description: Dataset size in bytes
+        default: "1000000000"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get install -y rsync zstd openssh-server time
+      - env:
+          SIZE: ${{ inputs.size }}
+        run: |
+          cargo build --release --locked -p websnap-cli -p websnap-bench
+          target/release/websnap-bench suite --size "$SIZE" --groups local --work "$RUNNER_TEMP/bench" \
+            --websnap target/release/websnap --out "$RUNNER_TEMP/results.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: ${{ runner.temp }}/results.json

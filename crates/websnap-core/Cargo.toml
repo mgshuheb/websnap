@@ -1,6 +1,9 @@
 [package]
 name = "websnap-core"
 description = "Content-addressed snapshot engine: packaging, verification, incremental transfer and reconstruction of application artifacts"
+readme = "../../README.md"
+keywords = ["deploy", "artifact", "snapshot", "content-addressed", "incremental"]
+categories = ["command-line-utilities", "filesystem", "compression"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

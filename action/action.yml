@@ -1,0 +1,84 @@
+name: WebSnap
+description: Snapshot a build artifact, verify it, and distribute only missing content to a release root.
+author: Mo Shuheb
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  version:
+    description: WebSnap release to install (for example 0.1.0). The download is checked against the release's SHA256SUMS.
+    required: true
+  binary:
+    description: Use this websnap executable instead of downloading a release.
+    required: false
+    default: ""
+  path:
+    description: Directory to snapshot. Leave empty to only install websnap.
+    required: false
+    default: ""
+  name:
+    description: Reference name for the snapshot.
+    required: false
+    default: ""
+  store:
+    description: >-
+      Content store directory. Hosted runners start empty; restore and save this
+      directory with actions/cache to reuse content between runs.
+    required: false
+    default: ""
+  signing-key:
+    description: Ed25519 secret key (the contents of a key file, from a secret). Written to a private temporary file and removed afterwards.
+    required: false
+    default: ""
+  output:
+    description: Also write a portable .snap bundle to this path.
+    required: false
+    default: ""
+  descriptor:
+    description: Also write the .snap.json descriptor to this path.
+    required: false
+    default: ""
+  destination:
+    description: Release root to push to, a directory or ssh://user@host/path. SSH credentials come from the runner's ssh configuration.
+    required: false
+    default: ""
+  activate:
+    description: Activate the pushed release atomically.
+    required: false
+    default: "false"
+
+outputs:
+  snapshot:
+    description: Snapshot identity (b3:...).
+    value: ${{ steps.pack.outputs.snapshot }}
+  pack-report:
+    description: Pack result as JSON.
+    value: ${{ steps.pack.outputs.report }}
+  push-report:
+    description: Transfer result as JSON (empty without a destination).
+    value: ${{ steps.pack.outputs.push }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install websnap
+      shell: bash
+      env:
+        WEBSNAP_VERSION: ${{ inputs.version }}
+        WEBSNAP_BINARY: ${{ inputs.binary }}
+      run: '"$GITHUB_ACTION_PATH/install.sh"'
+    - name: Snapshot and distribute
+      id: pack
+      if: inputs.path != ''
+      shell: bash
+      env:
+        IN_PATH: ${{ inputs.path }}
+        IN_NAME: ${{ inputs.name }}
+        IN_STORE: ${{ inputs.store }}
+        IN_KEY: ${{ inputs.signing-key }}
+        IN_OUTPUT: ${{ inputs.output }}
+        IN_DESCRIPTOR: ${{ inputs.descriptor }}
+        IN_DESTINATION: ${{ inputs.destination }}
+        IN_ACTIVATE: ${{ inputs.activate }}
+      run: '"$GITHUB_ACTION_PATH/run.sh"'

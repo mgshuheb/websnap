@@ -1,0 +1,167 @@
+name: Release
+
+# Runs when the owner pushes a v* tag. Builds and checks every artifact and
+# attaches them to a draft GitHub release for review. Publishing to crates.io
+# and npm is a separate, manually approved job (see `publish`).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish crates and npm packages for this tag (requires the `release` environment's approval)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, node: linux-x64-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, node: linux-arm64-gnu }
+          - { os: macos-13, target: x86_64-apple-darwin, node: darwin-x64 }
+          - { os: macos-14, target: aarch64-apple-darwin, node: darwin-arm64 }
+          - { os: windows-2022, target: x86_64-pc-windows-msvc, node: win32-x64-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build CLI
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=$HOME=~"
+          rustup target add "$TARGET"
+          cargo build --release --locked -p websnap-cli --target "$TARGET"
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          if [[ "$TARGET" == *windows* ]]; then
+            cp "target/$TARGET/release/websnap.exe" dist/
+            (cd dist && 7z a -tzip "websnap-$version-$TARGET.zip" websnap.exe >/dev/null && rm websnap.exe)
+          else
+            cp "target/$TARGET/release/websnap" dist/
+            tar --version | grep -q GNU && tarflags=(--sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH") || tarflags=()
+            (cd dist && tar "${tarflags[@]}" -czf "websnap-$version-$TARGET.tar.gz" websnap && rm websnap)
+          fi
+      - name: Test the packaged CLI
+        shell: bash
+        run: |
+          mkdir -p t && cd t
+          if [[ -f ../dist/*.zip ]]; then unzip -q ../dist/*.zip; else tar -xzf ../dist/*.tar.gz; fi
+          ./websnap --version
+          mkdir app && echo ok > app/a.txt
+          ./websnap --store st pack app --output a.snap && ./websnap --store st2 import a.snap
+      - name: Build Node binding
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          npm ci --no-audit --no-fund
+          (cd packages/core && npx napi build --platform --release --target "$TARGET" \
+            --manifest-path ../../crates/websnap-node/Cargo.toml --package websnap-node \
+            --output-dir . --js binding.js --dts binding.d.ts)
+          node --test e2e/install.test.mjs
+          cp packages/core/websnap.*.node dist/
+          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then cp packages/core/binding.js packages/core/binding.d.ts dist/; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Source archive, npm tarballs, SBOM and checksums
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          git archive --format=tar.gz --prefix="websnap-$version/" -o "dist/websnap-$version-source.tar.gz" HEAD
+          npm ci --no-audit --no-fund
+          cp dist/binding.js dist/binding.d.ts packages/core/
+          (cd packages/core && npx napi create-npm-dirs && npx napi artifacts --output-dir ../../dist --npm-dir npm)
+          for d in packages/core/npm/*/; do (cd "$d" && npm pack --pack-destination ../../../../dist); done
+          # Users install only the native package matching their platform.
+          node -e '
+            const fs = require("fs"), p = "packages/core/package.json", pkg = JSON.parse(fs.readFileSync(p))
+            pkg.optionalDependencies = {}
+            for (const d of fs.readdirSync("packages/core/npm")) {
+              const n = JSON.parse(fs.readFileSync(`packages/core/npm/${d}/package.json`))
+              pkg.optionalDependencies[n.name] = n.version
+            }
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n")'
+          for p in core vite nextjs; do (cd "packages/$p" && npm pack --pack-destination ../../dist); done
+          rm -f dist/*.node dist/binding.js dist/binding.d.ts
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          cargo cyclonedx --format json --all-features --override-filename websnap.cdx
+          find crates -name 'websnap.cdx.json' -exec sh -c 'cp "$1" "dist/$(basename "$(dirname "$1")").cdx.json"' _ {} \;
+          npm sbom --sbom-format cyclonedx --workspace @websnap/core > dist/websnap-npm.cdx.json
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - name: Create draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v v="${TAG#v}" '$0 ~ "^## \\[?"v {f=1; next} /^## / && f {exit} f' CHANGELOG.md > notes.md
+          gh release create "$TAG" --draft --verify-tag --title "WebSnap $TAG" --notes-file notes.md dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/*
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')
+    needs: assemble
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Publish npm packages with provenance
+        run: |
+          for f in dist/websnap-core-*-*.tgz dist/websnap-core-0*.tgz dist/websnap-vite-*.tgz dist/websnap-nextjs-*.tgz; do
+            npm publish "$f" --access public --provenance
+          done
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          cargo publish --locked -p websnap-core
+          cargo publish --locked -p websnap-cli

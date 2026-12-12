@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  NEXT_TELEMETRY_DISABLED: 1
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Dependency advisories and licenses
+        run: |
+          cargo install cargo-deny --locked --version 0.22.3
+          cargo deny check
+      - name: Minimum supported Rust version
+        run: |
+          rustup toolchain install 1.89 --profile minimal
+          cargo +1.89 check --workspace --locked
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-14, macos-13, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust tests (unit, integration, format vectors)
+        run: cargo test --workspace --locked
+      - name: CLI acceptance scenarios
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked -p websnap-cli
+          tests/acceptance.sh target/release/websnap
+      - name: CLI smoke test
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked -p websnap-cli
+          W=target/release/websnap.exe
+          mkdir -p app/sub && echo hello > app/sub/a.txt
+          id="$($W --store st --json pack app --output app.snap | node -pe 'JSON.parse(require("fs").readFileSync(0)).snapshot')"
+          $W --store st verify "$id"
+          $W --store st restore "$id" --output out
+          diff -r app out
+          $W --store st2 import app.snap
+          $W --store st2 restore "$id" --output out2
+          diff -r app out2
+      - name: Node SDK
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -w @websnap/core
+          npm test -w @websnap/core
+          node --test e2e/install.test.mjs
+
+  integrations:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w @websnap/core
+      - name: Install Chromium for Playwright
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.66.0
+          npx playwright install --with-deps chromium
+      - name: Vite and Next.js smoke tests
+        run: node --test e2e/smoke.test.mjs
+      - name: GitHub Action against an example app
+        id: build
+        run: |
+          cargo build --release --locked -p websnap-cli
+          echo "bin=$PWD/target/release/websnap" >> "$GITHUB_OUTPUT"
+      - uses: ./action
+        id: snap
+        with:
+          version: 0.1.0
+          binary: ${{ steps.build.outputs.bin }}
+          path: examples/vite-react/dist
+          name: example
+          store: ${{ runner.temp }}/websnap-store
+          destination: ${{ runner.temp }}/site
+          activate: "true"
+      - name: Check action outputs
+        env:
+          SNAPSHOT: ${{ steps.snap.outputs.snapshot }}
+          PUSH: ${{ steps.snap.outputs.push-report }}
+        run: |
+          [[ "$SNAPSHOT" == b3:* ]]
+          node -e 'const r = JSON.parse(process.env.PUSH); if (!r.activated) process.exit(1)'
+          test -f "$RUNNER_TEMP/site/current/index.html"

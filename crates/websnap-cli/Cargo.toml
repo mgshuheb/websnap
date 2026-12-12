@@ -1,6 +1,9 @@
 [package]
 name = "websnap-cli"
 description = "Command-line interface for WebSnap"
+readme = "../../README.md"
+keywords = ["deploy", "artifact", "snapshot", "content-addressed", "incremental"]
+categories = ["command-line-utilities", "filesystem", "compression"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

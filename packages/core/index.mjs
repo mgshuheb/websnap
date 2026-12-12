@@ -1,0 +1,22 @@
+import { createRequire } from 'node:module'
+
+const ws = createRequire(import.meta.url)('./index.js')
+
+export const {
+  pack,
+  inspect,
+  verify,
+  restore,
+  diff,
+  exportBundle,
+  importBundle,
+  push,
+  pull,
+  rollback,
+  tag,
+  history,
+  gc,
+  version,
+  WebSnapError,
+} = ws
+export default ws
