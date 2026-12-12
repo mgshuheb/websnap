@@ -144,6 +144,7 @@ pub struct HistoryEntry {
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static PID: std::sync::LazyLock<u32> = std::sync::LazyLock::new(std::process::id);
 
 impl Drop for Store {
     fn drop(&mut self) {
@@ -671,10 +672,18 @@ impl Store {
     fn publish(&self, dest: &Path, data: &[u8]) -> Result<()> {
         self.note_written(dest)?;
         let tmp = self.write_temp(data, false)?;
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
+        // The fan-out directory usually exists; create it only when needed.
+        let mut renamed = fs::rename(&tmp, dest);
+        if let (Err(e), Some(parent)) = (&renamed, dest.parent())
+            && e.kind() == std::io::ErrorKind::NotFound
+        {
+            if let Err(e) = fs::create_dir_all(parent) {
+                let _ = fs::remove_file(&tmp);
+                return Err(Error::io("create directory", parent)(e));
+            }
+            renamed = fs::rename(&tmp, dest);
         }
-        match fs::rename(&tmp, dest) {
+        match renamed {
             Ok(()) => Ok(()),
             Err(_) if dest.is_file() => {
                 let _ = fs::remove_file(&tmp);
@@ -705,7 +714,7 @@ impl Store {
     fn write_temp(&self, data: &[u8], sync: bool) -> Result<PathBuf> {
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let tmp = self.root.join("tmp").join(format!("{}-{n}-{nanos}", std::process::id()));
+        let tmp = self.root.join("tmp").join(format!("{}-{n}-{nanos}", *PID));
         let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(Error::io("create", &tmp))?;
         let res = f.write_all(data).and_then(|_| if sync { f.sync_data() } else { Ok(()) });
         if let Err(e) = res {
