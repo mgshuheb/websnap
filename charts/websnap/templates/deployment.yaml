@@ -26,6 +26,8 @@ spec:
     spec:
       serviceAccountName: {{ include "websnap.fullname" . }}
       automountServiceAccountToken: false
+      # Keep other Services' *_PORT/*_HOST variables out of the containers.
+      enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

@@ -16,6 +16,8 @@ work="$(mktemp -d)"
 pids=()
 cleanup() {
   for p in "${pids[@]}"; do kill "$p" 2> /dev/null || true; done
+  # Let the servers exit before removing the files they write.
+  for p in "${pids[@]}"; do wait "$p" 2> /dev/null || true; done
   rm -rf -- "$work"
 }
 trap cleanup EXIT

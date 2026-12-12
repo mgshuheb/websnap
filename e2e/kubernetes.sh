@@ -25,6 +25,7 @@ pids=()
 kc=(kubectl --context "kind-$cluster")
 cleanup() {
   for p in "${pids[@]}"; do kill "$p" 2> /dev/null || true; done
+  for p in "${pids[@]}"; do wait "$p" 2> /dev/null || true; done
   if [[ "${KEEP_CLUSTER:-}" != 1 ]]; then kind delete cluster --name "$cluster" > /dev/null 2>&1 || true; fi
   rm -rf -- "$work"
 }
@@ -33,6 +34,7 @@ step() { printf '\n== %s\n' "$*"; }
 fail() {
   echo "FAIL: $*"
   "${kc[@]}" get pods -o wide || true
+  "${kc[@]}" logs deployment/s3 --tail 20 || true
   for p in $("${kc[@]}" get pods -l app.kubernetes.io/name=websnap -o name 2> /dev/null); do
     echo "--- $p"
     "${kc[@]}" logs "$p" --all-containers --tail 30 || true
@@ -83,16 +85,18 @@ kind create cluster --name "$cluster" --wait 120s
 for i in "$websnap_image" "$app_image" "$moto_image"; do kind load docker-image --name "$cluster" "$i"; done
 
 step "object storage in the cluster"
-"${kc[@]}" create deployment moto --image "$moto_image" --port 5000
-"${kc[@]}" expose deployment moto --port 5000
-"${kc[@]}" rollout status deployment/moto --timeout 120s
-s3_port="$(forward moto 5000)"
+# Not named "moto": Kubernetes would set MOTO_PORT=tcp://... in the pod,
+# which moto reads as its own port setting.
+"${kc[@]}" create deployment s3 --image "$moto_image" --port 5000
+"${kc[@]}" expose deployment s3 --port 5000
+"${kc[@]}" rollout status deployment/s3 --timeout 120s
+s3_port="$(forward s3 5000)"
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1
 export AWS_ENDPOINT_URL="http://127.0.0.1:$s3_port"
 # The pod is "available" before moto listens; retry until it answers.
 for i in $(seq 60); do
   curl -fsS -X PUT "$AWS_ENDPOINT_URL/releases" > /dev/null 2>&1 && break
-  ((i < 60)) || fail "moto did not answer"
+  ((i < 60)) || fail "the S3 endpoint did not answer"
   sleep 1
 done
 
@@ -115,7 +119,7 @@ helm install site "$here/charts/websnap" --kube-context "kind-$cluster" --wait -
   --set source.location=s3://releases/site \
   --set source.ref=production \
   --set source.credentialsSecret=bucket-credentials \
-  --set source.env.AWS_ENDPOINT_URL=http://moto:5000 \
+  --set source.env.AWS_ENDPOINT_URL=http://s3:5000 \
   --set source.env.AWS_REGION=us-east-1 \
   --set source.allowHttp=true \
   --set "trust.keys[0]=$public" \
