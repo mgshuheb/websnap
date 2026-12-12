@@ -1,0 +1,7 @@
+{
+  "name": "websnap-example-next-standalone",
+  "private": true,
+  "scripts": { "build": "next build", "snapshot": "websnap-next . --name next-app" },
+  "dependencies": { "next": "16.5.1", "react": "19.3.1", "react-dom": "19.3.1" },
+  "devDependencies": { "@websnap/nextjs": "0.1.0" }
+}
