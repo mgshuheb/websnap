@@ -121,8 +121,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck ci/websnap-ci e2e/container.sh action/*.sh
+      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh action/*.sh
       - name: Build the image
         run: docker build -t websnap:ci .
       - name: Signed pushes over SSH between containers
         run: IMAGE=websnap:ci e2e/container.sh
+
+  object-storage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked -p websnap-cli
+      - name: S3 (moto) and Azure Blob Storage (Azurite) emulators
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet 'moto[server]==5.2.7' boto3==1.44.23 azure-storage-blob==12.31.1
+          npm install --prefix "$RUNNER_TEMP/azurite" --no-save --no-audit --no-fund azurite@3.38.0
+      - name: Publish and pull through both protocols
+        run: |
+          WEBSNAP="$PWD/target/release/websnap" PYTHON="$RUNNER_TEMP/venv/bin/python" \
+            AZURITE="$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" e2e/object-storage.sh
