@@ -40,6 +40,8 @@ spec:
         - name: websnap-init
           image: {{ include "websnap.image" . }}
           imagePullPolicy: {{ .Values.websnap.image.pullPolicy }}
+          # The image has no entrypoint.
+          command: ["websnap"]
           args:
             {{- include "websnap.syncArgs" . | trim | nindent 12 }}
           {{- with include "websnap.syncEnv" . | trim }}
@@ -101,6 +103,8 @@ spec:
         - name: websnap-follow
           image: {{ include "websnap.image" . }}
           imagePullPolicy: {{ .Values.websnap.image.pullPolicy }}
+          # The image has no entrypoint.
+          command: ["websnap"]
           args:
             {{- include "websnap.syncArgs" . | trim | nindent 12 }}
             - --every
