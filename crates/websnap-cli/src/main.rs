@@ -137,13 +137,17 @@ enum Command {
         #[arg(long)]
         activate: bool,
     },
-    /// Fetch a snapshot from a release root (local or ssh://) into the store
+    /// Fetch a snapshot into the store from a release root (local or
+    /// ssh://) or a published bundle (https://.../app.snap)
     Pull {
         source: String,
-        /// Reference, identity or prefix known to the source
-        snapshot: String,
+        /// Reference, identity or prefix known to the source (not used for bundle URLs)
+        snapshot: Option<String>,
         #[command(flatten)]
         trust: TrustArgs,
+        /// Allow plain http:// URLs (local development only)
+        #[arg(long)]
+        allow_http: bool,
     },
     /// Make a retained snapshot the current release of a release root
     Rollback {
@@ -771,7 +775,50 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             source,
             snapshot,
             trust,
+            allow_http,
+        } if source.starts_with("http://") || source.starts_with("https://") => {
+            let store = open_store(g, Access::Shared, true)?;
+            let start = std::time::Instant::now();
+            let http = websnap_core::http::HttpOptions::from_env(allow_http);
+            let (desc, rep) = with_retries(out, || {
+                let source = websnap_core::http::HttpSource::new(&source, &http)?;
+                let reader = BundleReader::new(source, store.limits())?;
+                let desc = reader.index.descriptor.clone();
+                if let Some(s) = &snapshot {
+                    let hex = s.trim_start_matches("b3:");
+                    if hex.len() < 8 || !desc.snapshot.to_hex().starts_with(hex) {
+                        return Err(Error::InvalidArgument(format!(
+                            "bundle contains {}, not {s}",
+                            desc.snapshot
+                        )));
+                    }
+                }
+                check_trust(&desc, &trust)?;
+                let rep = reader.import(&store)?;
+                Ok((desc, rep))
+            })?;
+            let report = SyncReport {
+                snapshot: desc.snapshot,
+                artifact_bytes: desc.size,
+                objects_sent: rep.objects,
+                payload_bytes: rep.fetched_bytes,
+                missing_bytes: rep.imported_bytes,
+                reused_bytes: desc.size.saturating_sub(rep.imported_bytes),
+                up_to_date: rep.objects == 0,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                ..Default::default()
+            };
+            emit_sync(out, &report);
+        }
+        Command::Pull {
+            source,
+            snapshot,
+            trust,
+            ..
         } => {
+            let snapshot = snapshot.ok_or_else(|| {
+                Error::InvalidArgument("pulling from a release root needs a snapshot argument".into())
+            })?;
             let store = open_store(g, Access::Shared, true)?;
             let opts = ReceiveOptions {
                 trusted_keys: trusted_keys(&trust)?,

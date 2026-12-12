@@ -324,15 +324,41 @@ impl<S: RangeSource> BundleReader<S> {
             .filter(|e| e.kind == ObjectKind::Blob && !store.has_blob(&e.id))
             .copied()
             .collect();
-        for batch in coalesce(&wanted, 8 << 20) {
-            let start = batch[0].offset;
-            let end = batch.last().map(|e| e.offset + e.len).unwrap();
-            let data = self.source.read_at(start, end - start)?;
-            for e in batch {
-                let p = &data[(e.offset - start) as usize..(e.offset - start + e.len) as usize];
-                report.stored_bytes += store.put_encoded_untrusted(&e.id, e.codec, p, e.raw_len)?;
-                report.objects += 1;
-            }
+        // Nearby objects are fetched with one read; small gaps are cheaper to
+        // read through than to pay another request for.
+        let batches = coalesce(&wanted, 8 << 20, 64 << 10);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .map_err(|e| Error::Unsupported(format!("thread pool: {e}")))?;
+        let results: Vec<Result<(u64, u64, u64, u64)>> = pool.install(|| {
+            use rayon::prelude::*;
+            batches
+                .par_iter()
+                .map(|batch| {
+                    let start = batch[0].offset;
+                    let end = batch.iter().map(|e| e.offset + e.len).max().unwrap();
+                    let data = self.source.read_at(start, end - start)?;
+                    let mut stored = 0;
+                    for e in batch {
+                        let p = &data[(e.offset - start) as usize..(e.offset - start + e.len) as usize];
+                        stored += store.put_encoded_untrusted(&e.id, e.codec, p, e.raw_len)?;
+                    }
+                    Ok((
+                        batch.len() as u64,
+                        stored,
+                        end - start,
+                        batch.iter().map(|e| e.raw_len).sum::<u64>(),
+                    ))
+                })
+                .collect()
+        });
+        for r in results {
+            let (n, stored, fetched, raw) = r?;
+            report.imported_bytes += raw;
+            report.objects += n;
+            report.stored_bytes += stored;
+            report.fetched_bytes += fetched;
         }
         let missing: Vec<ObjectId> = manifest
             .unique_blobs()
@@ -350,16 +376,18 @@ impl<S: RangeSource> BundleReader<S> {
     }
 }
 
-/// Groups entries sorted by offset into batches of adjacent ranges.
-pub(crate) fn coalesce(entries: &[IndexEntry], max_batch: u64) -> Vec<Vec<IndexEntry>> {
+/// Groups entries into batches of nearby ranges: an entry joins the
+/// previous batch when the gap is at most `max_gap` and the batch stays
+/// within `max_batch` bytes.
+pub(crate) fn coalesce(entries: &[IndexEntry], max_batch: u64, max_gap: u64) -> Vec<Vec<IndexEntry>> {
     let mut sorted = entries.to_vec();
     sorted.sort_by_key(|e| e.offset);
     let mut out: Vec<Vec<IndexEntry>> = Vec::new();
     for e in sorted {
         if let Some(last) = out.last_mut() {
             let first = last[0].offset;
-            let prev = last.last().unwrap();
-            if e.offset == prev.offset + prev.len && e.offset + e.len - first <= max_batch {
+            let prev_end = last.iter().map(|p| p.offset + p.len).max().unwrap();
+            if e.offset >= prev_end && e.offset - prev_end <= max_gap && e.offset + e.len - first <= max_batch {
                 last.push(e);
                 continue;
             }
@@ -374,6 +402,10 @@ pub struct ImportReport {
     pub snapshot: ObjectId,
     pub objects: u64,
     pub stored_bytes: u64,
+    /// Bytes read from the source for object payloads, including gaps.
+    pub fetched_bytes: u64,
+    /// Logical (decoded) bytes of the imported objects.
+    pub imported_bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]

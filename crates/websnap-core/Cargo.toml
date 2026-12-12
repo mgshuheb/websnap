@@ -20,6 +20,12 @@ serde_json = "1"
 thiserror = "2"
 getrandom = "0.3"
 memchr = "2"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+
+[features]
+default = ["http"]
+http = ["dep:ureq", "dep:rustls"]
 
 [dev-dependencies]
 getrandom = "0.3"

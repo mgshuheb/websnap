@@ -13,6 +13,8 @@ pub mod deploy;
 pub mod descriptor;
 pub mod diff;
 mod error;
+#[cfg(feature = "http")]
+pub mod http;
 pub mod id;
 pub mod manifest;
 pub mod pack;
