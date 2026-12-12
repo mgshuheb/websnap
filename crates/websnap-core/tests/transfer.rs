@@ -3,6 +3,7 @@ mod common;
 use std::io::Write;
 
 use common::*;
+#[cfg(unix)]
 use websnap_core::deploy::ReleaseRoot;
 use websnap_core::protocol::{Conn, Hello, Message, WireObject};
 use websnap_core::sync::{self, ReceiveOptions};

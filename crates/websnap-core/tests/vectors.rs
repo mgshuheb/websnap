@@ -8,12 +8,15 @@ mod common;
 
 use std::path::PathBuf;
 
+#[cfg(unix)]
 use common::*;
 use serde_json::{Value, json};
+use websnap_core::ObjectId;
 use websnap_core::chunk::PROFILE_1;
 use websnap_core::manifest::{Entry, EntryKind, Manifest};
 use websnap_core::sign::SecretKey;
-use websnap_core::{ObjectId, PackOptions, create_snapshot};
+#[cfg(unix)]
+use websnap_core::{PackOptions, create_snapshot};
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/test-vectors")
@@ -83,6 +86,7 @@ fn compute() -> Value {
 }
 
 /// Builds the small tree on disk, packs it and exports a portable bundle.
+#[cfg(unix)]
 fn small_bundle(t: &TempDir) -> Vec<u8> {
     let src = t.join("src");
     write(&src, "a/b.txt", b"hello\n");

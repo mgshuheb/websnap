@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use crate::pack::{PackOptions, scan};
 use crate::restore::{RestoreOptions, ReuseSource, restore};
-use crate::store::{Access, Store, StoreOptions, sync_dir};
+use crate::store::{Access, Store, StoreOptions};
 use crate::{Error, ObjectId, Result};
 
 pub struct ReleaseRoot {
@@ -125,7 +125,7 @@ impl ReleaseRoot {
             let _ = fs::remove_file(&tmp);
             Error::io("activate", &current)(e)
         })?;
-        sync_dir(&self.root)
+        crate::store::sync_dir(&self.root)
     }
 
     #[cfg(not(unix))]
