@@ -26,20 +26,33 @@ in [`spec/`](spec/) and versioned.
 
 ## Installation
 
-No binary release has been published yet. Build the CLI from source with a
-Rust toolchain:
+Prebuilt binaries for Linux (x86-64, ARM64), macOS (x86-64, ARM64) and
+Windows (x86-64) are attached to each
+[GitHub release](https://github.com/mgshuheb/websnap/releases), together with
+`SHA256SUMS`, SBOMs and build provenance. On Linux x86-64:
 
 ```sh
-cargo install --git https://github.com/mgshuheb/websnap websnap-cli
+v=0.1.0 t=x86_64-unknown-linux-gnu
+base=https://github.com/mgshuheb/websnap/releases/download/v$v
+curl -fsSLO "$base/websnap-$v-$t.tar.gz" -fsSLO "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf "websnap-$v-$t.tar.gz" && sudo install websnap /usr/local/bin/
 ```
 
-Each GitHub release will attach prebuilt binaries for Linux (x86-64, ARM64),
-macOS (x86-64, ARM64) and Windows (x86-64) together with `SHA256SUMS`, SBOMs
-and build provenance. The Node.js SDK and integrations, `@websnap/core`,
-`@websnap/vite`, `@websnap/nextjs`, `@websnap/webpack` and
-`@websnap/frameworks`, will be published to npm with
-prebuilt native binaries that need no Rust toolchain; until then, use them
-from a checkout of this repository.
+Use `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin` or
+`aarch64-apple-darwin` for the other platforms (`shasum -a 256 -c` on
+macOS), or download the `.zip` for `x86_64-pc-windows-msvc`. To check where a
+binary was built, run `gh attestation verify <file> --repo mgshuheb/websnap`.
+
+To build from source instead, with a Rust toolchain:
+
+```sh
+cargo install --git https://github.com/mgshuheb/websnap --tag v0.1.0 websnap-cli
+```
+
+The Node.js SDK and integrations, `@websnap/core`, `@websnap/vite`,
+`@websnap/nextjs`, `@websnap/webpack` and `@websnap/frameworks`, are not on
+npm yet. Until they are, use them from a checkout of this repository.
 
 ## Quick start
 
