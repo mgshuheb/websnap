@@ -107,9 +107,34 @@ pub fn zstd_content_size(payload: &[u8]) -> Option<u64> {
     zstd::zstd_safe::get_frame_content_size(payload).ok().flatten()
 }
 
+/// Whether `payload` is exactly one zstd frame that declares `raw_len` as its
+/// content size: the only zstd form the store keeps. Readers size their
+/// output from the first frame's header, so anything else (several frames, a
+/// missing size, trailing bytes) must be re-encoded rather than stored.
+pub fn is_canonical_zstd(payload: &[u8], raw_len: u64) -> bool {
+    zstd_content_size(payload) == Some(raw_len)
+        && zstd::zstd_safe::find_frame_compressed_size(payload).is_ok_and(|n| n == payload.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_single_sized_zstd_frames_are_canonical() {
+        let data = b"function f(){return 1}\n".repeat(500);
+        let one = encode(Codec::Zstd, &data);
+        assert!(is_canonical_zstd(&one, data.len() as u64));
+        assert!(!is_canonical_zstd(&one, data.len() as u64 + 1));
+        let (a, b) = data.split_at(100);
+        let two = [encode(Codec::Zstd, a), encode(Codec::Zstd, b)].concat();
+        assert_eq!(decode(Codec::Zstd, &two, data.len(), ObjectId::blob(&data)).unwrap(), data);
+        assert!(!is_canonical_zstd(&two, data.len() as u64));
+        let mut unsized_ = zstd::bulk::Compressor::new(3).unwrap();
+        unsized_.include_contentsize(false).unwrap();
+        let no_size = unsized_.compress(&data).unwrap();
+        assert!(!is_canonical_zstd(&no_size, data.len() as u64));
+    }
 
     #[test]
     fn round_trip_all_codecs() {

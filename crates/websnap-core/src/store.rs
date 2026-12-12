@@ -330,8 +330,10 @@ impl Store {
         self.put_blob(id, data, compression)
     }
 
-    /// Stores an already-encoded blob after decoding and verifying it. Zstd
-    /// payloads are kept as received to avoid recompression.
+    /// Stores an already-encoded blob after decoding and verifying it. A zstd
+    /// payload in canonical form is kept as received to avoid recompression;
+    /// any other framing is re-encoded, since a stored object that decodes
+    /// here but not on read would never be fetched again.
     pub fn put_encoded_untrusted(&self, id: &ObjectId, codec: Codec, payload: &[u8], raw_len: u64) -> Result<u64> {
         if raw_len > self.opts.limits.max_object_size {
             return Err(Error::LimitExceeded(format!(
@@ -347,7 +349,7 @@ impl Store {
             return Ok(0);
         }
         match codec {
-            Codec::Zstd if payload.len() < raw.len() => {
+            Codec::Zstd if payload.len() < raw.len() && codec::is_canonical_zstd(payload, raw_len) => {
                 self.publish(&self.blob_base(id).with_extension("zst"), payload)?;
                 Ok(payload.len() as u64)
             }
@@ -390,7 +392,8 @@ impl Store {
     fn read_limited(&self, path: &Path) -> Result<Vec<u8>> {
         let f = File::open(path).map_err(Error::io("open", path))?;
         let limit = self.opts.limits.max_object_size + 1024;
-        let mut buf = Vec::new();
+        let hint = f.metadata().map_or(0, |m| m.len().min(limit) as usize);
+        let mut buf = Vec::with_capacity(hint + 1);
         f.take(limit + 1).read_to_end(&mut buf).map_err(Error::io("read", path))?;
         if buf.len() as u64 > limit {
             return Err(Error::LimitExceeded(format!("{} exceeds the object size limit", path.display())));
