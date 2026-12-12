@@ -1,0 +1,103 @@
+{
+  "blob": {
+    "abc": "b3:b613b756ba67cc0380e4347d68abe910e38c5c229c2d3b189fdf9747b5bcaf0d",
+    "empty": "b3:a54e248dfa277d547ecfd7237c3266582ac8c0cc659113fcf6bd3f77c7d2a337"
+  },
+  "chunking_profile_1": {
+    "chunks": [
+      [
+        0,
+        68749,
+        "b3:b1ebf84da6b38fa36301dd7798d0a1b00491b33ca9b77116c6ecc7c3339c5a60"
+      ],
+      [
+        68749,
+        82921,
+        "b3:336ff001ebb1676335a6e077d412e0fd6630e8e7bace1381b525d0e13f31a340"
+      ],
+      [
+        151670,
+        70895,
+        "b3:df532920ff80caca00e712ab848f0476b8f9c8f4ca05a51bfca7045bb03fd237"
+      ],
+      [
+        222565,
+        78147,
+        "b3:1cc51bf03f946c152d908586c96ac9d5b7df970621a1dfec492d7b80b4cb1703"
+      ],
+      [
+        300712,
+        38323,
+        "b3:ff729adf18ec737e5fca3e6828c861031860d9566f8acb8cc8a85a68ad355e9c"
+      ],
+      [
+        339035,
+        64675,
+        "b3:2892298b36373fbe047ddf990d5763c29e48c3b4819931e69a7b5963d6e794cc"
+      ],
+      [
+        403710,
+        59579,
+        "b3:e798a6587788bc9fb57a2aecaf07e0a04d5fb9f20aa06d9bca4ad62371d381f0"
+      ],
+      [
+        463289,
+        63531,
+        "b3:4466cb3375b2ae52784629276dd47504ee53e2fd171d21740fa5fc3428eb9265"
+      ],
+      [
+        526820,
+        35886,
+        "b3:91007b0338a82d880c1ac5773698c7277c6ad17c98e28d0c948711a9af152b33"
+      ],
+      [
+        562706,
+        99891,
+        "b3:e8d75edfc6192cae4c8a152f030ac09485aa285cbf3518f858505d2cd4d9ee32"
+      ],
+      [
+        662597,
+        65826,
+        "b3:6add8824d4362dabe52d079660bfede742789243b2f32fc5e1b250058006845b"
+      ],
+      [
+        728423,
+        55009,
+        "b3:c050f57b995e8d79078d1137a6d94c3ad3d53c82891c21338c50f95e5db8df1d"
+      ],
+      [
+        783432,
+        71762,
+        "b3:1128ff9774e2bedd082debe35ff84eac5c0260f45d3ffedcee15a747a5509da8"
+      ],
+      [
+        855194,
+        80520,
+        "b3:e9138f8af30cb1ea1845122bf9dbd6f34a398c931ce051bbe2e990bc6a7719e6"
+      ],
+      [
+        935714,
+        106926,
+        "b3:758d5cb1c6283e4b736d90ce31652a4ee752a3f3978a246bfa8027aca33faea5"
+      ],
+      [
+        1042640,
+        5936,
+        "b3:27f6d25134fd48742fccdfbbab7c72359f3863ced2e1fc538872b9bb26980940"
+      ]
+    ],
+    "input": "xorshift64 seed=1 length=1048576"
+  },
+  "manifest": {
+    "cbor": "a3000101010284a20041610100a50047612f622e747874010102f50306045820f4e81c1bd4ef0ae28ae44b4d881a45702651fd7e2910d228c0cb2b49e2f990b2a400416301010300045820a54e248dfa277d547ecfd7237c3266582ac8c0cc659113fcf6bd3f77c7d2a337a300416c01020547612f622e747874",
+    "manifest_id": "b3:2d67fe3437785f2c3aa913314b25dfc140649a9b4b0e7480da6e5fe60186fb48",
+    "snapshot_id": "b3:3eb2be42e1b6d48d691c41ae0ef3da8a6cd92e39086e84193691a8949d4c6387",
+    "tree_cbor": "a200010284a20041610100a50047612f622e747874010102f50306045820f4e81c1bd4ef0ae28ae44b4d881a45702651fd7e2910d228c0cb2b49e2f990b2a400416301010300045820a54e248dfa277d547ecfd7237c3266582ac8c0cc659113fcf6bd3f77c7d2a337a300416c01020547612f622e747874"
+  },
+  "signature": {
+    "public_key": "ed25519:8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "secret_seed": "0101010101010101010101010101010101010101010101010101010101010101",
+    "signature": "8adaff67fdff5fa2afdb1dc3d659943fc90f319bb6751fa8f2b66aeaf4ee1f2259272a457ec831e8de72373ac2dbff725de048d621c4bc794154b0a02e9e8c0c",
+    "snapshot": "b3:3eb2be42e1b6d48d691c41ae0ef3da8a6cd92e39086e84193691a8949d4c6387"
+  }
+}

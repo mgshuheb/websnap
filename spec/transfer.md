@@ -1,0 +1,114 @@
+# WebSnap transfer protocol, version 1
+
+Status: draft for v0.1. The protocol moves one snapshot from a *sender* to a
+*receiver* over any reliable, ordered byte stream (an SSH channel, a pipe).
+Authentication and encryption are the transport's responsibility.
+
+## Frames
+
+```
+type    u8
+length  u32 LE   payload length, at most the negotiated maximum
+payload          canonical CBOR map (spec/snapshot.md §2)
+```
+
+| Type | Name     | Payload keys                                                    |
+|------|----------|-----------------------------------------------------------------|
+| 1    | Hello    | 0 version, 1 max frame bytes, 2 codec ids, 3 agent string       |
+| 2    | Offer    | 0 descriptor JSON, 1 activate (bool)                            |
+| 3    | Request  | 0 snapshot reference (text)                                     |
+| 4    | Status   | 0: 0 complete, 1 need manifest, 2 have manifest                 |
+| 5    | Manifest | 0 codec, 1 raw length, 2 payload                                |
+| 6    | Want     | 0 concatenated 32-byte blob identities, 1 last (bool)           |
+| 7    | Objects  | 0 array of [id, codec, raw length, payload]                     |
+| 8    | Done     | (empty map)                                                     |
+| 9    | Result   | 0 ok, 1 message, 2 activated                                    |
+| 10   | Error    | 0 error kind, 1 message                                         |
+
+Unknown frame types, unknown keys and frames above the limit are protocol
+errors. The default maximum frame is 32 MiB; each side uses the smaller of
+its own and the peer's value (but at least 1 MiB).
+
+## Session
+
+Both sides send `Hello` immediately and read the peer's. Versions must be
+equal; both sides must support raw and zstd.
+
+The initiator then sends either `Offer` (it is the sender, as in `push`) or
+`Request` (it wants the peer to send, as in `pull`, after which the peer
+sends `Offer`).
+
+```
+sender                                  receiver
+Offer(descriptor, activate) ───────────▶
+                            ◀─────────── Status
+[Manifest]                  ───────────▶  only if Status = need manifest
+                            ◀─────────── Want … Want(last)
+Objects … Objects           ───────────▶
+Done                        ───────────▶
+                            ◀─────────── Result
+```
+
+If Status is *complete* (the receiver retains the snapshot and holds all its
+blobs) the sender skips straight to waiting for `Result`; no manifest or
+payload is sent. This is the zero-payload path for identical snapshots.
+
+### Receiver obligations
+
+- Parse the descriptor and apply its signature policy before anything else.
+- Verify a received manifest against the offered manifest identity and the
+  manifest against the snapshot identity.
+- Request exactly the blobs the manifest references that it lacks. Which
+  earlier snapshots supplied the rest is irrelevant: reuse is
+  version-independent.
+- Reject objects it did not request, duplicates, and objects whose declared
+  length differs from the manifest. Decode within the declared length and
+  verify every blob against its identity before storing it.
+- Store verified blobs as they arrive (atomically), and record the transfer
+  as in progress so garbage collection keeps them. An interrupted session
+  therefore loses at most the batches in flight; the next session requests
+  only what is still missing.
+- Retain the snapshot only after every blob is present and synced, then send
+  `Result`. If `activate` was requested, materialize and activate the release
+  first; refuse activation when not configured for it.
+
+### Sender obligations
+
+- Send only blobs the snapshot references and the receiver requested.
+- Send blobs in their stored encoding; senders MAY re-encode.
+
+### Errors
+
+Either side may send `Error` and close. Kinds: `not_found`, `integrity`,
+`authentication`, `conflict`, `unsupported`, `limit`, `protocol`,
+`transport`, `io`, `invalid_input`. A side that encounters a transport
+failure simply stops; callers retry with backoff, and the retry resumes.
+
+## SSH transport
+
+`push` and `pull` run, through the system `ssh` client:
+
+```
+ssh -o BatchMode=yes -T -e none [-p PORT] [USER@]HOST websnap serve --root PATH
+```
+
+`BatchMode` disables interactive prompts, so unknown host keys and missing
+credentials fail instead of hanging. The remote command words are restricted
+to `[A-Za-z0-9._/~+=,@-]`, cannot start with `-`, and need no shell quoting.
+The remote host needs a compatible `websnap` executable; nothing is
+installed automatically. `WEBSNAP_SSH` replaces the client command (for
+example to add `-i key`) and `WEBSNAP_REMOTE_COMMAND` names the remote
+executable.
+
+A release root contains `store/` (the content store), `releases/<hex>/`
+(materialized snapshots) and `current`, a symlink switched atomically with
+rename on activation.
+
+## Static HTTP retrieval
+
+A published `.snap` bundle can be pulled from any HTTP server supporting
+single-range `GET` requests. The client reads the trailer and index
+(two requests), computes missing blobs, and fetches their byte ranges,
+merging ranges separated by at most 64 KiB into requests of at most 8 MiB,
+with up to 8 requests in flight. Every object is verified as for the stream
+protocol. HTTPS is required unless plain HTTP is explicitly permitted.
