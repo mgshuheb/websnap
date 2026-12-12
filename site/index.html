@@ -300,7 +300,7 @@
 <span class="p">$ </span>websnap pack dist --name web   <span class="c"># snapshot it</span>
 <span class="p">$ </span>websnap push web ssh://deploy@host/srv/app --activate</pre></div>
       <p class="muted">After the next build, the same two commands send only new content. To go back, run <code>websnap rollback --root /srv/app</code> on the server.</p>
-      <div class="notice"><span class="glyph">!</span><p class="small">WebSnap 0.1.0 is out. Prebuilt binaries for Linux, macOS and Windows, with checksums and build provenance, are on the <a href="https://github.com/mgshuheb/websnap/releases">releases page</a>. The npm packages <code>@websnap/core</code>, <code>@websnap/vite</code>, <code>@websnap/nextjs</code>, <code>@websnap/webpack</code> and <code>@websnap/frameworks</code> are not on npm yet; use them from a checkout of the repository.</p></div>
+      <div class="notice"><span class="glyph">!</span><p class="small">WebSnap is at 0.1.0 and no binary release has been published yet. Build the CLI from source with Cargo today. Prebuilt binaries and the npm packages <code>@websnap/core</code>, <code>@websnap/vite</code>, <code>@websnap/nextjs</code>, <code>@websnap/webpack</code> and <code>@websnap/frameworks</code> come with the first release.</p></div>
     </div>
     <div class="term">
       <div class="bar"><span class="label">Real output · examples/vite-react</span><span class="badge ok">✓ Passed</span></div>
@@ -390,6 +390,7 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</
       path: dist
       signing-key: ${{ secrets.WEBSNAP_SIGNING_KEY }}
       output: app.snap</pre></div>
+      <p class="small muted">The action references the first release tag, which has not been published yet.</p>
     </div>
     <p style="margin-top:24px"><a href="integrations.html">All integrations and adapters</a> · <a href="integrations.html#together">A worked example with GitHub Actions and Docker</a></p>
   </div>

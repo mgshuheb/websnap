@@ -4,7 +4,7 @@ All notable changes are documented here. The project follows
 [Semantic Versioning](https://semver.org/); formats are versioned separately
 in `spec/`.
 
-## [0.1.0] - 2026-12-12
+## [0.1.0] - Unreleased
 
 First release.
 
@@ -105,5 +105,3 @@ First release.
   `websnap restore --replace` there.
 - Ownership, timestamps, extended attributes, ACLs, hard links, device files
   and sockets are not represented in snapshots.
-
-[0.1.0]: https://github.com/mgshuheb/websnap/releases/tag/v0.1.0

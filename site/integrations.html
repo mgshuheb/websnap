@@ -28,7 +28,7 @@
     <span class="label">Integrations</span>
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
-    <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">Prebuilt <code>websnap</code> binaries and the action's <code>v0.1.0</code> tag come from the <a href="https://github.com/mgshuheb/websnap/releases">0.1.0 release</a>. The npm packages are not on npm yet; until they are, use them from a checkout of the repository.</p></div>
+    <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
     <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
@@ -368,7 +368,8 @@ COPY dist/ /usr/share/nginx/html/</pre></div>
       </div>
     </div>
 
-    <div style="max-width:760px">
+    <div class="grid g2">
+      <div class="notice"><span class="glyph">!</span><p class="small">The workflow uses the action at <code>v0.1.0</code>, which downloads a published release, and none exists yet. Until one does, build <code>websnap</code> from source and pass its path in the action's <code>binary</code> input instead of <code>version</code>.</p></div>
       <div class="notice"><span class="glyph">!</span><p class="small">A static storefront picks up new files at once. An application server, such as Node.js running <code>/srv/shop/current/server.js</code>, has already loaded its code: restart it after activation, for example with <code>docker compose restart web</code>.</p></div>
     </div>
   </div>
