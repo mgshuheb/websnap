@@ -85,20 +85,45 @@ kind create cluster --name "$cluster" --wait 120s
 for i in "$websnap_image" "$app_image" "$moto_image"; do kind load docker-image --name "$cluster" "$i"; done
 
 step "object storage in the cluster"
-# Not named "moto": Kubernetes would set MOTO_PORT=tcp://... in the pod,
-# which moto reads as its own port setting.
-"${kc[@]}" create deployment s3 --image "$moto_image" --port 5000
-"${kc[@]}" expose deployment s3 --port 5000
+# Not named "moto", and without service links: Kubernetes would set
+# MOTO_PORT=tcp://... in the pod, which moto reads as its own port.
+# kubectl port-forward exits on its first failed connection, so the
+# rollout waits for moto to accept connections before forwarding.
+"${kc[@]}" apply -f - << MANIFEST
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+spec:
+  selector:
+    matchLabels: {app: s3}
+  template:
+    metadata:
+      labels: {app: s3}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: moto
+          image: $moto_image
+          imagePullPolicy: Never
+          ports: [{containerPort: 5000}]
+          readinessProbe:
+            tcpSocket: {port: 5000}
+            periodSeconds: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+spec:
+  selector: {app: s3}
+  ports: [{port: 5000}]
+MANIFEST
 "${kc[@]}" rollout status deployment/s3 --timeout 120s
 s3_port="$(forward s3 5000)"
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1
 export AWS_ENDPOINT_URL="http://127.0.0.1:$s3_port"
-# The pod is "available" before moto listens; retry until it answers.
-for i in $(seq 60); do
-  curl -fsS -X PUT "$AWS_ENDPOINT_URL/releases" > /dev/null 2>&1 && break
-  ((i < 60)) || fail "the S3 endpoint did not answer"
-  sleep 1
-done
+curl -fsS --retry 5 --retry-connrefused -X PUT "$AWS_ENDPOINT_URL/releases" > /dev/null || fail "the S3 endpoint did not answer"
 
 step "publish a signed release"
 mkdir -p "$work/site/assets"
