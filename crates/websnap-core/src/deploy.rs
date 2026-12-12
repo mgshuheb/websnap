@@ -4,10 +4,14 @@
 //! <root>/store/              content store
 //! <root>/releases/<hex>/     materialized, verified snapshots
 //! <root>/current             symlink to releases/<hex>
+//! <root>/previous            symlink to the release `current` replaced
 //! ```
 //!
 //! Activation replaces the `current` symlink with a rename, which POSIX
 //! guarantees is atomic: readers see either the old or the new release.
+//! `previous` is updated first, so a web server can fall back to it for
+//! files referenced by pages served just before the switch; the release it
+//! names is never recycled or removed.
 //!
 //! The most recently activated release directories are kept (three by
 //! default) so that rollback is instant. Once that many exist, activating a
@@ -111,7 +115,17 @@ impl ReleaseRoot {
 
     /// The currently active snapshot, if any.
     pub fn current(&self) -> Result<Option<ObjectId>> {
-        let link = self.root.join("current");
+        self.read_link("current")
+    }
+
+    /// The snapshot the `previous` link names: the release that was current
+    /// before the current one was activated.
+    pub fn previous_release(&self) -> Result<Option<ObjectId>> {
+        self.read_link("previous")
+    }
+
+    fn read_link(&self, name: &str) -> Result<Option<ObjectId>> {
+        let link = self.root.join(name);
         match fs::read_link(&link) {
             Ok(t) => Ok(t.file_name().and_then(|n| n.to_str()).and_then(ObjectId::from_hex)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -178,7 +192,7 @@ impl ReleaseRoot {
             }
         }
         let previous = self.current()?;
-        self.switch(snapshot)?;
+        self.switch(snapshot, previous)?;
         store.record_history(snapshot, "activate")?;
         let removed = self.prune(store, snapshot)?;
         Ok(ActivateReport {
@@ -218,8 +232,9 @@ impl ReleaseRoot {
         let mut recycled = None;
         if recycle {
             let retained = self.releases_oldest_first(store)?;
+            let previous = self.previous_release()?;
             if retained.len() >= self.keep
-                && let Some(old) = retained.iter().find(|r| Some(**r) != current)
+                && let Some(old) = retained.iter().find(|r| Some(**r) != current && Some(**r) != previous)
             {
                 let from = self.release_dir(old);
                 if from.symlink_metadata().is_ok_and(|m| m.is_dir()) && fs::rename(&from, &staging).is_ok() {
@@ -247,7 +262,7 @@ impl ReleaseRoot {
         if store.durable() {
             crate::store::sync_dir(&self.root.join("releases"))?;
         }
-        self.switch(&act.snapshot)?;
+        self.switch(&act.snapshot, act.current)?;
         store.record_history(&act.snapshot, "activate")?;
         let removed = self.prune(store, &act.snapshot)?;
         Ok(ActivateReport {
@@ -299,13 +314,14 @@ impl ReleaseRoot {
         Ok(dirs)
     }
 
-    /// Removes the oldest release directories beyond the retention limit.
+    /// Removes the oldest release directories beyond the retention limit,
+    /// never the current one or the one `previous` names.
     fn prune(&self, store: &Store, current: &ObjectId) -> Result<Vec<ObjectId>> {
-        let mut dirs = self.releases_oldest_first(store)?;
-        dirs.retain(|d| d != current);
-        let excess = (dirs.len() + 1).saturating_sub(self.keep);
+        let previous = self.previous_release()?;
+        let dirs = self.releases_oldest_first(store)?;
+        let excess = dirs.len().saturating_sub(self.keep);
         let mut removed = Vec::new();
-        for d in dirs.into_iter().take(excess) {
+        for d in dirs.into_iter().filter(|d| d != current && Some(*d) != previous).take(excess) {
             let p = self.release_dir(&d);
             fs::remove_dir_all(&p).map_err(Error::io("remove", &p))?;
             removed.push(d);
@@ -335,23 +351,43 @@ impl ReleaseRoot {
             .next())
     }
 
+    /// Makes `snapshot` current. `replaced`, the release that was current,
+    /// becomes `previous` first, unless only one release is kept.
     #[cfg(unix)]
-    fn switch(&self, snapshot: &ObjectId) -> Result<()> {
+    fn switch(&self, snapshot: &ObjectId, replaced: Option<ObjectId>) -> Result<()> {
+        match replaced {
+            Some(old) if old == *snapshot => {}
+            Some(old) if self.keep >= 2 => self.set_link("previous", &old)?,
+            _ => {
+                let p = self.root.join("previous");
+                match fs::remove_file(&p) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(Error::io("remove", &p)(e)),
+                }
+            }
+        }
+        self.set_link("current", snapshot)
+    }
+
+    /// Atomically points the link `name` at a release directory.
+    #[cfg(unix)]
+    fn set_link(&self, name: &str, snapshot: &ObjectId) -> Result<()> {
         let mut rnd = [0u8; 6];
         getrandom::fill(&mut rnd).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
-        let tmp = self.root.join(format!(".current-{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        let tmp = self.root.join(format!(".{name}-{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         let target = Path::new("releases").join(snapshot.to_hex());
         std::os::unix::fs::symlink(&target, &tmp).map_err(Error::io("create symlink", &tmp))?;
-        let current = self.root.join("current");
-        fs::rename(&tmp, &current).map_err(|e| {
+        let link = self.root.join(name);
+        fs::rename(&tmp, &link).map_err(|e| {
             let _ = fs::remove_file(&tmp);
-            Error::io("activate", &current)(e)
+            Error::io("activate", &link)(e)
         })?;
         crate::store::sync_dir(&self.root)
     }
 
     #[cfg(not(unix))]
-    fn switch(&self, _: &ObjectId) -> Result<()> {
+    fn switch(&self, _: &ObjectId, _: Option<ObjectId>) -> Result<()> {
         Err(Error::Unsupported(
             "atomic release activation requires POSIX symlink semantics; use `websnap restore --replace` on Windows"
                 .into(),

@@ -448,3 +448,78 @@ fn activation_builds_the_release_while_objects_arrive() {
     assert_eq!(staging_left(), 0);
     assert!(dst.verify_all(false).unwrap().corrupt.is_empty());
 }
+
+#[test]
+fn previous_link_names_the_replaced_release_and_is_never_recycled() {
+    let t = TempDir::new("previous");
+    let src = store_at(&t.join("src"));
+    let mut ids = Vec::new();
+    for v in 1..=5 {
+        sample_app(&t.join(&format!("v{v}")), v);
+        let (m, _) = create_snapshot(&src, &t.join(&format!("v{v}")), &PackOptions::default()).unwrap();
+        ids.push(m.snapshot_id());
+    }
+    let open = |name: &str, keep: usize| {
+        let root = ReleaseRoot::new(t.join(name)).with_keep_releases(keep);
+        std::fs::create_dir_all(root.root()).unwrap();
+        let opts = websnap_core::StoreOptions { durable: false, ..Default::default() };
+        let dst = root.open_store(websnap_core::store::Access::Shared, opts).unwrap();
+        for id in &ids {
+            sync::push_local(&src, &dst, id, &ReceiveOptions::default(), false).unwrap();
+        }
+        (root, dst)
+    };
+    let dirs = |root: &ReleaseRoot| {
+        let mut v: Vec<ObjectId> = std::fs::read_dir(root.root().join("releases"))
+            .unwrap()
+            .filter_map(|e| ObjectId::from_hex(e.unwrap().file_name().to_str()?))
+            .collect();
+        v.sort();
+        v
+    };
+    let sorted = |mut v: Vec<ObjectId>| {
+        v.sort();
+        v
+    };
+
+    // Three kept: previous follows each switch and resolves to a release.
+    let (root, dst) = open("keep3", 3);
+    root.activate(&dst, &ids[0], false).unwrap();
+    assert_eq!(root.previous_release().unwrap(), None);
+    for i in 1..4 {
+        root.activate(&dst, &ids[i], false).unwrap();
+        assert_eq!(root.current().unwrap(), Some(ids[i]));
+        assert_eq!(root.previous_release().unwrap(), Some(ids[i - 1]));
+        assert!(root.root().join("previous/index.html").is_file());
+    }
+    // The fourth activation recycled the oldest release, not previous.
+    assert_eq!(dirs(&root), sorted(vec![ids[1], ids[2], ids[3]]));
+    // Rollback: the release it replaces becomes previous.
+    root.activate(&dst, &ids[2], false).unwrap();
+    assert_eq!((root.current().unwrap(), root.previous_release().unwrap()), (Some(ids[2]), Some(ids[3])));
+    // Re-activating the current release leaves previous alone.
+    root.activate(&dst, &ids[2], false).unwrap();
+    assert_eq!(root.previous_release().unwrap(), Some(ids[3]));
+    // Next release: ids[1] is now the oldest and not previous, so it is recycled.
+    let r = root.activate(&dst, &ids[4], false).unwrap();
+    assert_eq!(r.recycled, Some(ids[1]));
+    assert_eq!(root.previous_release().unwrap(), Some(ids[2]));
+    assert_eq!(dirs(&root), sorted(vec![ids[2], ids[3], ids[4]]));
+
+    // Two kept: previous is the only other release, so nothing is recycled.
+    let (root, dst) = open("keep2", 2);
+    for id in &ids[..3] {
+        let r = root.activate(&dst, id, false).unwrap();
+        assert_eq!(r.recycled, None);
+    }
+    assert_eq!(root.previous_release().unwrap(), Some(ids[1]));
+    assert_eq!(dirs(&root), sorted(vec![ids[1], ids[2]]));
+
+    // One kept: no previous link.
+    let (root, dst) = open("keep1", 1);
+    for id in &ids[..2] {
+        root.activate(&dst, id, false).unwrap();
+    }
+    assert!(root.root().join("previous").symlink_metadata().is_err());
+    assert_eq!(dirs(&root), vec![ids[1]]);
+}

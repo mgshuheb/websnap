@@ -27,7 +27,9 @@ First release.
   active release, and rollback (POSIX systems). The three most recently
   activated release directories are kept; activation recycles the oldest,
   rewriting only files that differ after hashing every kept file. Pushes
-  with activation build the release while objects arrive.
+  with activation build the release while objects arrive. A `previous`
+  link names the release `current` replaced, so a web server can still
+  serve files that pages from it request during a switch.
 - Ed25519 signing and trust policies.
 - Cooperative cancellation and progress reporting.
 

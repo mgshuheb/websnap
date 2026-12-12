@@ -48,7 +48,8 @@ websnap push web ssh://deploy@host/srv/app --activate
 
 The destination needs `websnap` on its `PATH` (or set
 `WEBSNAP_REMOTE_COMMAND`). It keeps a content store and one directory per
-release under `/srv/app`, and `/srv/app/current` points at the active one.
+release under `/srv/app`, and `/srv/app/current` points at the active one
+(`/srv/app/previous` at the one it replaced).
 After the next build, `push` sends only new content:
 
 ```sh

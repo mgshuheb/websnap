@@ -140,18 +140,26 @@ example to add `-i key`) and `WEBSNAP_REMOTE_COMMAND` names the remote
 executable.
 
 A release root contains `store/` (the content store), `releases/<hex>/`
-(materialized snapshots) and `current`, a symlink switched atomically with
-rename on activation.
+(materialized snapshots), `current`, a symlink switched atomically with
+rename on activation, and `previous`, a symlink to the release `current`
+named before the most recent activation (absent until there is one).
+`previous` is replaced, also atomically, before `current` is switched, so
+that at every moment the two name the old and the new release; a web
+server can serve files that pages from the replaced release still request.
+Activating the release that is already current changes neither link.
 
 The reference implementation keeps the three most recently activated
 release directories (`--keep-releases` on `serve` and `rollback`). Once that
 many exist, activating a new release moves the least recently activated
-directory that is not current to a private staging name, removes everything
+directory that neither `current` nor `previous` names to a private staging
+name, removes everything
 the new manifest does not list, hashes every remaining file in full,
 rewrites files that differ, have other hard links or are not regular files,
 and renames the result into place. Symbolic links inside the old directory
-are never followed. Activations of one release root are serialized by a lock
-on `releases/.lock`.
+are never followed. Retention never removes the directories `current` and
+`previous` name; when one release directory is kept, `previous` is removed.
+Activations of one release root are serialized by a lock on
+`releases/.lock`.
 
 ## Static HTTP retrieval
 
