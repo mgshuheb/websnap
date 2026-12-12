@@ -1,5 +1,10 @@
 # WebSnap
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/readme/banner-dark.png">
+  <img alt="websnap. Build normally. Ship only what's missing. Content-addressed snapshots of your build output: a server receives only the objects it lacks, verifies every byte and switches releases atomically." src="site/readme/banner-light.png" width="880">
+</picture>
+
 WebSnap packages, verifies and distributes application build artifacts as
 content-addressed snapshots. A destination receives only the content it does
 not already have, checks every byte, and switches to the new release
@@ -19,18 +24,19 @@ in [`spec/`](spec/) and versioned.
 
 ## Installation
 
-Prebuilt binaries for Linux (x86-64, ARM64), macOS (x86-64, ARM64) and
-Windows (x86-64) are attached to each
-[GitHub release](https://github.com/mgshuheb/websnap/releases) together with
-`SHA256SUMS`, SBOMs and build provenance. To build from source:
+No binary release has been published yet. Build the CLI from source with a
+Rust toolchain:
 
 ```sh
 cargo install --git https://github.com/mgshuheb/websnap websnap-cli
 ```
 
-The Node.js SDK and integrations are `@websnap/core`, `@websnap/vite` and
-`@websnap/nextjs`; they ship prebuilt native binaries and need no Rust
-toolchain.
+Each GitHub release will attach prebuilt binaries for Linux (x86-64, ARM64),
+macOS (x86-64, ARM64) and Windows (x86-64) together with `SHA256SUMS`, SBOMs
+and build provenance. The Node.js SDK and integrations, `@websnap/core`,
+`@websnap/vite` and `@websnap/nextjs`, will be published to npm with
+prebuilt native binaries that need no Rust toolchain; until then, use them
+from a checkout of this repository.
 
 ## Quick start
 
@@ -51,6 +57,15 @@ websnap push web ssh://deploy@host/srv/app --activate
 websnap rollback --root /srv/app               # on the server: previous release
 ```
 
+This is real output from the [Vite example](examples/vite-react) after a
+one-line source edit: the bundler renamed four files, and the server already
+held everything else.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/readme/terminal-dark.png">
+  <img alt="Output of websnap pack and websnap push --activate for the next release of the Vite example: 1.22 MiB artifact, 1.13 MiB reused, 28.72 KiB sent in 5 objects, activated, verification passed." src="site/readme/terminal-light.png" width="720">
+</picture>
+
 Without a server process, publish a bundle to any static host and fetch it
 with range requests, again downloading only missing objects:
 
@@ -61,6 +76,11 @@ websnap restore <snapshot> --output ./app
 ```
 
 ## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/readme/how-dark.png">
+  <img alt="pack splits files into content-addressed chunks; push sends only the chunks the server lacks; activate builds the release in staging and switches the current link with one rename." src="site/readme/how-light.png" width="880">
+</picture>
 
 1. `pack` walks the artifact, splits large files with content-defined
    chunking (FastCDC), stores each unique object once (zstd-compressed when
@@ -192,6 +212,11 @@ Measured on a 4-core Linux machine with a synthetic 1 GB web release
 20 ms, 100 Mbit/s link. Medians of 3 runs; the method, the full results and
 what was not measured are in [benchmarks/README.md](benchmarks/README.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/readme/bench-dark.png">
+  <img alt="Next release of a 1 GB web release after one edit. Bytes sent: websnap 64.5 KiB, rsync -az --delete 767.4 KiB, rsync with checksums 1156.5 KiB. Time: websnap push --activate 0.829 s, websnap push 0.587 s, rsync 1.142 s, rsync with checksums 1.506 s." src="site/readme/bench-light.png" width="880">
+</picture>
+
 | Scenario | websnap | rsync -az |
 |---|---:|---:|
 | Next release (one edit), sent bytes | 64.5 KiB | 767.4 KiB |
@@ -228,6 +253,8 @@ different tree.
 - [Benchmark methodology and results](benchmarks/README.md)
 - `websnap help <command>` for every CLI option
 - [Changelog](CHANGELOG.md)
+- The project website is static HTML in [`site/`](site/); the README images
+  are rendered from `site/readme/visuals.html` by `node site/readme/render.mjs`
 
 ## Contributing
 
