@@ -249,7 +249,10 @@ impl Store {
             session
                 .pending
                 .par_iter()
-                .try_for_each(|p| File::open(p).and_then(|f| f.sync_all()).map_err(Error::io("sync", p)))?;
+                // Windows flushes only handles opened with write access.
+                .try_for_each(|p| {
+                    OpenOptions::new().write(true).open(p).and_then(|f| f.sync_all()).map_err(Error::io("sync", p))
+                })?;
             let dirs: HashSet<PathBuf> =
                 session.pending.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
             dirs.par_iter().try_for_each(|d| sync_dir(d))?;

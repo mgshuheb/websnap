@@ -238,7 +238,7 @@ impl Message {
                     return Err(E("want list is not a whole number of identities"));
                 }
                 Message::Want {
-                    ids: flat.chunks_exact(32).map(|c| ObjectId(c.try_into().unwrap())).collect(),
+                    ids: flat.as_chunks::<32>().0.iter().map(|c| ObjectId(*c)).collect(),
                     last: m.required(1)?.as_bool()?,
                 }
             }
