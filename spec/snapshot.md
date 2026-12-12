@@ -86,7 +86,10 @@ Validation rules (a reader MUST reject manifests that break any of them):
    profile's maximum chunk size, whose lengths sum to `size`.
 5. Symlink targets are non-empty, at most 4096 bytes, contain no NUL, are
    not absolute (`/`, `\` or drive letters) and, resolved lexically from the
-   link's directory, never leave the snapshot root.
+   link's directory, never leave the snapshot root. Every component a
+   target walks through, that is all but its last, names no symlink entry of
+   the manifest; otherwise `d -> .` and `e -> d/d/../../x` would each stay
+   inside lexically while `e` resolves outside on disk.
 6. Readers enforce limits on entry count, manifest size, path length
    (default 4096 bytes), depth (default 256), file size and total size.
 

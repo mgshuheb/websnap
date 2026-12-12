@@ -221,6 +221,39 @@ impl Manifest {
         if total > limits.max_total_size {
             return Err(Error::LimitExceeded(format!("artifact is {total} bytes; limit is {}", limits.max_total_size)));
         }
+        self.validate_link_chains()
+    }
+
+    /// A lexical check of one target is only sound if the walk never passes
+    /// *through* another symlink of the artifact: `d -> .` plus
+    /// `e -> d/d/../../x` resolves outside the root on disk although each
+    /// target stays inside on paper. Every component a target walks through
+    /// (all but its last) must therefore not be a symlink entry.
+    fn validate_link_chains(&self) -> Result<()> {
+        let links: HashSet<&[u8]> =
+            self.entries.iter().filter(|e| matches!(e.kind, EntryKind::Symlink { .. })).map(|e| &e.path[..]).collect();
+        if links.is_empty() {
+            return Ok(());
+        }
+        for e in &self.entries {
+            let EntryKind::Symlink { target } = &e.kind else { continue };
+            let mut cur: Vec<&[u8]> = e.path.split(|&b| b == b'/').collect();
+            cur.pop();
+            let comps: Vec<&[u8]> = target.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").collect();
+            for (i, c) in comps.iter().enumerate() {
+                if *c == b".." {
+                    cur.pop();
+                } else {
+                    cur.push(c);
+                }
+                if i + 1 < comps.len() && links.contains(&cur.join(&b'/')[..]) {
+                    return Err(Error::InvalidPath {
+                        path: e.path_lossy(),
+                        reason: "symlink target passes through another symlink".into(),
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -455,6 +488,28 @@ mod tests {
         assert!(validate_symlink(b"link", b"/etc/passwd").is_err());
         assert!(validate_symlink(b"link", b"x/../../y").is_err());
         assert!(validate_symlink(b"link", b"C:/x").is_err());
+    }
+
+    #[test]
+    fn rejects_targets_that_walk_through_another_symlink() {
+        let link = |p: &str, t: &str| Entry { path: p.into(), kind: EntryKind::Symlink { target: t.into() } };
+        let up = "d/".repeat(20) + &"../".repeat(20) + "etc/passwd";
+        assert!(validate_symlink(b"e", up.as_bytes()).is_ok(), "lexically inside");
+        let m = Manifest { profile: 1, entries: vec![link("d", "."), link("e", &up)] };
+        let err = m.validate(&Limits::default()).unwrap_err().to_string();
+        assert!(err.contains("passes through another symlink"), "{err}");
+        // Chains that end in a link, and walks through directories, are fine.
+        let ok = Manifest {
+            profile: 1,
+            entries: vec![
+                Entry { path: b"a".to_vec(), kind: EntryKind::Dir },
+                link("a/l", "../b"),
+                link("b", "c"),
+                link("c", "a/l"),
+                link("x", "a/../c"),
+            ],
+        };
+        ok.validate(&Limits::default()).unwrap();
     }
 
     #[test]
