@@ -378,6 +378,9 @@ fn collision(e: &Entry, err: std::io::Error) -> std::result::Result<Error, std::
     }
 }
 
+/// Chunks of one file fetched together (about 2 MiB at profile 1).
+const CHUNK_WINDOW: usize = 32;
+
 fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool, reuse: Option<(&Path, &ReuseIndex)>) -> Result<()> {
     let EntryKind::File { executable, size, content, chunks } = &e.kind else { unreachable!() };
     let path = join(dest, e)?;
@@ -401,13 +404,24 @@ fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool, reuse: Option<(
         f.write_all(&data).map_err(Error::io("write", &path))?;
     } else {
         let mut hasher = ObjectId::blob_hasher();
-        for c in chunks {
-            let data = store.get_blob(&c.id)?;
-            if data.len() != c.len as usize {
-                return Err(Error::CorruptObject { id: c.id, reason: "length differs from manifest".into() });
+        // Chunks of a window are read, decompressed and verified in
+        // parallel, then written in order.
+        for window in chunks.chunks(CHUNK_WINDOW) {
+            let pieces: Vec<Result<Vec<u8>>> = window
+                .par_iter()
+                .map(|c| {
+                    let data = store.get_blob(&c.id)?;
+                    if data.len() != c.len as usize {
+                        return Err(Error::CorruptObject { id: c.id, reason: "length differs from manifest".into() });
+                    }
+                    Ok(data)
+                })
+                .collect();
+            for data in pieces {
+                let data = data?;
+                hasher.update(&data);
+                f.write_all(&data).map_err(Error::io("write", &path))?;
             }
-            hasher.update(&data);
-            f.write_all(&data).map_err(Error::io("write", &path))?;
         }
         if ObjectId(*hasher.finalize().as_bytes()) != *content {
             return Err(Error::CorruptObject {
