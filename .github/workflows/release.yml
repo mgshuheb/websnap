@@ -62,7 +62,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p t && cd t
-          if [[ -f ../dist/*.zip ]]; then unzip -q ../dist/*.zip; else tar -xzf ../dist/*.tar.gz; fi
+          shopt -s nullglob
+          zips=(../dist/*.zip)
+          if (( ${#zips[@]} )); then 7z x -bd -y "${zips[0]}" >/dev/null; else tar -xzf ../dist/*.tar.gz; fi
           ./websnap --version
           mkdir app && echo ok > app/a.txt
           ./websnap --store st pack app --output a.snap && ./websnap --store st2 import a.snap
