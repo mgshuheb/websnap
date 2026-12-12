@@ -97,6 +97,22 @@ for dest in "s3://releases/shop" "azure://devstoreaccount1/releases/shop"; do
   echo "refused"
 done
 
+step "sync keeps a release root at the reference"
+root="$work/site"
+synced="$("$websnap" --json sync s3://releases/shop production --root "$root" --allow-http --trusted-key "$public" --require-signature)"
+grep -q '"changed":true' <<< "$synced" || fail "first sync did not activate: $synced"
+cmp "$work/app/assets/bundle.bin" "$root/current/assets/bundle.bin"
+again="$("$websnap" --json sync s3://releases/shop production --root "$root" --allow-http --trusted-key "$public" --require-signature)"
+grep -q '"changed":false' <<< "$again" || fail "an unchanged reference was synced again: $again"
+echo "<h1>v3</h1>" > "$work/app/index.html"
+"${publisher[@]}" pack -q "$work/app" --name production --sign "$work/release.key"
+"${publisher[@]}" push -q production s3://releases/shop --allow-http
+third="$("$websnap" --json sync s3://releases/shop production --root "$root" --allow-http --trusted-key "$public" --require-signature)"
+[[ "$(objects <<< "$third")" == 1 ]] || fail "sync fetched $(objects <<< "$third") objects for a one-file change"
+grep -q v3 "$root/current/index.html"
+grep -q v2 "$root/previous/index.html"
+echo "sync: $(payload <<< "$third") bytes for a one-file change"
+
 step "plain http endpoints need an explicit opt-in"
 if "${publisher[@]}" push production s3://releases/shop 2> "$work/insecure.log"; then
   fail "push to an http endpoint succeeded without --allow-http"

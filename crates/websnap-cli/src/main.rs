@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
@@ -170,6 +171,32 @@ enum Command {
         /// Release directories to keep, the current one included
         #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
         keep_releases: usize,
+    },
+    /// Keep a release root at the snapshot a bucket reference names
+    ///
+    /// Fetches only the objects the release root's store lacks, activates the
+    /// snapshot atomically and removes content no kept release needs. With
+    /// --every, keeps checking the reference and activates each new snapshot;
+    /// it stops cleanly on SIGTERM or Ctrl-C.
+    Sync {
+        /// Bucket (s3://, gs://, azure://) or descriptor URL (https://.../refs/NAME.snap.json)
+        source: String,
+        /// For a bucket, the reference name or snapshot identity to follow; for a URL, an identity the snapshot must match
+        snapshot: Option<String>,
+        /// Release root to keep up to date (its store is <root>/store)
+        #[arg(long, value_name = "DIR")]
+        root: PathBuf,
+        /// Keep following the reference, checking at this interval (for example 30s or 5m)
+        #[arg(long, value_name = "INTERVAL", value_parser = parse_interval)]
+        every: Option<Duration>,
+        /// Release directories to keep, the current one included
+        #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
+        keep_releases: usize,
+        #[command(flatten)]
+        trust: TrustArgs,
+        /// Allow plain http:// URLs (local development only)
+        #[arg(long)]
+        allow_http: bool,
     },
     /// Speak the transfer protocol on stdin/stdout (invoked by push and pull over SSH)
     Serve {
@@ -771,6 +798,9 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 ]
             });
         }
+        Command::Sync { source, snapshot, root, every, keep_releases, trust, allow_http } => {
+            run_sync(g, out, &source, snapshot, &root, every, keep_releases, &trust, allow_http)?;
+        }
         Command::Serve { root, trust, keep_releases } => {
             std::fs::create_dir_all(&root).map_err(|e| Error::Io {
                 op: "create directory",
@@ -882,6 +912,117 @@ fn transfer_pull(
     remote::pull_from(store, source, spec, opts, &store_opts(g, true))
 }
 
+/// Accepts `90`, `90s`, `5m` or `1h`.
+fn parse_interval(s: &str) -> Result<Duration, String> {
+    let (n, unit) = s.find(|c: char| !c.is_ascii_digit()).map_or((s, "s"), |i| s.split_at(i));
+    let n: u64 = n.parse().map_err(|_| format!("invalid interval {s:?}; use for example 30s or 5m"))?;
+    let secs = match unit {
+        "s" => n,
+        "m" => n.saturating_mul(60),
+        "h" => n.saturating_mul(3600),
+        _ => return Err(format!("invalid interval unit in {s:?}; use s, m or h")),
+    };
+    if secs == 0 {
+        return Err("the interval must be at least 1s".into());
+    }
+    Ok(Duration::from_secs(secs))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sync(
+    g: &Global,
+    out: &Out,
+    source: &str,
+    snapshot: Option<String>,
+    root: &Path,
+    every: Option<Duration>,
+    keep: usize,
+    trust: &TrustArgs,
+    allow_http: bool,
+) -> Result<(), Error> {
+    let http = websnap_core::http::HttpOptions::from_env(allow_http);
+    let (target, key, expected, name) = if bucket::is_bucket(source) {
+        let spec = snapshot.ok_or_else(|| {
+            Error::InvalidArgument("syncing from a bucket needs a reference name or snapshot identity".into())
+        })?;
+        let key = bucket::descriptor_key(&spec)?;
+        let name = key.starts_with("refs/").then(|| spec.clone());
+        (bucket::open(source, &http)?, key, None, name)
+    } else if bucket::is_descriptor_url(source) {
+        let (b, key) = bucket::open_descriptor_url(source, &http)?;
+        let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json")).map(String::from);
+        (b, key, snapshot, name)
+    } else {
+        return Err(Error::InvalidArgument(
+            "sync follows a bucket (s3://, gs://, azure://) or a descriptor URL (https://.../refs/NAME.snap.json)"
+                .into(),
+        ));
+    };
+    policy(trust)?;
+    std::fs::create_dir_all(root).map_err(|e| Error::Io { op: "create directory", path: root.into(), source: e })?;
+    let rr = ReleaseRoot::new(root).with_keep_releases(keep);
+    let opts = store_opts(g, true);
+    if every.is_some() {
+        // Kubernetes stops containers with SIGTERM, which a process running
+        // as PID 1 would otherwise ignore. A transfer in progress is
+        // cancelled; activation itself is a single atomic rename.
+        let control = opts.control.clone();
+        ctrlc::set_handler(move || control.cancel())
+            .map_err(|e| Error::InvalidArgument(format!("cannot install a signal handler: {e}")))?;
+    }
+    let step = || -> Result<bucket::ReleaseUpdate, Error> {
+        let store = rr.open_store(Access::Shared, opts.clone())?;
+        let u =
+            bucket::update_release(&rr, &store, target.as_ref(), &key, expected.as_deref(), name.as_deref(), |d| {
+                check_trust(d, trust).map(|_| ())
+            })?;
+        drop(store);
+        if u.changed {
+            // Keep the content of the retained releases, for rollback.
+            let store = rr.open_store(Access::Exclusive, opts.clone())?;
+            store.gc(GcOptions { dry_run: false, keep_last: Some(keep) })?;
+        }
+        Ok(u)
+    };
+    let Some(every) = every else {
+        let u = with_retries(out, step)?;
+        emit_update(out, &u);
+        return Ok(());
+    };
+    loop {
+        match with_retries(out, step) {
+            Ok(u) if u.changed => emit_update(out, &u),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::Cancelled => return Ok(()),
+            // Keep serving the current release and try again next time.
+            Err(e) => out.error(&e),
+        }
+        let deadline = std::time::Instant::now() + every;
+        while std::time::Instant::now() < deadline {
+            if opts.control.is_cancelled() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(200).min(deadline - std::time::Instant::now()));
+        }
+    }
+}
+
+fn emit_update(out: &Out, u: &bucket::ReleaseUpdate) {
+    out.emit(json!(u), || {
+        let mut rows = vec![("Current", u.snapshot.to_string())];
+        match (&u.fetched, &u.activated) {
+            (Some(f), Some(a)) => {
+                rows.push(("Fetched", format!("{} in {} objects", bytes(f.payload_bytes), f.objects_sent)));
+                rows.push(("Content reused", bytes(f.reused_bytes)));
+                rows.push(("Previous", a.previous.map(|p| p.to_string()).unwrap_or_else(|| "none".into())));
+                rows.push(("Written", bytes(a.written_bytes)));
+            }
+            _ => rows.push(("Changed", "no (already current)".into())),
+        }
+        rows
+    });
+}
+
 fn with_retries<T>(out: &Out, f: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
     remote::with_retries(
         |e, delay, attempt| out.warn(&format!("{e}; retrying in {} ms (attempt {attempt}/4)", delay.as_millis())),
@@ -902,4 +1043,21 @@ fn emit_sync(out: &Out, r: &SyncReport) {
             ("Verification", "passed".into()),
         ]
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_interval;
+    use std::time::Duration;
+
+    #[test]
+    fn intervals() {
+        assert_eq!(parse_interval("45").unwrap(), Duration::from_secs(45));
+        assert_eq!(parse_interval("30s").unwrap(), Duration::from_secs(30));
+        assert_eq!(parse_interval("5m").unwrap(), Duration::from_secs(300));
+        assert_eq!(parse_interval("2h").unwrap(), Duration::from_secs(7200));
+        for bad in ["", "0s", "s", "5d", "1.5m", "-1", "30 s"] {
+            assert!(parse_interval(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
 }

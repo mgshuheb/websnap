@@ -209,3 +209,55 @@ fn shared_push_path_recognizes_buckets() {
     }
     assert!(!std::path::Path::new("s3:").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn update_release_follows_a_reference() {
+    use websnap_core::deploy::ReleaseRoot;
+    use websnap_core::store::{Access, StoreOptions};
+
+    let t = TempDir::new("bucket-follow");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    let publisher = store_at(&t.join("publisher"));
+    let b = DirBucket::new(t.join("bucket"));
+    let (m1, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    bucket::publish(&publisher, &b, &m1.snapshot_id(), Some("main")).unwrap();
+
+    let rr = ReleaseRoot::new(t.join("site"));
+    let open = || rr.open_store(Access::Shared, StoreOptions::default()).unwrap();
+    let u1 = bucket::update_release(&rr, &open(), &b, "refs/main.snap.json", None, Some("main"), no_check).unwrap();
+    assert!(u1.changed);
+    assert_eq!(rr.current().unwrap(), Some(m1.snapshot_id()));
+    assert_eq!(scan_id(&t.join("site/current")), m1.snapshot_id());
+
+    // Unchanged: nothing fetched, activated or recorded.
+    let store = open();
+    let history = store.history().unwrap().len();
+    let same = bucket::update_release(&rr, &store, &b, "refs/main.snap.json", None, Some("main"), no_check).unwrap();
+    assert!(!same.changed && same.fetched.is_none() && same.activated.is_none());
+    assert_eq!(store.history().unwrap().len(), history);
+    drop(store);
+
+    // A new snapshot behind the same reference: only the changed object.
+    write(&src, "index.html", b"<h1>v2</h1>");
+    let (m2, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    bucket::publish(&publisher, &b, &m2.snapshot_id(), Some("main")).unwrap();
+    let u2 = bucket::update_release(&rr, &open(), &b, "refs/main.snap.json", None, Some("main"), no_check).unwrap();
+    assert_eq!(u2.fetched.unwrap().objects_sent, 1);
+    assert_eq!(u2.activated.unwrap().previous, Some(m1.snapshot_id()));
+    assert_eq!(fs::read(t.join("site/current/index.html")).unwrap(), b"<h1>v2</h1>");
+
+    // A refused descriptor leaves the current release alone.
+    write(&src, "index.html", b"<h1>v3</h1>");
+    let (m3, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    bucket::publish(&publisher, &b, &m3.snapshot_id(), Some("main")).unwrap();
+    let strict = TrustPolicy { trusted: vec![SecretKey::generate().unwrap().public()], require_signature: true };
+    let err = bucket::update_release(&rr, &open(), &b, "refs/main.snap.json", None, None, |d| {
+        strict.enforce(&d.snapshot, &d.signatures).map(|_| ())
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Authentication);
+    assert_eq!(rr.current().unwrap(), Some(m2.snapshot_id()));
+    assert!(!open().has_snapshot(&m3.snapshot_id()));
+}

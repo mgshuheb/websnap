@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::codec::{self, Codec};
 use crate::control::Phase;
+use crate::deploy::{ActivateReport, ReleaseRoot};
 use crate::http::{HttpOptions, call_error, redact};
 use crate::store::{Compression, validate_ref_name};
 use crate::sync::SyncReport;
@@ -259,12 +260,7 @@ pub fn fetch(
     let start = Instant::now();
     let desc = get_descriptor(bucket, descriptor)?
         .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
-    if let Some(s) = expected {
-        let hex = s.trim_start_matches("b3:");
-        if hex.len() < 8 || !desc.snapshot.to_hex().starts_with(hex) {
-            return Err(Error::InvalidArgument(format!("{descriptor} names {}, not {s}", desc.snapshot)));
-        }
-    }
+    check_expected(&desc, descriptor, expected)?;
     check(&desc)?;
     let mut report = SyncReport { snapshot: desc.snapshot, artifact_bytes: desc.size, ..Default::default() };
 
@@ -314,6 +310,58 @@ pub fn fetch(
     report.protocol_bytes = report.payload_bytes + report.manifest_bytes;
     report.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+fn check_expected(desc: &Descriptor, key: &str, expected: Option<&str>) -> Result<()> {
+    if let Some(s) = expected {
+        let hex = s.trim_start_matches("b3:");
+        if hex.len() < 8 || !desc.snapshot.to_hex().starts_with(hex) {
+            return Err(Error::InvalidArgument(format!("{key} names {}, not {s}", desc.snapshot)));
+        }
+    }
+    Ok(())
+}
+
+/// What [`update_release`] did.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReleaseUpdate {
+    /// The snapshot the release root serves afterwards.
+    pub snapshot: ObjectId,
+    /// False when the release root already served it: nothing was fetched,
+    /// activated or recorded.
+    pub changed: bool,
+    pub fetched: Option<SyncReport>,
+    pub activated: Option<ActivateReport>,
+}
+
+/// Brings a release root up to the snapshot a bucket descriptor names: when
+/// it differs from the current release, fetches only the objects the release
+/// root's store lacks and activates it atomically. `check` runs on every
+/// descriptor before anything is fetched or activated.
+///
+/// When the current release already matches, this costs one small GET and
+/// writes nothing, so it can be called on a timer.
+pub fn update_release(
+    root: &ReleaseRoot,
+    store: &Store,
+    bucket: &dyn Bucket,
+    descriptor: &str,
+    expected: Option<&str>,
+    name: Option<&str>,
+    check: impl Fn(&Descriptor) -> Result<()>,
+) -> Result<ReleaseUpdate> {
+    let desc = get_descriptor(bucket, descriptor)?
+        .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
+    check_expected(&desc, descriptor, expected)?;
+    check(&desc)?;
+    if root.current()? == Some(desc.snapshot) && store.has_snapshot(&desc.snapshot) {
+        return Ok(ReleaseUpdate { snapshot: desc.snapshot, changed: false, fetched: None, activated: None });
+    }
+    // The reference may move between the two reads; whatever `fetch`
+    // verified is what gets activated.
+    let fetched = fetch(store, bucket, descriptor, expected, name, check)?;
+    let activated = root.activate(store, &fetched.snapshot, false)?;
+    Ok(ReleaseUpdate { snapshot: fetched.snapshot, changed: true, fetched: Some(fetched), activated: Some(activated) })
 }
 
 fn join_key(prefix: &str, key: &str) -> String {
