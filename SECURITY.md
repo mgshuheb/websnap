@@ -45,13 +45,38 @@ peer as untrusted input. In particular:
   checking as configured; remote arguments are restricted to a conservative
   character set. HTTP retrieval requires `https://` unless `--allow-http` is
   given, and credentials supplied through `WEBSNAP_HTTP_AUTHORIZATION` are
-  never logged or included in error messages.
+  never logged or included in error messages. Redirects may not leave
+  `https://`, at most five are followed, and every phase of a request has a
+  timeout. TLS failures are reported as authentication errors and are not
+  retried.
+- **Enforcing signatures on the receiving host.** `websnap push` over SSH runs
+  `websnap serve` on the server, and the pushing side cannot be trusted to ask
+  for signature checks. Pin the policy on the server with a forced command in
+  the deploy key's `authorized_keys` entry, for example:
+
+  ```
+  command="websnap serve --root /srv/app --trusted-key /etc/websnap/release.pub --require-signature",restrict ssh-ed25519 AAAA... deploy
+  ```
+
+  With this entry the key can only receive into `/srv/app` (the path in the
+  push destination is ignored), and only
+  snapshots signed by the trusted key are activated.
+- **Release roots.** Activation re-checks the manifest against its descriptor
+  and refuses a release directory that is not a real directory. Files from an
+  earlier release are reused only when they are regular, singly linked, owned
+  by the deploying user, not group- or world-writable and still match their
+  hash; everything else is rewritten. Restored directories get mode 755 and
+  files 644 (or 755 when executable) whatever the umask.
 - **Storage.** Store objects are never hard-linked into outputs, so modifying
   a restored file cannot alter stored history. Garbage collection takes an
   exclusive lock and preserves pinned snapshots, references and objects of
   in-progress transfers.
 - **Secrets.** Packing excludes common secret files (`.env*`, private keys,
   `.git`) by default and warns about files that contain private key material.
-  Review warnings before distributing an artifact.
+  Review warnings before distributing an artifact. Secret signing keys are
+  wiped from memory once they are no longer needed.
+- **Terminal output.** Paths and messages from snapshots and peers are printed
+  with control characters escaped, so a crafted file name cannot rewrite the
+  terminal.
 
 WebSnap does not collect or transmit telemetry.
