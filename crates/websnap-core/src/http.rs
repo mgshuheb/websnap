@@ -27,6 +27,53 @@ impl HttpOptions {
     }
 }
 
+/// The HTTP client shared by every remote: rustls with the platform's
+/// certificate store, https only (also across redirects) unless plain http
+/// was opted into, and a timeout on every phase of a request.
+pub(crate) fn agent(opts: &HttpOptions) -> ureq::Agent {
+    // ring keeps the dependency tree small and builds without a C++
+    // toolchain on every supported platform.
+    #[allow(deprecated)]
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::Rustls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .unversioned_rustls_crypto_provider(crypto)
+                .build(),
+        )
+        .proxy(ureq::Proxy::try_from_env())
+        .http_status_as_error(false)
+        // Redirects must stay on https unless plain http was opted into.
+        .https_only(!opts.allow_insecure)
+        .max_redirects(5)
+        .timeout_resolve(Some(Duration::from_secs(20)))
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_send_request(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_body(Some(Duration::from_secs(120)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .build()
+        .new_agent()
+}
+
+/// Maps a failed request to an error class. Only failures that a retry can
+/// fix are transport errors; TLS and policy failures are permanent.
+pub(crate) fn call_error(display: &str, e: ureq::Error) -> Error {
+    let msg = format!("{display}: {}", redact(&e.to_string()));
+    let tls = |io: &std::io::Error| io.get_ref().is_some_and(|inner| inner.is::<rustls::Error>());
+    match &e {
+        ureq::Error::RequireHttpsOnly(_) | ureq::Error::TlsRequired => Error::InvalidArgument(format!(
+            "{msg} (a redirect left https; plain http needs an explicit insecure opt-in)"
+        )),
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => Error::Authentication(format!("{msg} (TLS)")),
+        ureq::Error::Io(io) if tls(io) => Error::Authentication(format!("{msg} (TLS)")),
+        ureq::Error::BadUri(_) | ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => Error::Protocol(msg),
+        _ => Error::Transport(msg),
+    }
+}
+
 pub struct HttpSource {
     agent: ureq::Agent,
     url: String,
@@ -36,7 +83,7 @@ pub struct HttpSource {
 }
 
 /// URL without credentials or query string, safe to print.
-fn redact(url: &str) -> String {
+pub(crate) fn redact(url: &str) -> String {
     let no_query = url.split(['?', '#']).next().unwrap_or(url);
     match no_query.split_once("://") {
         Some((scheme, rest)) => {
@@ -55,50 +102,12 @@ impl HttpSource {
                 "{display}: remote retrieval requires https:// (plain http needs an explicit insecure opt-in)"
             )));
         }
-        // ring keeps the dependency tree small and builds without a C++
-        // toolchain on every supported platform.
-        #[allow(deprecated)]
-        let crypto = Arc::new(rustls::crypto::ring::default_provider());
-        let agent = ureq::Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::Rustls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .unversioned_rustls_crypto_provider(crypto)
-                    .build(),
-            )
-            .proxy(ureq::Proxy::try_from_env())
-            .http_status_as_error(false)
-            // Redirects must stay on https unless plain http was opted into.
-            .https_only(!opts.allow_insecure)
-            .max_redirects(5)
-            .timeout_resolve(Some(Duration::from_secs(20)))
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_send_request(Some(Duration::from_secs(30)))
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_recv_body(Some(Duration::from_secs(120)))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .build()
-            .new_agent();
+        let agent = agent(opts);
         Ok(HttpSource { agent, url: url.to_string(), display, auth: opts.authorization.clone(), size: OnceLock::new() })
     }
 
-    /// Maps a failed request to an error class. Only failures that a retry
-    /// can fix are transport errors; TLS and policy failures are permanent.
     fn call_error(&self, e: ureq::Error) -> Error {
-        let msg = format!("{}: {}", self.display, redact(&e.to_string()));
-        let tls = |io: &std::io::Error| io.get_ref().is_some_and(|inner| inner.is::<rustls::Error>());
-        match &e {
-            ureq::Error::RequireHttpsOnly(_) | ureq::Error::TlsRequired => Error::InvalidArgument(format!(
-                "{msg} (a redirect left https; plain http needs an explicit insecure opt-in)"
-            )),
-            ureq::Error::Tls(_) | ureq::Error::Rustls(_) => Error::Authentication(format!("{msg} (TLS)")),
-            ureq::Error::Io(io) if tls(io) => Error::Authentication(format!("{msg} (TLS)")),
-            ureq::Error::BadUri(_) | ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => {
-                Error::Protocol(msg)
-            }
-            _ => Error::Transport(msg),
-        }
+        call_error(&self.display, e)
     }
 
     fn get_range(&self, start: u64, end_inclusive: u64) -> Result<(u16, Option<String>, Vec<u8>)> {
