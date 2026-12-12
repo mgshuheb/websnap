@@ -5,6 +5,7 @@
 //! identity commits to the complete logical tree, so a valid signature
 //! authenticates every path, mode, link target and content byte.
 
+use zeroize::Zeroizing;
 use std::fs;
 use std::path::Path;
 
@@ -90,8 +91,8 @@ impl std::fmt::Debug for PublicKey {
 
 impl SecretKey {
     pub fn generate() -> Result<SecretKey> {
-        let mut seed = [0u8; 32];
-        getrandom::fill(&mut seed).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *seed).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
         Ok(SecretKey(SigningKey::from_bytes(&seed)))
     }
 
@@ -103,17 +104,20 @@ impl SecretKey {
         Signature { key: self.public().to_string(), sig: hex(&self.0.sign(&message(snapshot)).to_bytes()) }
     }
 
-    /// Serialized form. Treat as secret.
-    pub fn to_secret_string(&self) -> String {
-        format!("{SECRET_PREFIX}{}\n", hex(&self.0.to_bytes()))
+    /// Serialized form. Treat as secret; it is wiped from memory when dropped.
+    pub fn to_secret_string(&self) -> Zeroizing<String> {
+        let seed = Zeroizing::new(self.0.to_bytes());
+        let digits = Zeroizing::new(hex(&*seed));
+        Zeroizing::new(format!("{SECRET_PREFIX}{}\n", *digits))
     }
 
     pub fn parse(s: &str) -> Result<SecretKey> {
-        let seed = s
-            .trim()
-            .strip_prefix(SECRET_PREFIX)
-            .and_then(unhex::<32>)
-            .ok_or_else(|| Error::InvalidArgument("not a WebSnap secret key".into()))?;
+        let seed = Zeroizing::new(
+            s.trim()
+                .strip_prefix(SECRET_PREFIX)
+                .and_then(unhex::<32>)
+                .ok_or_else(|| Error::InvalidArgument("not a WebSnap secret key".into()))?,
+        );
         Ok(SecretKey(SigningKey::from_bytes(&seed)))
     }
 
@@ -129,7 +133,7 @@ impl SecretKey {
                 )));
             }
         }
-        Self::parse(&fs::read_to_string(path).map_err(Error::io("read", path))?)
+        Self::parse(&Zeroizing::new(fs::read_to_string(path).map_err(Error::io("read", path))?))
     }
 
     /// Writes the key to a new file readable only by the owner.
