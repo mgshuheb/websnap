@@ -349,8 +349,11 @@ fn source_modification_during_pack_is_detected() {
             let _ = fs::write(&p, vec![b'x'; (n % 5000) as usize]);
         }
     });
+    // The writer races the pack, so keep packing until the race is hit, for
+    // up to 10 s; a fixed number of attempts can all miss it on a busy host.
     let mut saw_conflict = false;
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         match create_snapshot(&store, &src, &opts) {
             Err(Error::Conflict(_)) => {
                 saw_conflict = true;
