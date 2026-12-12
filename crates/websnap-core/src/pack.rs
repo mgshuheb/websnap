@@ -101,7 +101,13 @@ pub fn create_snapshot(store: &Store, dir: &Path, opts: &PackOptions) -> Result<
     let (manifest, mut report) = build(Some(store), dir, opts)?;
     store.commit()?;
     let mid = store.put_manifest(&manifest)?;
-    let desc = Descriptor::for_manifest(&manifest);
+    let mut desc = Descriptor::for_manifest(&manifest);
+    // Re-packing identical content keeps what was attached to the snapshot
+    // since: signatures (which sign the snapshot identity) and runtime notes.
+    if let Ok(prev) = store.get_descriptor(&desc.snapshot) {
+        desc.signatures = prev.signatures;
+        desc.runtime = prev.runtime;
+    }
     store.put_descriptor(&desc)?;
     store.record_history(&desc.snapshot, "pack")?;
     report.manifest = Some(mid);

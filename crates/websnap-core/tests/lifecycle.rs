@@ -64,6 +64,21 @@ fn identity_is_deterministic_and_independent_of_mtime_and_store() {
 }
 
 #[test]
+fn repacking_keeps_signatures() {
+    let t = TempDir::new("repack-signed");
+    let a = t.join("a");
+    sample_app(&a, 1);
+    let s = store_at(&t.join("s"));
+    let (m, _) = create_snapshot(&s, &a, &PackOptions::default()).unwrap();
+    let key = websnap_core::sign::SecretKey::generate().unwrap();
+    let mut d = s.get_descriptor(&m.snapshot_id()).unwrap();
+    d.signatures.push(key.sign(&m.snapshot_id()));
+    s.put_descriptor(&d).unwrap();
+    create_snapshot(&s, &a, &PackOptions::default()).unwrap();
+    assert_eq!(s.get_descriptor(&m.snapshot_id()).unwrap().signatures.len(), 1);
+}
+
+#[test]
 fn small_change_reuses_most_content() {
     let t = TempDir::new("reuse");
     let store = store_at(&t.join("store"));
