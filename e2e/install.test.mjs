@@ -19,8 +19,10 @@ const platforms = {
 }
 const platform = platforms[`${process.platform}-${process.arch}`]
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+// Windows runs npm and npx through .cmd shims, which need a shell; executables
+// such as node must not go through one (their paths contain spaces).
 const run = (cmd, args, cwd) =>
-  execFileSync(cmd, args, { cwd, encoding: 'utf8', shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
+  execFileSync(cmd, args, { cwd, encoding: 'utf8', shell: cmd.endsWith('.cmd'), stdio: ['ignore', 'pipe', 'pipe'] })
 
 function pack(dir, dest) {
   const out = run(npm, ['pack', '--pack-destination', dest, '--json'], dir)
