@@ -57,6 +57,9 @@ First release.
 - `@websnap/vite` plugin, `@websnap/nextjs` standalone integration and a
   generic Node.js adapter.
 - GitHub Action that installs a checksum-verified release.
+- Container image (`linux/amd64`, `linux/arm64`) with the `websnap-ci`
+  helper, and recipes for GitLab CI, Bitbucket Pipelines, CircleCI, Jenkins,
+  Azure Pipelines and Buildkite.
 
 ### Security hardening
 

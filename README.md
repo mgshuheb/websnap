@@ -17,7 +17,9 @@ atomically.
 - Restore verified artifacts: every object is checked against its BLAKE3
   identity before it is written, and outputs are published atomically.
 - Use your existing build and deployment workflow: a CLI, a Rust library, a
-  Node.js SDK, Vite and Next.js integrations and a GitHub Action.
+  Node.js SDK, Vite and Next.js integrations, a GitHub Action, and a
+  container image with recipes for GitLab CI, Bitbucket, CircleCI, Jenkins,
+  Azure Pipelines and Buildkite.
 
 WebSnap is at version 0.1.0. The snapshot and transfer formats are specified
 in [`spec/`](spec/) and versioned.
@@ -108,7 +110,7 @@ websnap restore <snapshot> --output ./app
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, cancellation and progress |
-| Integrations | Vite plugin, Next.js standalone output, generic Node.js applications, GitHub Action |
+| Integrations | Vite plugin, Next.js standalone output, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems |
 
 ## Examples
 
@@ -205,6 +207,27 @@ Hosted runners start with an empty store. Incremental transfer is decided by
 the destination, so pushes stay incremental either way; caching the store only
 avoids re-storing unchanged content during `pack`. The action's outputs are
 `snapshot`, `pack-report` and `push-report` (JSON).
+
+### Other CI systems
+
+The container image runs `websnap-ci`, configured through environment
+variables, in any CI system. For example, in GitLab CI:
+
+```yaml
+include:
+  - remote: https://raw.githubusercontent.com/mgshuheb/websnap/v0.1.0/ci/gitlab/websnap.gitlab-ci.yml
+
+deploy:
+  extends: .websnap-deploy
+  needs: [build]
+  variables:
+    WEBSNAP_PATH: dist
+    WEBSNAP_DESTINATION: ssh://deploy@web1.example.com/srv/app
+```
+
+[`ci/`](ci) has recipes for GitLab CI, Bitbucket Pipelines, CircleCI,
+Jenkins, Azure Pipelines and Buildkite, and shows how to prepare the server
+so that its deploy key accepts only signed releases.
 
 ## Performance
 

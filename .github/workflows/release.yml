@@ -1,8 +1,9 @@
 name: Release
 
 # Runs when the owner pushes a v* tag. Builds and checks every artifact and
-# attaches them to a draft GitHub release for review. Publishing to crates.io
-# and npm is a separate, manually approved job (see `publish`).
+# attaches them to a draft GitHub release for review. Publishing to crates.io,
+# npm and the container registry is a separate, manually approved step (see
+# `publish` and `image`).
 
 on:
   push:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish crates and npm packages for this tag (requires the `release` environment's approval)
+        description: Publish crates, npm packages and the container image for this tag (requires the `release` environment's approval)
         type: boolean
         default: false
 
@@ -181,3 +182,74 @@ jobs:
         run: |
           cargo publish --locked -p websnap-core
           cargo publish --locked -p websnap-cli
+
+  # Container image for CI systems: built natively per architecture, pushed by
+  # digest, then joined under the version tag. Runs only with `publish`.
+  image:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')
+    needs: attest
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux/amd64 }
+          - { runner: ubuntu-24.04-arm, platform: linux/arm64 }
+    runs-on: ${{ matrix.runner }}
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and test
+        run: |
+          docker build --build-arg VERSION="${GITHUB_REF_NAME#v}" -t websnap:release .
+          IMAGE=websnap:release e2e/container.sh
+      - name: Push by digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag websnap:release "$repo:build-${PLATFORM#linux/}"
+          docker push "$repo:build-${PLATFORM#linux/}" | tee push.log
+          grep -o 'sha256:[0-9a-f]\{64\}' push.log | tail -1 > "digest-${PLATFORM#linux/}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-digest-${{ strategy.job-index }}
+          path: digest-*
+
+  image-manifest:
+    needs: image
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: image-digest-*
+          merge-multiple: true
+      - name: Tag the multi-architecture image
+        id: manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="${GITHUB_REF_NAME#v}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$repo:$version" \
+            "$repo@$(cat digest-amd64)" "$repo@$(cat digest-arm64)"
+          digest="$(docker buildx imagetools inspect "$repo:$version" --format '{{json .Manifest}}' | grep -o '"digest":"sha256:[0-9a-f]*"' | head -1 | cut -d'"' -f4)"
+          echo "name=$repo" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ steps.manifest.outputs.name }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
