@@ -35,7 +35,7 @@ jobs:
           - { os: windows-2022, target: x86_64-pc-windows-msvc, node: win32-x64-msvc }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Build CLI
@@ -77,23 +77,22 @@ jobs:
           node --test e2e/install.test.mjs
           cp packages/core/websnap.*.node dist/
           if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then cp packages/core/binding.js packages/core/binding.d.ts dist/; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
 
+  # Builds with tools from npm and crates.io, so it holds no write permission.
   assemble:
     needs: build
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -101,7 +100,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           git archive --format=tar.gz --prefix="websnap-$version/" -o "dist/websnap-$version-source.tar.gz" HEAD
-          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --ignore-scripts
           cp dist/binding.js dist/binding.d.ts packages/core/
           (cd packages/core && npx napi create-npm-dirs && npx napi artifacts --output-dir ../../dist --npm-dir npm)
           for d in packages/core/npm/*/; do (cd "$d" && npm pack --pack-destination ../../../../dist); done
@@ -122,7 +121,28 @@ jobs:
           npm sbom --sbom-format cyclonedx --workspace @websnap/core > dist/websnap-npm.cdx.json
           (cd dist && sha256sum -- * > SHA256SUMS)
           cat dist/SHA256SUMS
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist/*
+
+  # Signs and drafts what assemble produced; installs nothing.
+  attest:
+    needs: assemble
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: dist
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: dist/*
       - name: Create draft release
@@ -133,24 +153,20 @@ jobs:
         run: |
           awk -v v="${TAG#v}" '$0 ~ "^## \\[?"v {f=1; next} /^## / && f {exit} f' CHANGELOG.md > notes.md
           gh release create "$TAG" --draft --verify-tag --title "WebSnap $TAG" --notes-file notes.md dist/*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release
-          path: dist/*
 
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')
-    needs: assemble
+    needs: attest
     runs-on: ubuntu-24.04
     environment: release
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release
           path: dist
