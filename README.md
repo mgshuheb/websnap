@@ -112,7 +112,7 @@ websnap restore <snapshot> --output ./app
 | Retention | references, pins, history, garbage collection, rollback |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, cancellation and progress |
 | Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, any HTTPS server |
-| Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes |
+| Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection |
 
 ## Examples
 
@@ -329,6 +329,31 @@ set to false. The default server is nginx with the chart's configuration;
 any other image can serve `/srv/app/current`. Servers that load their code
 once, such as Node.js, should turn the sidecar off and roll out new pods
 instead. See the [chart's README](charts/websnap/README.md).
+
+### Ansible
+
+The collection in [`ansible`](ansible) installs websnap from a
+checksum-verified release and deploys with it. `websnap_sync` brings hosts to
+a bucket reference, `websnap_push` sends releases over SSH from the control
+node, and `websnap_rollback` switches back instantly. All three are
+idempotent and support check mode where it makes sense; the `follow` role
+runs `websnap sync --every` as a hardened systemd service:
+
+```yaml
+- hosts: web
+  become: true
+  roles:
+    - role: mgshuheb.websnap.install
+    - role: mgshuheb.websnap.follow
+      websnap_follow_source: s3://releases/shop
+      websnap_follow_ref: production
+      websnap_follow_root: /srv/shop
+      websnap_follow_trusted_keys: ["ed25519:..."]
+      websnap_follow_environment: "{{ vault_bucket_read_credentials }}"
+```
+
+`websnap sync --dry-run` reports whether a release root would change while
+reading only the descriptor. See the [collection's README](ansible/README.md).
 
 ## Performance
 

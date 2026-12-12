@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -175,6 +175,26 @@ await push(snap.snapshot, 'ssh://deploy@host/srv/api', { activate: true })</pre>
     --set 'trust.keys[0]=ed25519:...'
 <span class="c"># every later release</span>
 <span class="p">$ </span>websnap push production s3://releases/shop</pre></div>
+  </div>
+</section>
+
+<section class="band" id="ansible">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Ansible</span>
+      <h2 class="h1" style="margin-top:12px">Modules and roles for the hosts you already manage.</h2>
+      <p><code>websnap_sync</code> brings hosts to a bucket reference, <code>websnap_push</code> sends releases over SSH from the control node and <code>websnap_rollback</code> switches back instantly. Repeat runs change nothing, and check mode reads only the descriptor.</p>
+      <p>The <code>install</code> role verifies release archives against <code>SHA256SUMS</code>. The <code>follow</code> role runs <code>websnap sync --every</code> as a hardened systemd service under an unprivileged user that can write only the release root.</p>
+    </div>
+    <div class="code"><span class="cap">site.yml</span><pre>- hosts: web
+  become: true
+  roles:
+    - role: mgshuheb.websnap.install
+    - role: mgshuheb.websnap.follow
+      websnap_follow_source: s3://releases/shop
+      websnap_follow_ref: production
+      websnap_follow_root: /srv/shop
+      websnap_follow_trusted_keys: ["ed25519:..."]</pre></div>
   </div>
 </section>
 

@@ -1,0 +1,25 @@
+---
+argument_specs:
+  main:
+    short_description: Install the websnap binary
+    description:
+      - Downloads a release archive, verifies it against the release's SHA256SUMS and installs the binary,
+        or copies a binary from the control node.
+      - Skips the work when the installed binary already reports the wanted version.
+    author: Mo Shuheb (@mgshuheb)
+    options:
+      websnap_version:
+        type: str
+        default: "0.1.0"
+        description: Release to install.
+      websnap_install_dir:
+        type: path
+        default: /usr/local/bin
+        description: Directory the binary is installed into.
+      websnap_binary_src:
+        type: path
+        default: ""
+        description: Binary on the control node to copy instead of downloading a release.
+      websnap_release_base_url:
+        type: str
+        description: Base URL of the release assets.

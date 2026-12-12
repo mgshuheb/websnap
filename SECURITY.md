@@ -62,6 +62,13 @@ peer as untrusted input. In particular:
   container mounts releases read-only. Bucket credentials come from a Secret
   you name and need only read access. A refused release leaves the current
   one serving.
+- **Ansible.** The modules run websnap with argument lists, never through a
+  shell. The `install` role checks release archives against the release's
+  `SHA256SUMS` before installing them. The `follow` role requires signatures
+  by default, writes credentials to a root-only file without logging them,
+  and runs the service as an unprivileged user that can write only the
+  release root, with systemd's filesystem, kernel, namespace and system-call
+  restrictions.
 - **Enforcing signatures on the receiving host.** `websnap push` over SSH runs
   `websnap serve` on the server, and the pushing side cannot be trusted to ask
   for signature checks. Pin the policy on the server with a forced command in

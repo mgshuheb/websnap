@@ -1,0 +1,6 @@
+---
+- name: Restart websnap-follow
+  ansible.builtin.systemd_service:
+    name: "websnap-follow-{{ websnap_follow_name }}"
+    state: restarted
+    daemon_reload: true

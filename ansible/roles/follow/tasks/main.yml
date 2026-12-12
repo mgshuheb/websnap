@@ -1,0 +1,89 @@
+---
+- name: Check the configuration
+  ansible.builtin.assert:
+    that:
+      - websnap_follow_source | length > 0
+      - websnap_follow_name is match('^[A-Za-z0-9_.-]+$')
+      - websnap_follow_interval is match('^[1-9][0-9]*[smh]?$')
+      - not websnap_follow_require_signature or websnap_follow_trusted_keys | length > 0
+      # Values end up in a systemd unit; keep them free of quoting characters.
+      - (websnap_follow_trusted_keys + [websnap_follow_source, websnap_follow_ref, websnap_follow_root])
+        | select('search', '[\\s"\\\\%$`]') | list | length == 0
+    fail_msg: >-
+      Set websnap_follow_source, a name of letters, digits, '.', '_' or '-', an interval such as 30s,
+      and websnap_follow_trusted_keys (or websnap_follow_require_signature: false). Values may not
+      contain whitespace, quotes, backslashes, '%', '$' or backticks.
+    quiet: true
+
+- name: Create the group
+  ansible.builtin.group:
+    name: "{{ websnap_follow_group }}"
+    system: true
+
+- name: Create the user
+  ansible.builtin.user:
+    name: "{{ websnap_follow_user }}"
+    group: "{{ websnap_follow_group }}"
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+- name: Create the release root
+  ansible.builtin.file:
+    path: "{{ websnap_follow_root }}"
+    state: directory
+    owner: "{{ websnap_follow_user }}"
+    group: "{{ websnap_follow_group }}"
+    mode: "0755"
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: /etc/websnap
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the service's environment
+  ansible.builtin.copy:
+    dest: "/etc/websnap/{{ websnap_follow_name }}.env"
+    content: |
+      {% for k, v in websnap_follow_environment | dictsort %}
+      {{ k }}={{ v | string | to_json }}
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart websnap-follow
+
+- name: Bring the release root up to date
+  become: true
+  become_user: "{{ websnap_follow_user }}"
+  mgshuheb.websnap.websnap_sync:
+    executable: "{{ websnap_follow_executable }}"
+    source: "{{ websnap_follow_source }}"
+    ref: "{{ websnap_follow_ref }}"
+    root: "{{ websnap_follow_root }}"
+    keep_releases: "{{ websnap_follow_keep_releases }}"
+    trusted_keys: "{{ websnap_follow_trusted_keys }}"
+    require_signature: "{{ websnap_follow_require_signature }}"
+    allow_http: "{{ websnap_follow_allow_http }}"
+  environment: "{{ websnap_follow_environment }}"
+
+- name: Install the service
+  ansible.builtin.template:
+    src: websnap-follow.service.j2
+    dest: "/etc/systemd/system/websnap-follow-{{ websnap_follow_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart websnap-follow
+
+- name: Start the service
+  ansible.builtin.systemd_service:
+    name: "websnap-follow-{{ websnap_follow_name }}"
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -76,6 +76,10 @@ First release.
   verifies the release before the server starts and a sidecar switches pods
   to new releases without restarts. Signatures are required by default; pods
   run unprivileged with read-only root filesystems.
+- Ansible collection `mgshuheb.websnap` (`ansible/`): `websnap_sync`,
+  `websnap_push` and `websnap_rollback` modules, an `install` role that
+  verifies release archives against `SHA256SUMS`, and a `follow` role that
+  runs `websnap sync --every` as a hardened systemd service.
 - `websnap sync --dry-run` reports whether the release root would change,
   reading only the descriptor.
 - After a push with `--activate`, results report the release that was

@@ -1,0 +1,62 @@
+---
+argument_specs:
+  main:
+    short_description: Keep a release root following a bucket reference
+    description:
+      - Brings the release root up to date once, then runs C(websnap sync --every) as a hardened
+        systemd service that switches to each new release atomically.
+      - Requires websnap on the host, for example from the C(install) role.
+    author: Mo Shuheb (@mgshuheb)
+    options:
+      websnap_follow_name:
+        type: str
+        default: app
+        description: Instance name; the service is C(websnap-follow-<name>).
+      websnap_follow_source:
+        type: str
+        required: true
+        description: Bucket (C(s3://), C(gs://), C(azure://)) or descriptor URL.
+      websnap_follow_ref:
+        type: str
+        default: production
+        description: Reference or snapshot identity to follow.
+      websnap_follow_root:
+        type: path
+        description: Release root; serve C(<root>/current). Defaults to C(/srv/<name>).
+      websnap_follow_interval:
+        type: str
+        default: 30s
+        description: How often the reference is checked (C(s), C(m) or C(h)).
+      websnap_follow_keep_releases:
+        type: int
+        default: 3
+        description: Release directories kept for rollback.
+      websnap_follow_trusted_keys:
+        type: list
+        elements: str
+        default: []
+        description: Public keys releases must be signed with.
+      websnap_follow_require_signature:
+        type: bool
+        default: true
+        description: Refuse releases not signed by a listed key.
+      websnap_follow_allow_http:
+        type: bool
+        default: false
+        description: Allow a plain C(http://) endpoint. Local development only.
+      websnap_follow_environment:
+        type: dict
+        default: {}
+        description: Credentials and settings for the service, written to a file only root can read.
+      websnap_follow_user:
+        type: str
+        default: websnap
+        description: System user the service runs as; created if missing.
+      websnap_follow_group:
+        type: str
+        default: websnap
+        description: Group of that user.
+      websnap_follow_executable:
+        type: path
+        default: /usr/local/bin/websnap
+        description: The websnap binary.

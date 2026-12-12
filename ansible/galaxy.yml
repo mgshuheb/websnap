@@ -1,0 +1,20 @@
+namespace: mgshuheb
+name: websnap
+version: 0.1.0
+readme: README.md
+authors:
+  - Mo Shuheb
+description: Install WebSnap and deploy releases with it - sync hosts from object storage, push over SSH, roll back.
+license:
+  - Apache-2.0
+tags:
+  - deployment
+  - release
+  - artifacts
+  - tools
+repository: https://github.com/mgshuheb/websnap
+homepage: https://github.com/mgshuheb/websnap
+issues: https://github.com/mgshuheb/websnap/issues
+build_ignore:
+  - tests
+  - .ansible-lint

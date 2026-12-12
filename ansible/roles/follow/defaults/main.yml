@@ -1,0 +1,21 @@
+---
+# Name of this instance; the service is websnap-follow-<name>.
+websnap_follow_name: app
+# Bucket or descriptor URL, as for `websnap sync`.
+websnap_follow_source: ""
+# Reference or snapshot identity (buckets), or an expected identity (URLs).
+websnap_follow_ref: production
+# Release root kept up to date; serve <root>/current.
+websnap_follow_root: "/srv/{{ websnap_follow_name }}"
+websnap_follow_interval: 30s
+websnap_follow_keep_releases: 3
+# Public keys releases must be signed with (ed25519:<hex>).
+websnap_follow_trusted_keys: []
+websnap_follow_require_signature: true
+websnap_follow_allow_http: false
+# Secret settings such as AWS_ACCESS_KEY_ID; written to a root-only file
+# read by systemd. Keep them in a vault.
+websnap_follow_environment: {}
+websnap_follow_user: websnap
+websnap_follow_group: websnap
+websnap_follow_executable: /usr/local/bin/websnap

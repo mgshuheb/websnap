@@ -122,7 +122,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh action/*.sh
+      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh e2e/ansible.sh action/*.sh
       - name: Build the image
         run: docker build -t websnap:ci .
       - name: Signed pushes over SSH between containers
@@ -177,3 +177,28 @@ jobs:
         run: |
           WEBSNAP="$PWD/target/release/websnap" PYTHON="$RUNNER_TEMP/venv/bin/python" \
             AZURITE="$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" e2e/object-storage.sh
+
+  ansible:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked -p websnap-cli
+      - name: Ansible and the S3 emulator
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ansible-core==2.19.4 ansible-lint==26.11.1 'moto[server]==5.2.7' boto3==1.44.23
+      - name: Lint and sanity-test the collection
+        run: |
+          # ansible-test expects the collection at ansible_collections/<namespace>/<name>.
+          dir="$RUNNER_TEMP/collections/ansible_collections/mgshuheb/websnap"
+          mkdir -p "$dir"
+          cp -r ansible/. "$dir"
+          cd "$dir"
+          git init -q . && git add -A
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH" ANSIBLE_COLLECTIONS_PATH="$RUNNER_TEMP/collections"
+          ansible-lint
+          ansible-test sanity --python 3.12 --requirements
+      - name: Modules, roles and the follow service under systemd
+        run: WEBSNAP="$PWD/target/release/websnap" PYTHON="$RUNNER_TEMP/venv/bin/python" e2e/ansible.sh

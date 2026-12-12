@@ -1,0 +1,43 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Keep {{ websnap_follow_root }} at {{ websnap_follow_source }} ({{ websnap_follow_ref }})
+Documentation=https://github.com/mgshuheb/websnap
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ websnap_follow_user }}
+Group={{ websnap_follow_group }}
+EnvironmentFile=/etc/websnap/{{ websnap_follow_name }}.env
+ExecStart={{ websnap_follow_executable }} sync "{{ websnap_follow_source }}"{% if websnap_follow_ref %} "{{ websnap_follow_ref }}"{% endif %} --root "{{ websnap_follow_root }}" --every {{ websnap_follow_interval }} --keep-releases {{ websnap_follow_keep_releases }}{% for k in websnap_follow_trusted_keys %} --trusted-key "{{ k }}"{% endfor %}{% if websnap_follow_require_signature %} --require-signature{% endif %}{% if websnap_follow_allow_http %} --allow-http{% endif %}
+
+Restart=on-failure
+RestartSec=10s
+UMask=0022
+
+# The service only writes the release root.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths={{ websnap_follow_root }}
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

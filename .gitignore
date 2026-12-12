@@ -11,3 +11,7 @@ examples/*/.next/
 examples/*/release.snap.json
 examples/*/next-env.d.ts
 examples/*/build/
+
+# Python bytecode (Ansible collection)
+__pycache__/
+*.pyc

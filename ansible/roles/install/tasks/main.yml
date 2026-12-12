@@ -1,0 +1,58 @@
+---
+- name: Read the installed version
+  ansible.builtin.command: "{{ websnap_install_dir }}/websnap --version"
+  register: websnap_installed
+  changed_when: false
+  failed_when: false
+
+- name: Copy the binary from the control node
+  when: websnap_binary_src | length > 0
+  ansible.builtin.copy:
+    src: "{{ websnap_binary_src }}"
+    dest: "{{ websnap_install_dir }}/websnap"
+    mode: "0755"
+
+- name: Install a release
+  when:
+    - websnap_binary_src | length == 0
+    - websnap_installed.rc != 0 or websnap_installed.stdout.split() | last != websnap_version
+  block:
+    - name: Choose the release archive for this host
+      ansible.builtin.set_fact:
+        websnap_archive: >-
+          websnap-{{ websnap_version }}-{{
+          {'x86_64': 'x86_64', 'amd64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}[ansible_facts.architecture]
+          }}-{{ 'apple-darwin' if ansible_facts.system == 'Darwin' else 'unknown-linux-gnu' }}.tar.gz
+
+    - name: Create a download directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: websnap
+      register: websnap_tmp
+
+    - name: Download the archive and verify it against SHA256SUMS
+      ansible.builtin.get_url:
+        url: "{{ websnap_release_base_url }}/{{ websnap_archive }}"
+        dest: "{{ websnap_tmp.path }}/{{ websnap_archive }}"
+        checksum: "sha256:{{ websnap_release_base_url }}/SHA256SUMS"
+        mode: "0644"
+
+    - name: Unpack the archive
+      ansible.builtin.unarchive:
+        src: "{{ websnap_tmp.path }}/{{ websnap_archive }}"
+        dest: "{{ websnap_tmp.path }}"
+        remote_src: true
+
+    - name: Install the binary
+      ansible.builtin.copy:
+        src: "{{ websnap_tmp.path }}/websnap"
+        dest: "{{ websnap_install_dir }}/websnap"
+        remote_src: true
+        mode: "0755"
+
+  always:
+    - name: Remove the download directory
+      when: websnap_tmp.path is defined
+      ansible.builtin.file:
+        path: "{{ websnap_tmp.path }}"
+        state: absent

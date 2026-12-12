@@ -1,0 +1,6 @@
+---
+profile: production
+# Role variables are named websnap_* and websnap_follow_*, after the tool,
+# rather than prefixed with the role names "install_" and "follow_".
+skip_list:
+  - var-naming[no-role-prefix]

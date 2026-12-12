@@ -1,0 +1,8 @@
+---
+# Version installed from GitHub releases.
+websnap_version: "0.1.0"
+# Where the binary goes.
+websnap_install_dir: /usr/local/bin
+# Copy this binary from the control node instead of downloading a release.
+websnap_binary_src: ""
+websnap_release_base_url: "https://github.com/mgshuheb/websnap/releases/download/v{{ websnap_version }}"
