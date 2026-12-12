@@ -26,7 +26,8 @@ First release.
 - Release roots with atomic activation, reuse of unchanged files from the
   active release, and rollback (POSIX systems). The three most recently
   activated release directories are kept; activation recycles the oldest,
-  rewriting only files that differ after hashing every kept file.
+  rewriting only files that differ after hashing every kept file. Pushes
+  with activation build the release while objects arrive.
 - Ed25519 signing and trust policies.
 - Cooperative cancellation and progress reporting.
 

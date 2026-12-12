@@ -71,9 +71,11 @@ websnap restore <snapshot> --output ./app
    store and asks for exactly the objects it lacks. Manifests travel as
    deltas against releases the receiver already has. Interrupted transfers
    resume where they stopped.
-3. The receiver verifies every object, reconstructs the release in a staging
-   directory, reusing unchanged files from the active release after
-   re-hashing them, and activates it with an atomic rename.
+3. The receiver verifies every object and builds the release in a staging
+   directory while objects arrive, writing each file once its content is
+   stored. It recycles the oldest kept release directory, rewriting only
+   files that differ after re-hashing every file, and activates the release
+   with an atomic rename.
 
 ## Capabilities
 
@@ -192,16 +194,18 @@ what was not measured are in [benchmarks/README.md](benchmarks/README.md).
 
 | Scenario | websnap | rsync -az |
 |---|---:|---:|
-| Next release (one edit), sent bytes | 64.4 KiB | 767.4 KiB |
-| Next release, verified in store | 0.53 s | |
-| Next release, verified and activated atomically | 1.49 s | 1.13 s (in place) |
-| Identical release, already active | 0.69 s, 8 KiB | 1.08 s, 561 KiB |
-| Cold distribution of 1 GB | 50.9 s, 580 MiB | 48.7 s, 575 MiB |
-| Pack 1 GB into an empty store (local) | 2.5 s | |
+| Next release (one edit), sent bytes | 64.5 KiB | 767.4 KiB |
+| Next release, verified and activated atomically | 0.83 s | 1.14 s (in place) |
+| Next release, verified in store | 0.59 s | |
+| Identical release, already active | 0.6–1.1 s, 8 KiB | 1.08 s, 561 KiB |
+| Cold distribution of 1 GB, verified and activated | 49.8 s, 580 MiB | 48.7 s, 575 MiB |
+| Pack 1 GB into an empty store (local) | 2.6 s | |
 
-Atomic activation writes the whole release to a fresh directory, so it costs
-about a second more than updating files in place; cold distribution is
-within 5% of rsync and `tar | zstd | ssh`.
+Activation recycles the oldest of the three release directories a release
+root keeps, rewriting only files that differ after hashing every file. A
+server's first activations, which have no older directory to recycle, write
+the whole release (1.3–2.7 s for 1 GB here). Cold distribution is within
+2.5% of rsync and `tar | zstd | ssh`.
 
 ## Supported platforms
 

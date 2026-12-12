@@ -90,7 +90,10 @@ payload is sent. This is the zero-payload path for identical snapshots.
   only what is still missing.
 - Retain the snapshot only after every blob is present and synced, then send
   `Result`. If `activate` was requested, materialize and activate the release
-  first; refuse activation when not configured for it.
+  first; refuse activation when not configured for it. A receiver MAY build
+  the release while objects arrive (the reference implementation writes each
+  file once every object it needs is verified and stored), but activates it
+  only after the snapshot is complete.
 
 ### Sender obligations
 

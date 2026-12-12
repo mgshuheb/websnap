@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::pack::{PackOptions, scan};
-use crate::restore::{RestoreOptions, ReuseSource, patch_tree, restore};
+use crate::restore::{ReuseSource, TreeBuilder};
 use crate::store::{Access, Store, StoreOptions};
 use crate::{Error, ObjectId, Result};
 
@@ -32,7 +32,41 @@ pub struct ReleaseRoot {
 /// Release directories kept by default, the current one included.
 pub const DEFAULT_KEEP_RELEASES: usize = 3;
 
-const RECYCLE_PREFIX: &str = ".websnap-recycle-";
+const STAGING_PREFIX: &str = ".websnap-staging-";
+
+/// An activation in progress: its release directory is built in a staging
+/// directory while the root's activation lock is held.
+pub(crate) struct Activation {
+    snapshot: ObjectId,
+    staging: PathBuf,
+    target: PathBuf,
+    recycled: Option<ObjectId>,
+    reuse: Option<ReuseSource>,
+    current: Option<ObjectId>,
+    published: bool,
+    _lock: fs::File,
+    start: Instant,
+}
+
+impl Drop for Activation {
+    /// An activation that is not completed leaves no staging directory.
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_dir_all(&self.staging);
+        }
+    }
+}
+
+impl Activation {
+    /// A builder for the staging directory: patch mode for a recycled
+    /// directory, otherwise a fresh tree.
+    pub(crate) fn builder<'a>(&'a self, store: &'a Store, manifest: &'a crate::Manifest) -> TreeBuilder<'a> {
+        TreeBuilder::new(store, manifest, self.staging.clone(), self.reuse.as_ref(), self.recycled.is_some())
+    }
+
+    /// Abandons the activation and removes its staging directory.
+    pub(crate) fn discard(self) {}
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ActivateReport {
@@ -90,12 +124,148 @@ impl ReleaseRoot {
     /// directory is re-verified unless `trust_existing` is set.
     pub fn activate(&self, store: &Store, snapshot: &ObjectId, trust_existing: bool) -> Result<ActivateReport> {
         let start = Instant::now();
-        let desc = store.get_descriptor(snapshot)?;
+        let manifest = store.get_manifest(&store.get_descriptor(snapshot)?.manifest)?;
+        let Some(act) = self.begin(store, snapshot, true)? else {
+            return self.activate_existing(store, snapshot, trust_existing, start);
+        };
+        let build = |act: &Activation| -> Result<u64> {
+            let b = act.builder(store, &manifest);
+            b.prepare()?;
+            let n = b.build_all()?;
+            b.finish()?;
+            Ok(n)
+        };
+        match build(&act) {
+            Ok(n) => self.complete(store, act, n),
+            // A failed recycle leaves no trace; rebuild from scratch.
+            Err(_) if act.recycled.is_some() => {
+                act.discard();
+                let act = self
+                    .begin(store, snapshot, false)?
+                    .ok_or_else(|| Error::Conflict("the release directory appeared during activation".into()))?;
+                match build(&act) {
+                    Ok(n) => self.complete(store, act, n),
+                    Err(e) => {
+                        act.discard();
+                        Err(e)
+                    }
+                }
+            }
+            Err(e) => {
+                act.discard();
+                Err(e)
+            }
+        }
+    }
+
+    fn activate_existing(
+        &self,
+        store: &Store,
+        snapshot: &ObjectId,
+        trust_existing: bool,
+        start: Instant,
+    ) -> Result<ActivateReport> {
+        let _lock = self.lock()?;
         let dir = self.release_dir(snapshot);
+        if !trust_existing {
+            let opts = PackOptions { default_excludes: false, ..Default::default() };
+            let (m, _) = scan(&dir, &opts)?;
+            if m.snapshot_id() != *snapshot {
+                return Err(Error::CorruptObject {
+                    id: *snapshot,
+                    reason: format!("release directory {} was modified; remove it to rebuild", dir.display()),
+                });
+            }
+        }
+        let previous = self.current()?;
+        self.switch(snapshot)?;
+        store.record_history(snapshot, "activate")?;
+        let removed = self.prune(store, snapshot)?;
+        Ok(ActivateReport {
+            snapshot: *snapshot,
+            previous,
+            materialized: false,
+            recycled: None,
+            written_bytes: 0,
+            removed,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    /// Starts activating `snapshot` when it has no release directory yet:
+    /// takes the root's activation lock and picks a staging directory, which
+    /// is the oldest non-current release directory moved aside once the
+    /// retention limit is reached (if `recycle`), or a new one. Returns
+    /// `None` if the release directory already exists.
+    pub(crate) fn begin(&self, store: &Store, snapshot: &ObjectId, recycle: bool) -> Result<Option<Activation>> {
+        let start = Instant::now();
+        let lock = self.lock()?;
+        let target = self.release_dir(snapshot);
+        if target.is_dir() {
+            return Ok(None);
+        }
+        self.remove_stale_staging();
+        let current = self.current()?;
+        // Unchanged files come from the active release when there is one.
+        let reuse = current.and_then(|cur| {
+            let d = store.get_descriptor(&cur).ok()?;
+            Some(ReuseSource { dir: self.release_dir(&cur), manifest: store.get_manifest(&d.manifest).ok()? })
+        });
+        let mut rnd = [0u8; 6];
+        getrandom::fill(&mut rnd).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
+        let suffix: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let staging = self.root.join("releases").join(format!("{STAGING_PREFIX}{suffix}"));
+        let mut recycled = None;
+        if recycle {
+            let retained = self.releases_oldest_first(store)?;
+            if retained.len() >= self.keep
+                && let Some(old) = retained.iter().find(|r| Some(**r) != current)
+            {
+                let from = self.release_dir(old);
+                if from.symlink_metadata().is_ok_and(|m| m.is_dir()) && fs::rename(&from, &staging).is_ok() {
+                    recycled = Some(*old);
+                }
+            }
+        }
+        Ok(Some(Activation {
+            snapshot: *snapshot,
+            staging,
+            target,
+            recycled,
+            reuse,
+            current,
+            published: false,
+            _lock: lock,
+            start,
+        }))
+    }
+
+    /// Publishes a fully built and synced staging directory and switches to it.
+    pub(crate) fn complete(&self, store: &Store, mut act: Activation, written_bytes: u64) -> Result<ActivateReport> {
+        fs::rename(&act.staging, &act.target).map_err(Error::io("publish", &act.target))?;
+        act.published = true;
+        if store.durable() {
+            crate::store::sync_dir(&self.root.join("releases"))?;
+        }
+        self.switch(&act.snapshot)?;
+        store.record_history(&act.snapshot, "activate")?;
+        let removed = self.prune(store, &act.snapshot)?;
+        Ok(ActivateReport {
+            snapshot: act.snapshot,
+            previous: act.current,
+            materialized: true,
+            recycled: act.recycled,
+            written_bytes,
+            removed,
+            elapsed_ms: act.start.elapsed().as_millis() as u64,
+        })
+    }
+
+    /// Activations of one root run one at a time: they move, patch and
+    /// remove release directories.
+    fn lock(&self) -> Result<fs::File> {
         let releases = self.root.join("releases");
         fs::create_dir_all(&releases).map_err(Error::io("create directory", &releases))?;
-        // Activations of one root run one at a time: they move, patch and
-        // remove release directories.
         let lock_path = releases.join(".lock");
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -104,94 +274,7 @@ impl ReleaseRoot {
             .open(&lock_path)
             .map_err(Error::io("open", &lock_path))?;
         lock.lock().map_err(Error::io("lock", &lock_path))?;
-        let current = self.current()?;
-        let (mut recycled, mut written_bytes) = (None, 0);
-        let materialized = if dir.is_dir() {
-            if !trust_existing {
-                let opts = PackOptions { default_excludes: false, ..Default::default() };
-                let (m, _) = scan(&dir, &opts)?;
-                if m.snapshot_id() != *snapshot {
-                    return Err(Error::CorruptObject {
-                        id: *snapshot,
-                        reason: format!("release directory {} was modified; remove it to rebuild", dir.display()),
-                    });
-                }
-            }
-            false
-        } else {
-            self.remove_stale_staging();
-            let manifest = store.get_manifest(&desc.manifest)?;
-            // Unchanged files come from the active release when there is one.
-            let reuse = current.and_then(|cur| {
-                let d = store.get_descriptor(&cur).ok()?;
-                Some(ReuseSource { dir: self.release_dir(&cur), manifest: store.get_manifest(&d.manifest).ok()? })
-            });
-            let retained = self.releases_oldest_first(store)?;
-            let spare = retained.iter().find(|r| Some(**r) != current).copied();
-            match spare.filter(|_| retained.len() >= self.keep) {
-                Some(old) => match self.recycle(store, &manifest, &old, &dir, reuse.as_ref()) {
-                    Ok(n) => {
-                        recycled = Some(old);
-                        written_bytes = n;
-                    }
-                    // A failed recycle leaves no trace; rebuild from scratch.
-                    Err(_) => {
-                        restore(store, &manifest, &dir, &RestoreOptions { replace: false, reuse })?;
-                        written_bytes = manifest.stats().bytes;
-                    }
-                },
-                None => {
-                    restore(store, &manifest, &dir, &RestoreOptions { replace: false, reuse })?;
-                    written_bytes = manifest.stats().bytes;
-                }
-            }
-            true
-        };
-        self.switch(snapshot)?;
-        store.record_history(snapshot, "activate")?;
-        let removed = self.prune(store, snapshot)?;
-        Ok(ActivateReport {
-            snapshot: *snapshot,
-            previous: current,
-            materialized,
-            recycled,
-            written_bytes,
-            removed,
-            elapsed_ms: start.elapsed().as_millis() as u64,
-        })
-    }
-
-    /// Moves the release directory of `old` aside and patches it into
-    /// `dir`. On failure the partially patched directory is removed.
-    fn recycle(
-        &self,
-        store: &Store,
-        manifest: &crate::Manifest,
-        old: &ObjectId,
-        dir: &Path,
-        reuse: Option<&ReuseSource>,
-    ) -> Result<u64> {
-        let mut rnd = [0u8; 6];
-        getrandom::fill(&mut rnd).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
-        let suffix: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
-        let releases = self.root.join("releases");
-        let staging = releases.join(format!("{RECYCLE_PREFIX}{suffix}"));
-        let from = self.release_dir(old);
-        if !from.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err(Error::Conflict(format!("{} is not a directory", from.display())));
-        }
-        fs::rename(&from, &staging).map_err(Error::io("move aside", &from))?;
-        let result = patch_tree(store, manifest, &staging, reuse).and_then(|n| {
-            fs::rename(&staging, dir).map_err(Error::io("publish", dir))?;
-            if store.durable() {
-                crate::store::sync_dir(&releases)?;
-            }
-            Ok(n)
-        });
-        if result.is_err() {
-            let _ = fs::remove_dir_all(&staging);
-        }
-        result
+        Ok(lock)
     }
 
     /// Release directories in this root, least recently activated first.
@@ -230,11 +313,11 @@ impl ReleaseRoot {
         Ok(removed)
     }
 
-    /// Removes recycle staging directories left by an interrupted activation.
+    /// Removes staging directories left by an interrupted activation.
     fn remove_stale_staging(&self) {
         let Ok(entries) = fs::read_dir(self.root.join("releases")) else { return };
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with(RECYCLE_PREFIX) && e.file_type().is_ok_and(|t| t.is_dir()) {
+            if e.file_name().to_string_lossy().starts_with(STAGING_PREFIX) && e.file_type().is_ok_and(|t| t.is_dir()) {
                 let _ = fs::remove_dir_all(e.path());
             }
         }

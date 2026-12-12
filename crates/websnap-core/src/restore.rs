@@ -5,6 +5,7 @@
 //! and the complete tree is published with a rename. A failed or interrupted
 //! restore leaves any previously published artifact untouched.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ pub struct ReuseSource {
     pub manifest: Manifest,
 }
 
-type ReuseIndex<'a> = std::collections::HashMap<ObjectId, &'a [u8]>;
+type ReuseIndex<'a> = HashMap<ObjectId, &'a [u8]>;
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RestoreReport {
@@ -126,165 +127,198 @@ pub fn materialize(store: &Store, manifest: &Manifest, dest: &Path) -> Result<()
 }
 
 fn materialize_with(store: &Store, manifest: &Manifest, dest: &Path, reuse: Option<&ReuseSource>) -> Result<()> {
-    let index: ReuseIndex = reuse_index(reuse);
-    let reuse = reuse.map(|r| (r.dir.as_path(), &index));
-    fs::create_dir(dest).map_err(Error::io("create directory", dest))?;
-    for e in &manifest.entries {
-        if matches!(e.kind, EntryKind::Dir) {
-            let p = join(dest, e)?;
-            fs::create_dir(&p)
-                .map_err(|err| collision(e, err).unwrap_or_else(|err| Error::io("create directory", &p)(err)))?;
-        }
-    }
-    // Where the whole filesystem can be flushed with one call, files are not
-    // synced individually.
-    let per_file_sync = store.durable() && !cfg!(target_os = "linux");
-    let control = store.control();
-    control.begin(Phase::Restore, manifest.stats().bytes);
-    manifest.entries.par_iter().try_for_each(|e| {
-        let EntryKind::File { size, .. } = e.kind else { return Ok(()) };
-        control.check()?;
-        write_file(store, e, dest, per_file_sync, reuse)?;
-        control.advance(size)
-    })?;
-    for e in &manifest.entries {
-        if let EntryKind::Symlink { target } = &e.kind {
-            make_symlink(target, &join(dest, e)?, e)?;
-        }
-    }
-    if store.durable() && !sync_filesystem(dest)? {
-        for e in &manifest.entries {
-            if matches!(e.kind, EntryKind::Dir) {
-                sync_dir(&join(dest, e)?)?;
-            }
-        }
-        sync_dir(dest)?;
-    }
-    Ok(())
+    let b = TreeBuilder::new(store, manifest, dest.to_path_buf(), reuse, false);
+    b.prepare()?;
+    b.build_all()?;
+    b.finish()
 }
 
-/// Turns `dir`, an earlier release that may since have been modified, into an
-/// exact reconstruction of `manifest`, rewriting only what differs. Kept
-/// files are hashed again in full; their size or timestamps prove nothing.
-/// Files with other hard links are rewritten, and symbolic links found in
-/// `dir` are never followed. Returns the number of file bytes written.
-pub(crate) fn patch_tree(store: &Store, manifest: &Manifest, dir: &Path, reuse: Option<&ReuseSource>) -> Result<u64> {
-    use std::collections::HashMap;
-    let index: ReuseIndex = reuse_index(reuse);
-    let reuse = reuse.map(|r| (r.dir.as_path(), &index));
-    let mut wanted: HashMap<PathBuf, &Entry> = HashMap::with_capacity(manifest.entries.len());
-    for e in &manifest.entries {
-        wanted.insert(join(dir, e)?, e);
+/// Builds the tree of `manifest` in a directory, file by file, so that a
+/// caller can write files as soon as their content is available.
+///
+/// In patch mode the directory is an earlier release that may since have
+/// been modified. [`TreeBuilder::prepare`] removes whatever the manifest does
+/// not list; [`TreeBuilder::build`] keeps a file only if it is a regular,
+/// singly linked file whose content hashes to the manifest's (size and
+/// timestamps prove nothing) and rewrites it otherwise. Symbolic links found
+/// in the directory are never followed. Otherwise the directory must not
+/// exist yet.
+pub(crate) struct TreeBuilder<'a> {
+    store: &'a Store,
+    manifest: &'a Manifest,
+    dir: PathBuf,
+    reuse_dir: Option<&'a Path>,
+    index: ReuseIndex<'a>,
+    patch: bool,
+    // Where the whole filesystem can be flushed with one call, files are not
+    // synced individually.
+    sync_files: bool,
+}
+
+impl<'a> TreeBuilder<'a> {
+    pub(crate) fn new(
+        store: &'a Store,
+        manifest: &'a Manifest,
+        dir: PathBuf,
+        reuse: Option<&'a ReuseSource>,
+        patch: bool,
+    ) -> TreeBuilder<'a> {
+        TreeBuilder {
+            store,
+            manifest,
+            dir,
+            reuse_dir: reuse.map(|r| r.dir.as_path()),
+            index: reuse_index(reuse),
+            patch,
+            sync_files: store.durable() && !cfg!(target_os = "linux"),
+        }
     }
 
-    // Remove whatever the manifest does not contain, or contains as another kind.
-    fn prune(path: &Path, wanted: &HashMap<PathBuf, &Entry>) -> Result<()> {
-        for child in fs::read_dir(path).map_err(Error::io("read directory", path))? {
-            let child = child.map_err(Error::io("read directory", path))?;
-            let p = child.path();
-            let ft = child.file_type().map_err(Error::io("inspect", &p))?;
-            let keep = match wanted.get(&p).map(|e| &e.kind) {
-                Some(EntryKind::Dir) => ft.is_dir(),
-                Some(EntryKind::File { .. }) => ft.is_file(),
-                Some(EntryKind::Symlink { .. }) => ft.is_symlink(),
-                None => false,
-            };
-            if !keep {
-                if ft.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) }
-                    .map_err(Error::io("remove", &p))?;
-            } else if ft.is_dir() {
-                prune(&p, wanted)?;
+    /// Creates the directory structure (and, patching, removes what the
+    /// manifest does not list).
+    pub(crate) fn prepare(&self) -> Result<()> {
+        if self.patch {
+            let mut wanted: HashMap<PathBuf, &Entry> = HashMap::with_capacity(self.manifest.entries.len());
+            for e in &self.manifest.entries {
+                wanted.insert(join(&self.dir, e)?, e);
+            }
+            prune(&self.dir, &wanted)?;
+        } else {
+            fs::create_dir(&self.dir).map_err(Error::io("create directory", &self.dir))?;
+        }
+        // Manifest order puts every directory before its contents.
+        for e in &self.manifest.entries {
+            if matches!(e.kind, EntryKind::Dir) {
+                let p = join(&self.dir, e)?;
+                match fs::create_dir(&p) {
+                    Ok(()) => {}
+                    Err(err)
+                        if self.patch
+                            && err.kind() == std::io::ErrorKind::AlreadyExists
+                            && p.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                    Err(err) => {
+                        return Err(collision(e, err).unwrap_or_else(|err| Error::io("create directory", &p)(err)));
+                    }
+                }
             }
         }
         Ok(())
     }
-    prune(dir, &wanted)?;
 
-    // Manifest order puts every directory before its contents.
-    for e in &manifest.entries {
-        if matches!(e.kind, EntryKind::Dir) {
-            let p = join(dir, e)?;
-            match fs::create_dir(&p) {
-                Ok(()) => {}
-                Err(err)
-                    if err.kind() == std::io::ErrorKind::AlreadyExists
-                        && p.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
-                Err(err) => return Err(collision(e, err).unwrap_or_else(|err| Error::io("create directory", &p)(err))),
-            }
+    /// Patching, keeps the file at `e` if it is intact. Returns whether it was kept.
+    pub(crate) fn keep(&self, e: &Entry) -> Result<bool> {
+        let EntryKind::File { size, content, executable, .. } = &e.kind else { return Ok(false) };
+        if !self.patch {
+            return Ok(false);
         }
+        keeps_content(&join(&self.dir, e)?, *size, *content, *executable, self.sync_files)
     }
 
-    let per_file_sync = store.durable() && !cfg!(target_os = "linux");
-    let control = store.control();
-    control.begin(Phase::Restore, manifest.stats().bytes);
-    let written = manifest
-        .entries
-        .par_iter()
-        .map(|e| -> Result<u64> {
-            let EntryKind::File { size, content, executable, .. } = &e.kind else { return Ok(0) };
-            control.check()?;
-            let p = join(dir, e)?;
-            let written = if keeps_content(&p, *size, *content, *executable, per_file_sync)? {
-                0
-            } else {
-                match fs::remove_file(&p) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => return Err(Error::io("remove", &p)(err)),
-                }
-                write_file(store, e, dir, per_file_sync, reuse)?;
-                *size
-            };
-            control.advance(*size)?;
-            Ok(written)
-        })
-        .try_reduce(|| 0, |a, b| Ok(a + b))?;
-
-    for e in &manifest.entries {
-        if let EntryKind::Symlink { target } = &e.kind {
-            let p = join(dir, e)?;
-            if fs::read_link(&p).is_ok_and(|t| t.as_os_str() == bytes_to_os(target)) {
-                continue;
-            }
+    /// Writes the file at `e` from the reuse source or the store, which must
+    /// hold its content. Returns the bytes written.
+    pub(crate) fn write(&self, e: &Entry) -> Result<u64> {
+        let EntryKind::File { size, .. } = &e.kind else { return Ok(0) };
+        if self.patch {
+            let p = join(&self.dir, e)?;
             match fs::remove_file(&p) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(Error::io("remove", &p)(err)),
             }
-            make_symlink(target, &p, e)?;
         }
+        write_file(self.store, e, &self.dir, self.sync_files, self.reuse_dir.map(|d| (d, &self.index)))?;
+        Ok(*size)
     }
 
-    // Two manifest paths that name one file on this filesystem (case or
-    // normalization) would leave fewer entries than the manifest lists.
-    fn count(path: &Path) -> Result<usize> {
-        let mut n = 0;
-        for child in fs::read_dir(path).map_err(Error::io("read directory", path))? {
-            let child = child.map_err(Error::io("read directory", path))?;
-            n += 1;
-            if child.file_type().map_err(Error::io("inspect", &child.path()))?.is_dir() {
-                n += count(&child.path())?;
-            }
-        }
-        Ok(n)
-    }
-    if count(dir)? != manifest.entries.len() {
-        return Err(Error::InvalidPath {
-            path: dir.display().to_string(),
-            reason: "the release does not match its manifest after patching; paths may collide on this filesystem"
-                .into(),
-        });
+    /// Keeps or writes every file, in parallel. Returns the bytes written.
+    pub(crate) fn build_all(&self) -> Result<u64> {
+        let control = self.store.control();
+        control.begin(Phase::Restore, self.manifest.stats().bytes);
+        self.manifest
+            .entries
+            .par_iter()
+            .map(|e| -> Result<u64> {
+                let EntryKind::File { size, .. } = e.kind else { return Ok(0) };
+                control.check()?;
+                let n = if self.keep(e)? { 0 } else { self.write(e)? };
+                control.advance(size)?;
+                Ok(n)
+            })
+            .try_reduce(|| 0, |a, b| Ok(a + b))
     }
 
-    if store.durable() && !sync_filesystem(dir)? {
-        for e in &manifest.entries {
-            if matches!(e.kind, EntryKind::Dir) {
-                sync_dir(&join(dir, e)?)?;
+    /// Creates symbolic links, checks that the tree has exactly the
+    /// manifest's entries, and makes it durable.
+    pub(crate) fn finish(&self) -> Result<()> {
+        for e in &self.manifest.entries {
+            if let EntryKind::Symlink { target } = &e.kind {
+                let p = join(&self.dir, e)?;
+                if self.patch {
+                    if fs::read_link(&p).is_ok_and(|t| t.as_os_str() == bytes_to_os(target)) {
+                        continue;
+                    }
+                    match fs::remove_file(&p) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => return Err(Error::io("remove", &p)(err)),
+                    }
+                }
+                make_symlink(target, &p, e)?;
             }
         }
-        sync_dir(dir)?;
+        // Two manifest paths that name one file on this filesystem (case or
+        // normalization) leave fewer entries than the manifest lists.
+        if count_entries(&self.dir)? != self.manifest.entries.len() {
+            return Err(Error::InvalidPath {
+                path: self.dir.display().to_string(),
+                reason: "the reconstructed tree does not match its manifest; paths may collide on this filesystem"
+                    .into(),
+            });
+        }
+        if self.store.durable() && !sync_filesystem(&self.dir)? {
+            for e in &self.manifest.entries {
+                if matches!(e.kind, EntryKind::Dir) {
+                    sync_dir(&join(&self.dir, e)?)?;
+                }
+            }
+            sync_dir(&self.dir)?;
+        }
+        Ok(())
     }
-    Ok(written)
+}
+
+/// Removes whatever `wanted` does not contain, or contains as another kind,
+/// without following symbolic links.
+fn prune(path: &Path, wanted: &HashMap<PathBuf, &Entry>) -> Result<()> {
+    for child in fs::read_dir(path).map_err(Error::io("read directory", path))? {
+        let child = child.map_err(Error::io("read directory", path))?;
+        let p = child.path();
+        let ft = child.file_type().map_err(Error::io("inspect", &p))?;
+        let keep = match wanted.get(&p).map(|e| &e.kind) {
+            Some(EntryKind::Dir) => ft.is_dir(),
+            Some(EntryKind::File { .. }) => ft.is_file(),
+            Some(EntryKind::Symlink { .. }) => ft.is_symlink(),
+            None => false,
+        };
+        if !keep {
+            if ft.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) }.map_err(Error::io("remove", &p))?;
+        } else if ft.is_dir() {
+            prune(&p, wanted)?;
+        }
+    }
+    Ok(())
+}
+
+fn count_entries(path: &Path) -> Result<usize> {
+    let mut n = 0;
+    for child in fs::read_dir(path).map_err(Error::io("read directory", path))? {
+        let child = child.map_err(Error::io("read directory", path))?;
+        n += 1;
+        if child.file_type().map_err(Error::io("inspect", &child.path()))?.is_dir() {
+            n += count_entries(&child.path())?;
+        }
+    }
+    Ok(n)
 }
 
 /// Whether `path` is a regular, singly linked file holding exactly

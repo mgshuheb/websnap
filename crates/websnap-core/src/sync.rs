@@ -17,13 +17,14 @@ use rayon::prelude::*;
 
 use crate::codec::{self, Codec};
 use crate::control::Phase;
-use crate::deploy::ReleaseRoot;
+use crate::deploy::{Activation, ReleaseRoot};
 use crate::descriptor::Descriptor;
 use crate::id::{ObjectId, domain};
 use crate::manifest::Manifest;
 use crate::protocol::{
     BATCH_BYTES, Conn, FEATURE_PACKED, Hello, Message, PROTOCOL_VERSION, Status, WireObject, WireStats, pack_objects,
 };
+use crate::restore::TreeBuilder;
 use crate::sign::{self, Authenticity, PublicKey};
 use crate::store::Store;
 use crate::{Error, Result};
@@ -415,7 +416,7 @@ fn run_receiver<R: Read, W: Write>(
         report.up_to_date = true;
         report.reused_bytes = desc.size;
         merge_signatures(store, &desc)?;
-        return finish_receiver(conn, store, &desc, activate, name.as_deref(), opts, report);
+        return finish_receiver(conn, store, &desc, activate, name.as_deref(), opts, report, None);
     }
 
     let manifest = if store.has_manifest(&desc.manifest) {
@@ -465,12 +466,26 @@ fn run_receiver<R: Read, W: Write>(
         conn.send(&Message::Want { ids: chunk.to_vec(), last: i + 1 == frames })?;
     }
 
+    // With activation requested, the release directory is built while
+    // objects arrive: each file is written once its content is stored.
+    let root = activate.then(|| release_root(opts));
+    let act = match &root {
+        Some(r) => r.begin(store, &desc.snapshot, true)?,
+        None => None,
+    };
+    let builder = act.as_ref().map(|a| a.builder(store, &manifest));
     let mut pending: HashSet<ObjectId> = ids.into_iter().collect();
+    let plan = builder.as_ref().map(|_| BuildPlan::new(&manifest, &pending));
     let expected: std::collections::HashMap<ObjectId, u64> = missing.into_iter().collect();
     // Verify and store each batch on a worker while the next one is read.
     let expected_total = report.missing_bytes;
     let (tx, rx) = sync_channel::<Vec<WireObject>>(3);
+    let (stored_tx, stored_rx) = std::sync::mpsc::channel::<Vec<ObjectId>>();
+    let mut built = None;
+    let manifest_ref = &manifest;
     std::thread::scope(|s| -> Result<()> {
+        let build = builder.as_ref().zip(plan).map(|(b, plan)| s.spawn(move || plan.run(b, manifest_ref, stored_rx)));
+        let notify = build.is_some().then_some(stored_tx);
         let worker = s.spawn(move || -> Result<()> {
             let control = store.control();
             control.begin(Phase::Receive, expected_total);
@@ -479,6 +494,10 @@ fn run_receiver<R: Read, W: Write>(
                     .par_iter()
                     .try_for_each(|o| store.put_encoded_untrusted(&o.id, o.codec, &o.payload, o.raw_len).map(|_| ()))?;
                 control.advance(batch.iter().map(|o| o.raw_len).sum())?;
+                if let Some(n) = &notify {
+                    // A failed builder is reported after the transfer.
+                    let _ = n.send(batch.iter().map(|o| o.id).collect());
+                }
             }
             Ok(())
         });
@@ -511,6 +530,9 @@ fn run_receiver<R: Read, W: Write>(
         })();
         drop(tx);
         let worker_res = worker.join().map_err(|_| Error::Protocol("object writer panicked".into()))?;
+        if let Some(b) = build {
+            built = Some(b.join().map_err(|_| Error::Protocol("release builder panicked".into()))?);
+        }
         worker_res.and(res)
     })?;
     if let Some(id) = pending.iter().next() {
@@ -520,7 +542,100 @@ fn run_receiver<R: Read, W: Write>(
     store.put_descriptor(&desc)?;
     store.record_history(&desc.snapshot, "receive")?;
     store.end_transfer(&desc.manifest)?;
-    finish_receiver(conn, store, &desc, activate, name.as_deref(), opts, report)
+    // Whatever went wrong while building, the content is now complete:
+    // activation then rebuilds the release from the store.
+    let finished = match (&builder, built) {
+        (Some(b), Some(Ok(written))) => b.finish().ok().map(|_| written),
+        _ => None,
+    };
+    drop(builder);
+    let staged = match (root, act, finished) {
+        (Some(root), Some(act), Some(written)) => Some((root, act, written)),
+        _ => None,
+    };
+    finish_receiver(conn, store, &desc, activate, name.as_deref(), opts, report, staged)
+}
+
+fn release_root(opts: &ReceiveOptions) -> ReleaseRoot {
+    let root = ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer"));
+    match opts.keep_releases {
+        Some(keep) => root.with_keep_releases(keep),
+        None => root,
+    }
+}
+
+/// Which files of a release can be built now, and which wait for objects.
+struct BuildPlan {
+    /// For each missing object, the files (entry indexes) that contain it.
+    waiting: std::collections::HashMap<ObjectId, Vec<usize>>,
+    /// Per entry, the number of distinct missing objects it still needs.
+    remaining: Vec<u32>,
+}
+
+impl BuildPlan {
+    fn new(manifest: &Manifest, missing: &HashSet<ObjectId>) -> BuildPlan {
+        let mut waiting: std::collections::HashMap<ObjectId, Vec<usize>> = Default::default();
+        let mut remaining = vec![0u32; manifest.entries.len()];
+        for (i, e) in manifest.entries.iter().enumerate() {
+            let crate::manifest::EntryKind::File { content, chunks, .. } = &e.kind else { continue };
+            let mut ids: Vec<ObjectId> =
+                if chunks.is_empty() { vec![*content] } else { chunks.iter().map(|c| c.id).collect() };
+            ids.sort_unstable();
+            ids.dedup();
+            for id in ids.into_iter().filter(|id| missing.contains(id)) {
+                waiting.entry(id).or_default().push(i);
+                remaining[i] += 1;
+            }
+        }
+        BuildPlan { waiting, remaining }
+    }
+
+    /// Keeps intact files and writes those whose content is present, then
+    /// writes each remaining file as the last object it needs is stored.
+    /// Returns the bytes written.
+    fn run(
+        mut self,
+        b: &TreeBuilder<'_>,
+        manifest: &Manifest,
+        stored: std::sync::mpsc::Receiver<Vec<ObjectId>>,
+    ) -> Result<u64> {
+        use crate::manifest::EntryKind;
+        b.prepare()?;
+        let files: Vec<usize> = (0..manifest.entries.len())
+            .filter(|&i| matches!(manifest.entries[i].kind, EntryKind::File { .. }))
+            .collect();
+        let first = files
+            .par_iter()
+            .map(|&i| -> Result<(u64, Option<usize>)> {
+                let e = &manifest.entries[i];
+                if b.keep(e)? {
+                    Ok((0, None))
+                } else if self.remaining[i] == 0 {
+                    Ok((b.write(e)?, None))
+                } else {
+                    Ok((0, Some(i)))
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut written: u64 = first.iter().map(|(n, _)| n).sum();
+        let mut deferred: HashSet<usize> = first.into_iter().filter_map(|(_, d)| d).collect();
+        for ids in stored {
+            let mut ready = Vec::new();
+            for id in ids {
+                for i in self.waiting.remove(&id).unwrap_or_default() {
+                    self.remaining[i] -= 1;
+                    if self.remaining[i] == 0 && deferred.remove(&i) {
+                        ready.push(i);
+                    }
+                }
+            }
+            written += ready.par_iter().map(|&i| b.write(&manifest.entries[i])).sum::<Result<u64>>()?;
+        }
+        if !deferred.is_empty() {
+            return Err(Error::Protocol("the transfer ended before every file could be built".into()));
+        }
+        Ok(written)
+    }
 }
 
 /// Keeps signatures from both the stored and the offered descriptor.
@@ -538,6 +653,7 @@ fn merge_signatures(store: &Store, offered: &Descriptor) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_receiver<R: Read, W: Write>(
     conn: &mut Conn<R, W>,
     store: &Store,
@@ -546,16 +662,16 @@ fn finish_receiver<R: Read, W: Write>(
     name: Option<&str>,
     opts: &ReceiveOptions,
     mut report: SyncReport,
+    staged: Option<(ReleaseRoot, Activation, u64)>,
 ) -> Result<SyncReport> {
     if let Some(n) = name {
         store.set_ref(n, &desc.snapshot)?;
     }
-    if activate {
-        let mut root = ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer"));
-        if let Some(keep) = opts.keep_releases {
-            root = root.with_keep_releases(keep);
-        }
-        root.activate(store, &desc.snapshot, true)?;
+    if let Some((root, act, written)) = staged {
+        root.complete(store, act, written)?;
+        report.activated = true;
+    } else if activate {
+        release_root(opts).activate(store, &desc.snapshot, true)?;
         report.activated = true;
     }
     conn.send(&Message::Result { ok: true, message: String::new(), activated: report.activated })?;

@@ -385,3 +385,65 @@ fn activation_recycles_the_oldest_release_and_distrusts_its_contents() {
     assert_eq!(releases(), vec![ids[4].to_hex()]);
     assert_eq!(scan_id(&t.join("site/current")), ids[4]);
 }
+
+#[cfg(unix)]
+#[test]
+fn activation_builds_the_release_while_objects_arrive() {
+    let t = TempDir::new("streamed");
+    let src = store_at(&t.join("src"));
+    let root = ReleaseRoot::new(t.join("site")).with_keep_releases(2);
+    std::fs::create_dir_all(root.root()).unwrap();
+    let dst = root
+        .open_store(
+            websnap_core::store::Access::Shared,
+            websnap_core::StoreOptions { durable: false, ..Default::default() },
+        )
+        .unwrap();
+    let opts =
+        ReceiveOptions { release_root: Some(root.root().to_path_buf()), keep_releases: Some(2), ..Default::default() };
+    let staging_left = || {
+        std::fs::read_dir(t.join("site/releases"))
+            .map(|d| d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("staging")).count())
+            .unwrap_or(0)
+    };
+
+    // An interrupted cold transfer with activation leaves no staging
+    // directory and changes nothing that is published.
+    let dir = t.join("big");
+    for i in 0..40 {
+        write(&dir, &format!("asset{i}.bin"), &noise(200_000, i));
+    }
+    write(&dir, "chunked/large.bin", &noise(3_000_000, 99));
+    let (big, _) = create_snapshot(&src, &dir, &PackOptions::default()).unwrap();
+    let (r1, w1) = std::io::pipe().unwrap();
+    let (r2, w2) = std::io::pipe().unwrap();
+    let total = big.stats().bytes as usize;
+    std::thread::scope(|s| {
+        let server = s.spawn(|| sync::serve(&mut Conn::new(r1, w2), &dst, &opts));
+        let mut c = Conn::new(r2, Cut { inner: w1, budget: total / 2 });
+        assert!(sync::push(&mut c, &src, &big.snapshot_id(), true).is_err());
+        drop(c);
+        assert!(server.join().unwrap().is_err());
+    });
+    assert_eq!(staging_left(), 0);
+    assert_eq!(root.current().unwrap(), None);
+    let r = sync::push_local(&src, &dst, &big.snapshot_id(), &opts, true).unwrap();
+    assert!(r.activated && r.reused_bytes > 0);
+    assert_eq!(scan_id(&t.join("site/current")), big.snapshot_id());
+
+    // With two releases kept, later activations recycle the older one while
+    // the transfer runs.
+    for v in 1..=3 {
+        sample_app(&t.join(&format!("v{v}")), v);
+        let (m, _) = create_snapshot(&src, &t.join(&format!("v{v}")), &PackOptions::default()).unwrap();
+        sync::push_local(&src, &dst, &m.snapshot_id(), &opts, true).unwrap();
+        assert_eq!(scan_id(&t.join("site/current")), m.snapshot_id());
+        let n = std::fs::read_dir(t.join("site/releases"))
+            .unwrap()
+            .filter(|e| !e.as_ref().unwrap().file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(n, 2);
+    }
+    assert_eq!(staging_left(), 0);
+    assert!(dst.verify_all(false).unwrap().corrupt.is_empty());
+}

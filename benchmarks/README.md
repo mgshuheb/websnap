@@ -68,63 +68,74 @@ scenarios the remote side (started over SSH) is not included.
 
 ## Results
 
-Environment: 4-core Intel Xeon @ 2.30 GHz, 15 GiB RAM, Linux 6.18, ext4
-(reported as `ext2/ext3` by `stat -f`), rsync 3.2.8, zstd 1.5.5, OpenSSH
-9.6p1, GNU tar 1.35, websnap 0.1.0. Sender and receiver ran on the same
-machine, connected through the link emulator at 20 ms RTT and 100 Mbit/s.
-3 repetitions.
+Environment: 4-core Intel Xeon @ 2.30 GHz, 15 GiB RAM, Linux 6.18, ext4,
+rsync 3.2.8, zstd 1.5.5, OpenSSH 9.6p1, GNU tar 1.35, websnap 0.1.0. Sender
+and receiver ran on the same machine, connected through the link emulator at
+20 ms RTT and 100 Mbit/s. 3 repetitions. The tables come from one complete
+run; a second run of the network group is quoted where it differs.
 
 ### Local
 
 | Scenario | Tool | Median | Range | CPU | Peak RSS | Notes |
 |---|---|---:|---:|---:|---:|---|
-| pack, cold store | websnap | 2.545 s | 2.498–2.582 | 6.74 s | 45 MiB | chunk, hash, compress, durable store |
-| pack, unchanged (rescan) | websnap | 0.597 s | 0.587–0.603 | 1.26 s | 42 MiB | reads and hashes all content |
-| pack, next release | websnap | 0.642 s | 0.595–0.681 | 1.31 s | 46 MiB | store holds the previous release |
-| restore | websnap | 1.479 s | 1.453–1.543 | 2.35 s | 20 MiB | verified, durable, atomic |
-| copy tree | rsync -a | 1.522 s | 1.400–1.567 | 1.97 s | 7 MiB | no verification |
-| archive | tar \| zstd -3 -T0 | 1.531 s | 1.529–1.692 | 5.27 s | 112 MiB | |
-| extract | zstd -d \| tar | 1.525 s | 1.517–1.545 | 2.83 s | 7 MiB | no verification |
+| pack, cold store | websnap | 2.567 s | 2.403–2.699 | 6.83 s | 49 MiB | chunk, hash, compress, durable store |
+| pack, unchanged (rescan) | websnap | 0.751 s | 0.660–0.786 | 1.41 s | 45 MiB | reads and hashes all content |
+| pack, next release | websnap | 0.671 s | 0.611–0.686 | 1.45 s | 44 MiB | store holds the previous release |
+| restore | websnap | 1.600 s | 1.592–1.609 | 2.42 s | 21 MiB | verified, durable, atomic |
+| copy tree | rsync -a | 1.516 s | 1.484–1.946 | 2.03 s | 7 MiB | no verification |
+| archive | tar \| zstd -3 -T0 | 1.705 s | 1.616–1.754 | 5.66 s | 107 MiB | |
+| extract | zstd -d \| tar | 1.721 s | 1.705–1.776 | 3.35 s | 7 MiB | no verification |
 
 ### Network (20 ms RTT, 100 Mbit/s)
 
 | Scenario | Tool | Median | Range | Wire | Notes |
 |---|---|---:|---:|---:|---|
-| cold distribution | websnap push | 50.943 s | 50.849–51.064 | 579.7 MiB | verified and activated |
-| cold distribution | rsync -az | 48.657 s | 48.654–48.659 | 574.6 MiB | |
-| cold distribution | tar \| zstd -3 \| ssh | 48.391 s | 48.389–48.409 | 572.8 MiB | |
-| next release | websnap push --activate | 1.485 s | 1.473–2.120 | 64.4 KiB | v2 verified, materialized and activated atomically |
-| next release | websnap push | 0.527 s | 0.522–0.560 | 64.4 KiB | v2 verified in the store, not materialized |
-| next release | rsync -az --delete | 1.125 s | 1.096–1.129 | 767.4 KiB | in place, size and mtime quick check |
-| next release | rsync -az --delete -c | 1.460 s | 1.436–1.485 | 1156.5 KiB | in place, full checksums |
-| identical release | websnap push --activate | 0.689 s | 0.539–0.770 | 8146 B | already active |
-| identical release | rsync -az --delete | 1.077 s | 1.074–1.082 | 561.3 KiB | quick check |
-| SSH connection setup | ssh true | 0.344 s | | | included in every row above |
+| cold distribution | websnap push --activate | 49.784 s | 49.716–49.841 | 579.7 MiB | verified and activated |
+| cold distribution | rsync -az | 48.693 s | 48.688–48.708 | 574.6 MiB | |
+| cold distribution | tar \| zstd -3 \| ssh | 48.413 s | 48.401–48.418 | 572.8 MiB | |
+| next release | websnap push --activate | 0.829 s | 0.816–0.849 | 64.5 KiB | v1 active, two older releases kept (the default); v2 verified and activated atomically |
+| next release, no older release directory | websnap push --activate | 1.317 s | 1.308–2.549 | 64.4 KiB | only v1 present, so v2 is written in full |
+| next release | websnap push | 0.587 s | 0.555–0.589 | 64.4 KiB | v2 verified in the store, not activated |
+| next release | rsync -az --delete | 1.142 s | 1.102–1.161 | 767.4 KiB | in place, size and mtime quick check |
+| next release | rsync -az --delete -c | 1.506 s | 1.506–1.533 | 1156.5 KiB | in place, full checksums |
+| identical release | websnap push --activate | 1.086 s | 0.773–1.509 | 8146 B | already active |
+| identical release | rsync -az --delete | 1.075 s | 1.070–1.084 | 561.3 KiB | quick check |
+| SSH connection setup | ssh true | 0.335 s | | | included in every row above |
+
+The second network run measured 49.764 s for cold distribution, 0.885 s
+(0.808–1.202) for the next release, 1.964 s (1.322–2.743) without an older
+release directory, and 0.625 s (0.564–0.705) for the identical release;
+rsync's rows were within 3% of the first run. Rows whose time is dominated by
+flushing to disk vary the most between runs.
 
 ## Reading the results
 
-- **Next release.** WebSnap sends 64.4 KiB for the one-edit successor of a
+- **Next release.** WebSnap sends 64.5 KiB for the one-edit successor of a
   1 GB release: the changed bundle and the manifest delta. rsync sends
   767 KiB with its quick check and 1.16 MiB with checksums, mostly per-file
-  metadata. Without activation the push completes in 0.53 s, of which
-  0.34 s is SSH setup.
-- **Activation costs time.** Materializing a 1 GB release as a new directory
-  and switching to it atomically takes about 1 s more than updating files in
-  place. Unchanged files are reused from the active release, but every file
-  is still written to a fresh directory. rsync in place is faster here
-  (1.13 s against 1.49 s) and does not offer an atomic switch or rollback.
+  metadata. Activated atomically, the release is live in 0.83 s against
+  1.14 s for rsync updating in place, which offers no atomic switch and no
+  rollback. Of WebSnap's time, 0.34 s is SSH connection setup.
+- **How activation stays cheap.** A release root keeps its three most
+  recently activated release directories. Activation recycles the oldest:
+  it hashes every file in it again (timestamps and sizes prove nothing),
+  rewrites only what differs and flushes only that. Without an older
+  directory, as on the second release a server ever receives, the whole
+  release is written and flushed: 1.3–2.7 s here.
 - **Cold distribution** is network-bound for all three tools. WebSnap is
-  4.7% slower than rsync and sends 0.9% more bytes. It verifies and
-  activates, and its sender starts by sending objects as stored, then
-  switches to whole-batch compression after it has measured the link
-  (spec/transfer.md, "Packed batches"). Before batch compression was added,
-  the same scenario took 56.5 s and 643.7 MiB.
-- **Local packing** of a cold 1 GB release takes 2.5 s on 4 cores; repacking
-  an unchanged or slightly changed tree takes about 0.6 s, dominated by
+  2.2% slower than rsync and sends 0.9% more bytes, while verifying every
+  object and activating atomically. Files are written as soon as their
+  content arrives, so little remains to do after the last byte. Its sender
+  starts by sending objects as stored, then switches to whole-batch
+  compression after measuring the link (spec/transfer.md, "Packed
+  batches"). Before batch compression and the overlapped build, the same
+  scenario took 56.5 s and sent 643.7 MiB.
+- **Local packing** of a cold 1 GB release takes 2.6 s on 4 cores; repacking
+  an unchanged or slightly changed tree takes about 0.7 s, dominated by
   reading and hashing every file. Modification times are deliberately not
   trusted as proof that content is unchanged.
-- **Restore** matches a plain copy while verifying every object and syncing
-  before an atomic rename.
+- **Restore** is within 6% of a plain copy while verifying every object and
+  syncing before an atomic rename.
 
 ## Not measured
 
