@@ -3,6 +3,7 @@
 mod dataset;
 mod netem;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -38,6 +39,9 @@ enum Cli {
         rtt_ms: u64,
         #[arg(long, default_value = "100")]
         mbps: f64,
+        /// Print the total bytes carried so far every this many milliseconds
+        #[arg(long)]
+        report_ms: Option<u64>,
     },
     /// Run the benchmark suite
     Suite(SuiteArgs),
@@ -80,11 +84,20 @@ fn main() {
     match Cli::parse() {
         Cli::Gen { dir, size, seed } => dataset::generate(&dir, size, seed),
         Cli::Mutate { dir, edits, seed } => dataset::mutate(&dir, edits, seed),
-        Cli::Netem { target, rtt_ms, mbps } => {
+        Cli::Netem { target, rtt_ms, mbps, report_ms } => {
             let p = netem::start(target, link(rtt_ms, mbps));
             println!("listening on 127.0.0.1:{}", p.port);
+            let Some(ms) = report_ms else {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            };
+            let start = Instant::now();
             loop {
-                std::thread::sleep(Duration::from_secs(3600));
+                std::thread::sleep(Duration::from_millis(ms.max(1)));
+                let bytes = p.bytes.load(std::sync::atomic::Ordering::Relaxed);
+                println!("{} {bytes}", start.elapsed().as_millis());
+                let _ = std::io::stdout().flush();
             }
         }
         Cli::Suite(a) => suite(a),

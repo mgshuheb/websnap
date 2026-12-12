@@ -27,7 +27,8 @@ The suite prints a Markdown table on stdout, progress on stderr and, with
 `time`, when present) and transferred bytes.
 
 Other subcommands: `gen DIR` creates a dataset, `mutate DIR` applies edits to
-one, and `netem --target host:port` runs the link emulator on its own.
+one, and `netem --target host:port` runs the link emulator on its own; with
+`--report-ms N` it prints the bytes it has carried every N milliseconds.
 
 ## Method
 
