@@ -164,7 +164,7 @@ steps:
     <div class="head" style="margin:0">
       <span class="label">Worked example</span>
       <h2 class="h1">GitHub, Docker and websnap together.</h2>
-      <p class="muted">A small online shop with a storefront built by Vite and served by nginx. GitHub holds the code and builds it. Docker keeps the web server running. websnap delivers each new build to the server and switches it live.</p>
+      <p class="muted">A small online shop with a storefront built by Vite and served by nginx. GitHub holds the code and builds it. Docker keeps the web server running. websnap delivers each new build to the server and switches it live. <a href="#without">Below</a>, the same shop without websnap, measured the same way.</p>
     </div>
 
     <div class="steps" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))">
@@ -267,6 +267,76 @@ jobs:
     <div class="card" style="gap:8px">
       <span class="badge ok">✓ Tested end to end</span>
       <p>We ran this example on 2026-12-12 with Docker 29.9 and <code>nginx:1.27</code>, running the action's own scripts as a separate runner user and pushing over SSH to a <code>deploy</code> account. Each one-line price change sent about 620 bytes; the unchanged 2 MiB image was never sent again. The container was never restarted, and rollback switched the site back in 5 ms. While releases switched, a client loaded the page and its bundle continuously. With this configuration, all 2,643 bundle requests across 17 switches returned the right JavaScript; without the <code>previous</code> fallback, 5 of 2,725 had asked for a bundle the new release no longer contained.</p>
+    </div>
+
+    <div class="grid" style="gap:24px;margin-top:24px" id="without">
+      <div class="head" style="margin:0">
+        <span class="label">Without websnap</span>
+        <h3 class="h1">The same shop with GitHub and Docker alone.</h3>
+        <p class="muted">The common setup without websnap puts the build inside the image. GitHub Actions copies <code>dist/</code> into an nginx image and pushes it to a registry. The server then pulls the new image and replaces the running container with one made from it. We ran this on the same shop, machine and price edits as the websnap setup above.</p>
+      </div>
+
+      <div class="grid g3">
+        <div class="stat"><span class="n">620 B</span><span>sent for a one-line price change with websnap</span><span class="vs">without: 2.0 MiB, the whole dist/ layer</span></div>
+        <div class="stat"><span class="n">0</span><span>failed requests during 10 deploys with websnap</span><span class="vs">without: no answer for about 0.6 s on every deploy</span></div>
+        <div class="stat"><span class="n">17 ms</span><span>to undo a release with websnap, site up throughout</span><span class="vs">without: 0.6 s to redeploy the old tag, then another outage</span></div>
+      </div>
+
+      <div class="grid g2" style="align-items:start">
+        <div class="prose">
+          <h3 class="h2">What changes</h3>
+          <p>The workflow logs in to a registry, builds and pushes an image tagged with the commit, then tells the server to pull it. The server needs a login to that registry and keeps every image it has pulled until someone prunes them.</p>
+          <p>An image is made of layers, and the server downloads every layer it does not already have. <code>COPY dist/</code> makes one layer, and any change to <code>dist/</code> makes it new. So a one-line price change re-sends the unchanged 2 MiB image along with it. Files can be split into separate layers, but only by sorting them in the <code>Dockerfile</code> ahead of time; a layer that changes is still sent whole. The first deploy also sends nginx's own layers, 74.5 MB here, and they are sent again whenever nginx is updated.</p>
+          <p><code>docker compose up -d</code> stops the old container and starts a new one. Between the two, nothing answers on port 80. A visitor whose page came from the old container and who asks for its bundle afterwards gets <code>index.html</code>, because the new image has only the new bundle. Avoiding the outage means two containers and a proxy in front to move traffic between them, or an orchestrator that does it.</p>
+        </div>
+        <div class="grid" style="gap:12px">
+          <div class="code"><span class="cap">Dockerfile</span><pre>FROM nginx:1.27
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY dist/ /usr/share/nginx/html/</pre></div>
+          <div class="code"><span class="cap">.github/workflows/deploy.yml (steps)</span><pre>- run: npm ci &amp;&amp; npm run build
+- uses: docker/login-action@v3
+  with:
+    registry: ghcr.io
+    username: ${{ github.actor }}
+    password: ${{ secrets.GITHUB_TOKEN }}
+- uses: docker/build-push-action@v6
+  with:
+    context: .
+    push: true
+    tags: ghcr.io/acme/shop:${{ github.sha }}
+- name: Replace the container on the server
+  run: |
+    ssh deploy@shop.example.com \
+      "cd shop-web &amp;&amp; export TAG=${{ github.sha }} \
+       &amp;&amp; docker compose pull &amp;&amp; docker compose up -d"</pre></div>
+          <div class="code"><span class="cap">docker-compose.yml on the server</span><pre>services:
+  web:
+    image: ghcr.io/acme/shop:${TAG}
+    ports: ["80:80"]
+    restart: unless-stopped</pre></div>
+        </div>
+      </div>
+
+      <div class="scroll">
+        <table class="stack cmp">
+          <thead><tr><th></th><th>With websnap</th><th>Without websnap</th></tr></thead>
+          <tbody>
+            <tr><td data-l="">Sent for a price change</td><td data-l="With"><strong>About 620 B</strong>: only the new pieces of changed files</td><td data-l="Without"><strong>2.0 MiB</strong>: the whole <code>dist/</code> layer, unchanged image included</td></tr>
+            <tr><td data-l="">The web server</td><td data-l="With">One container that <strong>keeps running</strong>; only its files change</td><td data-l="Without">A <strong>new container</strong> for every deploy</td></tr>
+            <tr><td data-l="">Site during a deploy</td><td data-l="With"><strong>Always answered</strong>: 0 failed requests across 10 deploys and a rollback</td><td data-l="Without"><strong>Down for 575–634 ms</strong> on each of 5 deploys</td></tr>
+            <tr><td data-l="">Pages loaded just before</td><td data-l="With">Their bundle is still served from <code>previous</code></td><td data-l="Without">Their bundle is gone; <code>index.html</code> comes back instead</td></tr>
+            <tr><td data-l="">Undo</td><td data-l="With"><code>websnap rollback</code>: <strong>17 ms</strong>, no outage</td><td data-l="Without">Redeploy the old tag: <strong>0.6 s</strong> and another outage, if the server still has that image</td></tr>
+            <tr><td data-l="">Checked on arrival</td><td data-l="With">Every piece's hash, and the release's signature before it goes live</td><td data-l="Without">Each layer's digest; signing needs another tool, such as cosign</td></tr>
+            <tr><td data-l="">Needed on the server</td><td data-l="With">Docker, the <code>websnap</code> binary and SSH access</td><td data-l="Without"><strong>Docker alone</strong>, with a registry login</td></tr>
+            <tr><td data-l="">Old versions</td><td data-l="With">The last three releases under <code>/srv/shop</code>, pieces shared</td><td data-l="Without">Every pulled image, in the registry and on the server, until pruned</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card" style="gap:8px">
+        <span class="badge ok">✓ Measured the same day</span>
+        <p>Docker 29.9 on the same machine, with a local <code>registry:2</code> in place of GitHub's registry. Bytes are the compressed layers a server holding the previous image would have to download, read from the registry's manifests. We checked the site every 5 ms while deploying; a check counted as failed if it got no answer within 0.2 s. With a 1 s limit, the outages grew to 1.3–1.4 s, so a visitor caught in one could wait that long. All the websnap figures come from the setup above, on the same machine. Both rollback times are for the whole command as run on the server.</p>
+      </div>
     </div>
 
     <div class="grid g2">

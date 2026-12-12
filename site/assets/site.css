@@ -271,3 +271,7 @@ footer .brand svg { height: 22px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+.cmp td:first-child { font-weight: 500; }
+.cmp strong { font-weight: 600; }
+@media (min-width: 601px) { .stack.cmp td:nth-child(2) { white-space: normal; } .cmp td { width: 40%; } .cmp td:first-child { width: 20%; } }
+@media (max-width: 600px) { .stack.cmp td:first-child { padding-inline-start: 0; } }
