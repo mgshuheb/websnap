@@ -18,5 +18,7 @@ export const {
   gc,
   version,
   WebSnapError,
+  packArtifact,
+  nodeAdapter,
 } = ws
 export default ws

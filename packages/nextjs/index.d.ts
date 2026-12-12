@@ -1,4 +1,4 @@
-import type { PackOptions, PackResult, TransferResult } from '@websnap/core'
+import type { Adapter, PackOptions, PackResult, TransferResult } from '@websnap/core'
 
 /** Returns a Next.js config with `output: 'standalone'`. */
 export declare function withWebSnap<T extends object>(nextConfig?: T): T & { output: 'standalone' }
@@ -24,3 +24,6 @@ export declare function packNext(
   projectDir?: string,
   options?: PackNextOptions,
 ): Promise<PackResult & { root: string; server: string; pushed?: TransferResult }>
+
+/** Next.js standalone adapter for `packArtifact` from @websnap/core. */
+export declare const adapter: Adapter

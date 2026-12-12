@@ -66,4 +66,7 @@ for (const [name, arity] of Object.entries(ops)) {
   module.exports[name] = wrap(native[name], arity)
 }
 module.exports.version = native.version
+const adapter = require('./adapter.js')
+module.exports.packArtifact = (a, dir, options) => adapter.packArtifact(module.exports, a, dir, options)
+module.exports.nodeAdapter = adapter.nodeAdapter
 module.exports.WebSnapError = WebSnapError

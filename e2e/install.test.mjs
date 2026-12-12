@@ -77,3 +77,13 @@ test('a missing native package fails with an actionable error', { skip: !platfor
     (e) => /Cannot find native binding/.test(e.stderr),
   )
 })
+
+test('installs with pnpm', { skip: !platform && 'unsupported platform' }, () => {
+  const tgz = fs.readdirSync(work).filter((f) => f.endsWith('.tgz')).map((f) => path.join(work, f))
+  assert.equal(tgz.length, 2)
+  const dir = project('pnpm')
+  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+  run(npx, ['--yes', 'pnpm@10', 'add', ...tgz], dir)
+  const out = run(process.execPath, ['-e', "require('@websnap/core').pack('.', { store: '../st' }).then(r => console.log(r.files))"], dir)
+  assert.ok(Number(out.trim()) >= 1)
+})

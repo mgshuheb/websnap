@@ -4,6 +4,7 @@ import websnap from '@websnap/vite'
 
 // WEBSNAP_TARGET names a release root (a directory or ssh://host/path).
 export default defineConfig({
+  build: { sourcemap: true },
   plugins: [
     react(),
     websnap({

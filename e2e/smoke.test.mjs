@@ -43,6 +43,7 @@ async function clickCounter(url, heading) {
     await page.getByRole('heading', { name: heading }).waitFor()
     await page.getByRole('button').click()
     await page.getByText('Clicked 1 times').waitFor()
+    if (heading === 'React release') await page.getByText('Loaded on demand').waitFor()
     assert.deepEqual(errors, [])
     return page
   } finally {
@@ -59,6 +60,7 @@ for (const [example, heading] of [
     const dir = path.join(repo, 'examples', example)
     execFileSync('npx', ['vite', 'build'], { cwd: dir, env: { ...env, WEBSNAP_TARGET: site }, stdio: 'pipe' })
     const current = fs.realpathSync(path.join(site, 'current'))
+    assert.deepEqual(execFileSync('diff', ['-r', path.join(dir, 'dist'), current]).length, 0)
     const server = await serveStatic(current)
     try {
       await clickCounter(`http://127.0.0.1:${server.address().port}/`, heading)
@@ -68,6 +70,23 @@ for (const [example, heading] of [
     // A rebuild of unchanged sources is an identical release: nothing is sent.
     const out = execFileSync('npx', ['vite', 'build'], { cwd: dir, env: { ...env, WEBSNAP_TARGET: site } }).toString()
     assert.match(out, /pushed to .*: 0 B sent/)
+    if (example === 'vite-react') {
+      // Scenario B: change one source component, rebuild, send only what changed.
+      const file = path.join(dir, 'src', 'describe.js')
+      const original = fs.readFileSync(file, 'utf8')
+      try {
+        fs.writeFileSync(file, original.replace('Loaded on demand', 'Loaded lazily'))
+        const next = execFileSync('npx', ['vite', 'build'], { cwd: dir, env: { ...env, WEBSNAP_TARGET: site } }).toString()
+        const sent = /pushed to .*: ([\d.]+ \w+) sent, ([\d.]+ \w+) reused/.exec(next)
+        assert.ok(sent, next)
+        assert.match(sent[2], /KiB|MiB/, 'most content is reused')
+        const current2 = fs.realpathSync(path.join(site, 'current'))
+        assert.notEqual(current2, current)
+        assert.deepEqual(execFileSync('diff', ['-r', path.join(dir, 'dist'), current2]).length, 0)
+      } finally {
+        fs.writeFileSync(file, original)
+      }
+    }
   })
 }
 
@@ -99,9 +118,46 @@ test('next-standalone: build, push, activate, run server', async () => {
       assert.equal(logo, 200, 'public/ is part of the release')
       await page.getByRole('button').click()
       await page.getByText('Clicked 1 times').waitFor({ timeout: 10000 })
+      await page.getByText('Loaded on demand').waitFor()
+      const api = await page.evaluate(() => fetch('/api/hello').then((r) => r.json()))
+      assert.equal(api.message, 'hello')
+      await page.goto(`http://127.0.0.1:${port}/about`)
+      await page.getByRole('heading', { name: 'About this release' }).waitFor()
     } finally {
       await browser.close()
     }
+  } finally {
+    child.kill()
+  }
+})
+
+test('node-api: generic Node adapter, push, run, HTTP checks', async () => {
+  const ws = require('@websnap/core')
+  const dir = path.join(repo, 'examples', 'node-api')
+  const site = path.join(work, 'site-node')
+  execFileSync(process.execPath, ['build.js'], { cwd: dir, env, stdio: 'pipe' })
+  const r = await ws.packArtifact(ws.nodeAdapter({ dir: 'build' }), dir, { store: env.WEBSNAP_STORE })
+  assert.equal(r.artifact.runtime.entry, 'server.js')
+  assert.equal(r.artifact.runtime.node, '>=18')
+  const info = await ws.inspect(r.snapshot, { store: env.WEBSNAP_STORE })
+  assert.equal(info.descriptor.runtime.entry, 'server.js')
+  await ws.push(r.snapshot, site, { store: env.WEBSNAP_STORE, activate: true })
+  const child = spawn(process.execPath, [path.join(site, 'current', info.descriptor.runtime.entry)], {
+    env: { ...env, PORT: '0' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  try {
+    const port = await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => {
+        const m = /listening on (\d+)/.exec(d)
+        if (m) resolve(Number(m[1]))
+      })
+      child.on('exit', (c) => reject(new Error(`server exited with ${c}`)))
+    })
+    const health = await fetch(`http://127.0.0.1:${port}/health`).then((res) => res.json())
+    assert.equal(health.status, 'ok')
+    assert.match(health.uptime, /^\d+s$/, 'production dependency `ms` is part of the release')
+    assert.equal((await fetch(`http://127.0.0.1:${port}/missing`)).status, 404)
   } finally {
     child.kill()
   }

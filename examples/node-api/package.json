@@ -1,0 +1,11 @@
+{
+  "name": "websnap-example-node-api",
+  "private": true,
+  "type": "commonjs",
+  "main": "server.js",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "node build.js"
+  },
+  "dependencies": { "ms": "2.1.3" }
+}

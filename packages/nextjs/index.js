@@ -68,4 +68,14 @@ async function packNext(projectDir = '.', options = {}) {
   return { ...packed, root, server, pushed }
 }
 
-module.exports = { withWebSnap, prepareStandalone, packNext }
+/** Next.js standalone adapter for `packArtifact` from @websnap/core. */
+const adapter = {
+  name: 'nextjs',
+  detect: (dir) => ['next.config.js', 'next.config.mjs', 'next.config.ts'].some((f) => fs.existsSync(path.join(dir, f))),
+  artifact(dir) {
+    const { root, server } = prepareStandalone(dir)
+    return { root, runtime: { node: `>=${process.versions.node.split('.')[0]}`, server } }
+  },
+}
+
+module.exports = { withWebSnap, prepareStandalone, packNext, adapter }

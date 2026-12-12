@@ -20,6 +20,7 @@
   "main": "index.js",
   "types": "index.d.ts",
   "files": [
+    "adapter.js",
     "index.js",
     "index.mjs",
     "index.d.ts",

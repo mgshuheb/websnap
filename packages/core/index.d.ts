@@ -242,3 +242,41 @@ export declare function history(options?: StoreOptions): Promise<HistoryResult>
 export declare function gc(options?: GcOptions): Promise<GcResult>
 /** Library version. */
 export declare function version(): string
+
+/** What an adapter reports about a finished build. */
+export interface Artifact {
+  /** Directory to snapshot. */
+  root: string
+  include?: string[]
+  exclude?: string[]
+  /** Informational runtime requirements recorded in the descriptor. Never executed. */
+  runtime?: Record<string, string>
+}
+
+/**
+ * The framework adapter contract. Adapters are passed explicitly; WebSnap
+ * never discovers or loads adapter code on its own.
+ */
+export interface Adapter {
+  name: string
+  /** Whether the project looks like this framework's output. */
+  detect?(projectDir: string): boolean | Promise<boolean>
+  /** Locates the finalized artifact. */
+  artifact(projectDir: string): Artifact | Promise<Artifact>
+  /** Notified after the snapshot is created. */
+  packed?(result: PackResult): void | Promise<void>
+}
+
+/** Packs the artifact an adapter describes. */
+export declare function packArtifact(
+  adapter: Adapter,
+  projectDir?: string,
+  options?: PackOptions & { onArtifact?: (artifact: Artifact, result: PackResult) => void | Promise<void> },
+): Promise<PackResult & { artifact: Artifact }>
+
+/**
+ * Generic Node.js adapter for an explicitly named build directory that already
+ * contains production dependencies. Records `node` (from engines), `entry`
+ * (from main or the option) and `platform` as runtime metadata.
+ */
+export declare function nodeAdapter(options?: { dir?: string; entry?: string }): Adapter

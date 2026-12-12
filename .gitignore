@@ -10,3 +10,4 @@ examples/*/dist/
 examples/*/.next/
 examples/*/release.snap.json
 examples/*/next-env.d.ts
+examples/*/build/
