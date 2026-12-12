@@ -138,7 +138,9 @@ impl ReleaseRoot {
     /// directory is re-verified unless `trust_existing` is set.
     pub fn activate(&self, store: &Store, snapshot: &ObjectId, trust_existing: bool) -> Result<ActivateReport> {
         let start = Instant::now();
-        let manifest = store.get_manifest(&store.get_descriptor(snapshot)?.manifest)?;
+        let desc = store.get_descriptor(snapshot)?;
+        let manifest = store.get_manifest(&desc.manifest)?;
+        desc.check_manifest(&manifest)?;
         let Some(act) = self.begin(store, snapshot, true)? else {
             return self.activate_existing(store, snapshot, trust_existing, start);
         };
@@ -215,8 +217,14 @@ impl ReleaseRoot {
         let start = Instant::now();
         let lock = self.lock()?;
         let target = self.release_dir(snapshot);
-        if target.is_dir() {
-            return Ok(None);
+        match target.symlink_metadata() {
+            Ok(m) if m.is_dir() => return Ok(None),
+            // Never treat a link (or anything else) planted under releases/
+            // as a release.
+            Ok(_) => {
+                return Err(Error::Conflict(format!("{} exists and is not a release directory", target.display())));
+            }
+            Err(_) => {}
         }
         self.remove_stale_staging();
         let current = self.current()?;

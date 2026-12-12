@@ -186,6 +186,7 @@ impl<'a> TreeBuilder<'a> {
         } else {
             fs::create_dir(&self.dir).map_err(Error::io("create directory", &self.dir))?;
         }
+        set_dir_mode(&self.dir)?;
         // Manifest order puts every directory before its contents.
         for e in &self.manifest.entries {
             if matches!(e.kind, EntryKind::Dir) {
@@ -195,11 +196,12 @@ impl<'a> TreeBuilder<'a> {
                     Err(err)
                         if self.patch
                             && err.kind() == std::io::ErrorKind::AlreadyExists
-                            && p.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                            && p.symlink_metadata().is_ok_and(|m| m.is_dir() && owned(&m)) => {}
                     Err(err) => {
                         return Err(collision(e, err).unwrap_or_else(|err| Error::io("create directory", &p)(err)));
                     }
                 }
+                set_dir_mode(&p)?;
             }
         }
         Ok(())
@@ -325,15 +327,7 @@ fn count_entries(path: &Path) -> Result<usize> {
 /// `content`. On success its mode is set and, if asked, it is synced.
 fn keeps_content(path: &Path, size: u64, content: ObjectId, executable: bool, sync: bool) -> Result<bool> {
     use std::io::Read;
-    let Ok(meta) = path.symlink_metadata() else { return Ok(false) };
-    if !meta.is_file() || meta.len() != size {
-        return Ok(false);
-    }
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
-        return Ok(false);
-    }
-    let Ok(mut f) = File::open(path) else { return Ok(false) };
+    let Some(mut f) = open_owned(path, size) else { return Ok(false) };
     let mut hasher = ObjectId::blob_hasher();
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
@@ -438,14 +432,11 @@ fn copy_verified(dir: &Path, rel: &[u8], f: &mut File, content: ObjectId, size: 
         src_path.push(bytes_to_os(c));
     }
     // Never follow a symlink planted in place of a file in the source.
-    let Ok(meta) = fs::symlink_metadata(&src_path) else { return Ok(false) };
-    if !meta.is_file() || meta.len() != size {
-        return Ok(false);
-    }
-    let Ok(mut src) = File::open(&src_path) else { return Ok(false) };
+    let Some(src) = open_owned(&src_path, size) else { return Ok(false) };
     // std::io::copy between files uses copy_file_range on Linux, which can
-    // share extents (reflink) on filesystems such as Btrfs and XFS.
-    if std::io::copy(&mut src, f).is_err() {
+    // share extents (reflink) on filesystems such as Btrfs and XFS. The copy
+    // is bounded in case the source changed after it was checked.
+    if std::io::copy(&mut src.take(size + 1), f).is_err() {
         return reset(f).map(|_| false);
     }
     f.rewind().map_err(|e| Error::io("seek", &src_path)(e))?;
@@ -492,6 +483,58 @@ fn set_mode(f: &File, executable: bool, path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_mode(_: &File, _: bool, _: &Path) -> Result<()> {
     Ok(())
+}
+
+/// Directories are 0755 whatever the umask, so a permissive umask cannot
+/// leave a release writable by other users.
+#[cfg(unix)]
+fn set_dir_mode(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(Error::io("set permissions", path))
+}
+
+#[cfg(not(unix))]
+fn set_dir_mode(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Whether an existing file or directory of a release can be trusted to
+/// stay as it is: owned by this user and writable by no one else.
+#[cfg(unix)]
+fn owned(m: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o022 == 0
+}
+
+#[cfg(not(unix))]
+fn owned(_: &fs::Metadata) -> bool {
+    true
+}
+
+/// Opens an existing file of a release for reading, never through a symlink,
+/// and checks the opened handle rather than the path: a regular, singly
+/// linked file of `size` bytes that [`owned`] accepts. Anything else is
+/// rewritten from verified content instead of being reused.
+fn open_owned(path: &Path, size: u64) -> Option<File> {
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK keeps a FIFO planted in place of a file from blocking.
+        o.custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32);
+    }
+    #[cfg(not(unix))]
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let f = o.open(path).ok()?;
+    let m = f.metadata().ok()?;
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&m) != 1 {
+        return None;
+    }
+    (m.is_file() && m.len() == size && owned(&m)).then_some(f)
 }
 
 #[cfg(unix)]

@@ -380,13 +380,17 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
     let mut report = ExportReport { snapshot: Some(*snapshot), complete: bases.is_empty(), ..Default::default() };
 
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut rnd = [0u8; 8];
+    getrandom::fill(&mut rnd).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
     let tmp = parent.join(format!(
         ".{}.websnap-tmp-{}",
         out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        std::process::id()
+        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ));
     let result = (|| -> Result<()> {
-        let file = File::create(&tmp).map_err(Error::io("create", &tmp))?;
+        // A fresh name that must not exist: a link planted in a shared output
+        // directory is never followed.
+        let file = File::options().write(true).create_new(true).open(&tmp).map_err(Error::io("create", &tmp))?;
         let mut w = BufWriter::with_capacity(1 << 20, file);
         let wr = |w: &mut BufWriter<File>, b: &[u8]| w.write_all(b).map_err(Error::io("write", &tmp));
         wr(&mut w, &MAGIC)?;

@@ -362,8 +362,23 @@ fn activation_recycles_the_oldest_release_and_distrusts_its_contents() {
     let file = old.join("assets/vendor.js");
     std::fs::hard_link(&file, outside.join("linked")).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o777)).unwrap();
+    // An intact file that others may write to is not reused: whoever can
+    // write to it could change the live release later.
+    use std::os::unix::fs::MetadataExt;
+    let logo = old.join("assets/empty.txt");
+    std::fs::set_permissions(&logo, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let logo_ino = std::fs::metadata(&logo).unwrap().ino();
+    // Held open so the filesystem cannot hand its inode number to a new file.
+    let _held = std::fs::File::open(&logo).unwrap();
 
     let r = root.activate(&dst, &ids[3], false).unwrap();
+    let new_logo = std::fs::metadata(root.release_dir(&ids[3]).join("assets/empty.txt")).unwrap();
+    assert_ne!(new_logo.ino(), logo_ino, "a group-writable file was reused");
+    assert_eq!(new_logo.mode() & 0o777, 0o644);
+    for d in ["", "assets", "assets/emptydir"] {
+        let m = std::fs::metadata(root.release_dir(&ids[3]).join(d)).unwrap();
+        assert_eq!(m.mode() & 0o777, 0o755, "directory {d:?}");
+    }
     assert_eq!(r.recycled, Some(ids[0]));
     assert!(r.written_bytes < dst.get_manifest(&dst.get_descriptor(&ids[3]).unwrap().manifest).unwrap().stats().bytes);
     assert_eq!(scan_id(&t.join("site/current")), ids[3]);
@@ -371,6 +386,12 @@ fn activation_recycles_the_oldest_release_and_distrusts_its_contents() {
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2, "nothing written through the planted symlink");
     assert_eq!(releases().len(), 3);
     assert!(!old.exists());
+
+    // A link planted where a release directory would go is never activated.
+    symlink(&outside, root.release_dir(&ids[4])).unwrap();
+    let err = root.activate(&dst, &ids[4], false).unwrap_err().to_string();
+    assert!(err.contains("not a release directory"), "{err}");
+    std::fs::remove_file(root.release_dir(&ids[4])).unwrap();
 
     // Rollback to the previous release is instant; lowering the limit prunes.
     let prev = root.previous(&dst).unwrap().unwrap();
