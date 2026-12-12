@@ -86,6 +86,10 @@ test('installs with pnpm', { skip: !platform && 'unsupported platform' }, () => 
   const dir = project('pnpm')
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
   run(npx, ['--yes', 'pnpm@10', 'add', ...tgz], dir)
-  const out = run(process.execPath, ['-e', "require('@websnap/core').pack('.', { store: '../st' }).then(r => console.log(r.files))"], dir)
-  assert.ok(Number(out.trim()) >= 1)
+  // Pack a build directory, not the project: pnpm links node_modules with
+  // absolute junctions on Windows, which snapshots refuse.
+  fs.mkdirSync(path.join(dir, 'dist'))
+  fs.writeFileSync(path.join(dir, 'dist', 'index.html'), '<h1>pnpm</h1>')
+  const out = run(process.execPath, ['-e', "require('@websnap/core').pack('dist', { store: 'st' }).then(r => console.log(r.files))"], dir)
+  assert.equal(out.trim(), '1')
 })
