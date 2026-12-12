@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# websnap-ci: pack a build directory, verify it and optionally push it to a
+# release root. Shared by the container image and the CI recipes in ci/.
+#
+# Configuration comes from environment variables so that no value is ever
+# interpolated into shell code:
+#
+#   WEBSNAP_PATH              directory to snapshot (required)
+#   WEBSNAP_NAME              reference name for the snapshot
+#   WEBSNAP_STORE             content store directory; cache it between runs
+#   WEBSNAP_SIGNING_KEY       Ed25519 secret key: the key text or a file path
+#   WEBSNAP_OUTPUT            also write a portable .snap bundle here
+#   WEBSNAP_DESCRIPTOR        also write the .snap.json descriptor here
+#   WEBSNAP_DESTINATION       release root: a directory or ssh://user@host/path
+#   WEBSNAP_ACTIVATE          "true" to activate the pushed release
+#   WEBSNAP_SSH_PRIVATE_KEY   SSH private key: the key text or a file path
+#   WEBSNAP_SSH_KNOWN_HOSTS   known_hosts lines for the destination: text or path
+#   WEBSNAP_DOTENV            write WEBSNAP_SNAPSHOT=<id> to this file
+#
+# Secrets are written to private temporary files, removed from the
+# environment before websnap runs, and deleted on exit. Host keys are always
+# checked: give WEBSNAP_SSH_KNOWN_HOSTS or provide ~/.ssh/known_hosts.
+set -euo pipefail
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'
+  exit 0
+fi
+
+die() { echo "websnap-ci: $*" >&2; exit 2; }
+[[ -n "${WEBSNAP_PATH:-}" ]] || die "WEBSNAP_PATH is not set"
+[[ -d "$WEBSNAP_PATH" ]] || die "WEBSNAP_PATH is not a directory: $WEBSNAP_PATH"
+
+work="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/websnap-ci.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+case "$work" in *[[:space:]]*) die "temporary directory path contains whitespace: $work" ;; esac
+
+# CI systems often run containers as a uid the image has no account for,
+# and the ssh client refuses to start without one. Provide an account
+# through nss_wrapper when it is available.
+if ! getent passwd "$(id -u)" > /dev/null 2>&1; then
+  for lib in /usr/lib/*/libnss_wrapper.so /usr/lib/libnss_wrapper.so; do
+    [[ -f "$lib" ]] || continue
+    cp /etc/passwd "$work/passwd"
+    echo "websnap:x:$(id -u):$(id -g):websnap:${HOME:-/tmp}:/bin/sh" >> "$work/passwd"
+    export LD_PRELOAD="$lib" NSS_WRAPPER_PASSWD="$work/passwd" NSS_WRAPPER_GROUP=/etc/group
+    break
+  done
+fi
+
+# Writes a secret given as text or as a path to a private file.
+secret_file() {
+  local value="$1" dest="$2"
+  (
+    umask 077
+    if [[ "$value" != *$'\n'* && "$value" != -----* && -f "$value" ]]; then
+      cat -- "$value" > "$dest"
+    else
+      printf '%s\n' "$value" > "$dest"
+    fi
+  )
+}
+
+pack=(pack)
+[[ -n "${WEBSNAP_NAME:-}" ]] && pack+=(--name "$WEBSNAP_NAME")
+[[ -n "${WEBSNAP_OUTPUT:-}" ]] && pack+=(--output "$WEBSNAP_OUTPUT")
+[[ -n "${WEBSNAP_DESCRIPTOR:-}" ]] && pack+=(--descriptor "$WEBSNAP_DESCRIPTOR")
+if [[ -n "${WEBSNAP_SIGNING_KEY:-}" ]]; then
+  secret_file "$WEBSNAP_SIGNING_KEY" "$work/signing.key"
+  pack+=(--sign "$work/signing.key")
+fi
+if [[ -n "${WEBSNAP_SSH_PRIVATE_KEY:-}" ]]; then
+  secret_file "$WEBSNAP_SSH_PRIVATE_KEY" "$work/ssh.key"
+  ssh_cmd="ssh -i $work/ssh.key -o IdentitiesOnly=yes"
+  if [[ -n "${WEBSNAP_SSH_KNOWN_HOSTS:-}" ]]; then
+    secret_file "$WEBSNAP_SSH_KNOWN_HOSTS" "$work/known_hosts"
+    ssh_cmd+=" -o UserKnownHostsFile=$work/known_hosts -o StrictHostKeyChecking=yes"
+  fi
+  export WEBSNAP_SSH="$ssh_cmd"
+elif [[ -n "${WEBSNAP_SSH_KNOWN_HOSTS:-}" ]]; then
+  secret_file "$WEBSNAP_SSH_KNOWN_HOSTS" "$work/known_hosts"
+  export WEBSNAP_SSH="ssh -o UserKnownHostsFile=$work/known_hosts -o StrictHostKeyChecking=yes"
+fi
+# The secrets are in files now; keep them out of every child's environment.
+unset WEBSNAP_SIGNING_KEY WEBSNAP_SSH_PRIVATE_KEY
+# Positionals follow --, so a path starting with - is never read as an option.
+pack+=(-- "$WEBSNAP_PATH")
+
+report="$(websnap --json "${pack[@]}")"
+snapshot="$(printf '%s' "$report" | grep -o '"snapshot":"b3:[0-9a-f]*"' | cut -d'"' -f4)"
+[[ -n "$snapshot" ]] || die "could not read the snapshot identity from: $report"
+echo "Snapshot $snapshot"
+if [[ -n "${WEBSNAP_DOTENV:-}" ]]; then
+  echo "WEBSNAP_SNAPSHOT=$snapshot" > "$WEBSNAP_DOTENV"
+fi
+
+websnap verify -q -- "$snapshot"
+
+if [[ -n "${WEBSNAP_DESTINATION:-}" ]]; then
+  push=(push)
+  [[ "${WEBSNAP_ACTIVATE:-false}" == true ]] && push+=(--activate)
+  push+=(-- "$snapshot" "$WEBSNAP_DESTINATION")
+  websnap "${push[@]}"
+fi
