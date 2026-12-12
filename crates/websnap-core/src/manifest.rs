@@ -1,0 +1,516 @@
+//! Snapshot manifests: the canonical description of an artifact tree.
+//!
+//! A manifest lists every entry of the artifact in byte-wise path order. Its
+//! identity covers the physical chunk layout; the *snapshot* identity covers
+//! only the logical tree (paths, types, modes, sizes, content and link
+//! targets), so the same tree packed under different chunking profiles has
+//! one snapshot identity. See `spec/snapshot.md`.
+
+use std::collections::HashSet;
+
+use crate::cbor::{self, MapReader, Value};
+use crate::id::{ObjectId, domain};
+use crate::{Error, Limits, Result};
+
+pub const FORMAT_VERSION: u64 = 1;
+
+/// A reference to one content-defined chunk of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkRef {
+    pub id: ObjectId,
+    pub len: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryKind {
+    Dir,
+    File {
+        executable: bool,
+        size: u64,
+        /// BLAKE3 blob identity of the complete file contents.
+        content: ObjectId,
+        /// Chunk layout. Empty when the file is stored as a single blob whose
+        /// identity is `content`.
+        chunks: Vec<ChunkRef>,
+    },
+    Symlink {
+        target: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Relative, `/`-separated path. Never empty, never absolute.
+    pub path: Vec<u8>,
+    pub kind: EntryKind,
+}
+
+impl Entry {
+    pub fn path_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.path).into_owned()
+    }
+
+    /// Blobs needed to reconstruct this entry, with their lengths.
+    pub fn blobs(&self) -> impl Iterator<Item = (ObjectId, u64)> + '_ {
+        let (single, chunks) = match &self.kind {
+            EntryKind::File {
+                content, chunks, size, ..
+            } if chunks.is_empty() => (Some((*content, *size)), &chunks[..]),
+            EntryKind::File { chunks, .. } => (None, &chunks[..]),
+            _ => (None, &[][..]),
+        };
+        single.into_iter().chain(chunks.iter().map(|c| (c.id, c.len as u64)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    /// Chunking profile used to produce the layout (see [`crate::chunk`]).
+    pub profile: u64,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ManifestStats {
+    pub files: u64,
+    pub dirs: u64,
+    pub symlinks: u64,
+    /// Total logical file bytes.
+    pub bytes: u64,
+    /// Number of blob references (chunks and whole-file blobs).
+    pub blob_refs: u64,
+}
+
+impl Manifest {
+    pub fn encode(&self) -> Vec<u8> {
+        cbor::encode(&self.to_value(true))
+    }
+
+    /// Canonical encoding of the logical tree, without chunk layout.
+    pub fn encode_tree(&self) -> Vec<u8> {
+        cbor::encode(&self.to_value(false))
+    }
+
+    pub fn id(&self) -> ObjectId {
+        ObjectId::hash(domain::MANIFEST, &self.encode())
+    }
+
+    pub fn snapshot_id(&self) -> ObjectId {
+        ObjectId::hash(domain::SNAPSHOT, &self.encode_tree())
+    }
+
+    fn to_value(&self, layout: bool) -> Value {
+        let entries = self.entries.iter().map(|e| entry_value(e, layout)).collect();
+        let mut map = vec![(0, Value::Uint(FORMAT_VERSION))];
+        if layout {
+            map.push((1, Value::Uint(self.profile)));
+        }
+        map.push((2, Value::Array(entries)));
+        Value::Map(map)
+    }
+
+    /// Decodes and fully validates a manifest.
+    pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Manifest> {
+        if bytes.len() as u64 > limits.max_manifest_bytes {
+            return Err(Error::LimitExceeded(format!(
+                "manifest is {} bytes; limit is {}",
+                bytes.len(),
+                limits.max_manifest_bytes
+            )));
+        }
+        let invalid = |e: cbor::DecodeError| Error::InvalidManifest(e.0.to_string());
+        let mut m = MapReader::new(cbor::decode(bytes).map_err(invalid)?).map_err(invalid)?;
+        let version = m.required(0).and_then(|v| v.as_uint()).map_err(invalid)?;
+        if version != FORMAT_VERSION {
+            return Err(Error::Unsupported(format!("manifest format version {version}")));
+        }
+        let profile = m.required(1).and_then(|v| v.as_uint()).map_err(invalid)?;
+        let items = m.required(2).and_then(Value::into_array).map_err(invalid)?;
+        m.finish().map_err(invalid)?;
+        if items.len() as u64 > limits.max_entries {
+            return Err(Error::LimitExceeded(format!(
+                "manifest has {} entries; limit is {}",
+                items.len(),
+                limits.max_entries
+            )));
+        }
+        let entries = items
+            .into_iter()
+            .map(decode_entry)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(invalid)?;
+        let manifest = Manifest { profile, entries };
+        manifest.validate(limits)?;
+        Ok(manifest)
+    }
+
+    /// Checks every structural rule of the format. Decoding always calls this;
+    /// builders call it before publishing a manifest.
+    pub fn validate(&self, limits: &Limits) -> Result<()> {
+        let profile = crate::chunk::Profile::from_id(self.profile)
+            .ok_or_else(|| Error::Unsupported(format!("chunking profile {}", self.profile)))?;
+        let mut dirs: HashSet<&[u8]> = HashSet::new();
+        let mut prev: Option<&[u8]> = None;
+        let mut total: u64 = 0;
+        for e in &self.entries {
+            let bad = |reason: &str| Error::InvalidPath {
+                path: e.path_lossy(),
+                reason: reason.to_string(),
+            };
+            validate_path(&e.path, limits).map_err(bad)?;
+            if prev.is_some_and(|p| p >= &e.path[..]) {
+                return Err(Error::InvalidManifest(format!(
+                    "entries are not strictly sorted or contain a duplicate at {:?}",
+                    e.path_lossy()
+                )));
+            }
+            prev = Some(&e.path);
+            if let Some(slash) = e.path.iter().rposition(|&b| b == b'/')
+                && !dirs.contains(&e.path[..slash])
+            {
+                return Err(bad("parent is not a directory entry of this manifest"));
+            }
+            match &e.kind {
+                EntryKind::Dir => {
+                    dirs.insert(&e.path);
+                }
+                EntryKind::Symlink { target } => {
+                    validate_symlink(&e.path, target).map_err(bad)?;
+                }
+                EntryKind::File {
+                    size, content, chunks, ..
+                } => {
+                    total = total
+                        .checked_add(*size)
+                        .ok_or_else(|| Error::LimitExceeded("total artifact size overflows".into()))?;
+                    if *size > limits.max_file_size {
+                        return Err(Error::LimitExceeded(format!(
+                            "file {:?} is {size} bytes; limit is {}",
+                            e.path_lossy(),
+                            limits.max_file_size
+                        )));
+                    }
+                    if chunks.is_empty() {
+                        if *size > profile.whole_file_max() as u64 {
+                            return Err(Error::InvalidManifest(format!(
+                                "file {:?} exceeds the single-blob size of its profile",
+                                e.path_lossy()
+                            )));
+                        }
+                    } else {
+                        if chunks.len() < 2 {
+                            return Err(Error::InvalidManifest(format!(
+                                "file {:?} lists a single chunk; it must use its content identity",
+                                e.path_lossy()
+                            )));
+                        }
+                        let mut sum: u64 = 0;
+                        for c in chunks {
+                            if c.len == 0 || c.len > profile.max_size {
+                                return Err(Error::InvalidManifest(format!(
+                                    "file {:?} has a chunk of invalid length {}",
+                                    e.path_lossy(),
+                                    c.len
+                                )));
+                            }
+                            sum += c.len as u64;
+                        }
+                        if sum != *size {
+                            return Err(Error::InvalidManifest(format!(
+                                "chunk lengths of {:?} do not add up to its size",
+                                e.path_lossy()
+                            )));
+                        }
+                    }
+                    let _ = content;
+                }
+            }
+        }
+        if total > limits.max_total_size {
+            return Err(Error::LimitExceeded(format!(
+                "artifact is {total} bytes; limit is {}",
+                limits.max_total_size
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn stats(&self) -> ManifestStats {
+        let mut s = ManifestStats::default();
+        for e in &self.entries {
+            match &e.kind {
+                EntryKind::Dir => s.dirs += 1,
+                EntryKind::Symlink { .. } => s.symlinks += 1,
+                EntryKind::File { size, chunks, .. } => {
+                    s.files += 1;
+                    s.bytes += size;
+                    s.blob_refs += chunks.len().max(1) as u64;
+                }
+            }
+        }
+        s
+    }
+
+    /// Distinct blobs referenced by the manifest, with lengths.
+    pub fn unique_blobs(&self) -> Vec<(ObjectId, u64)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for e in &self.entries {
+            for (id, len) in e.blobs() {
+                if seen.insert(id) {
+                    out.push((id, len));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn entry_value(e: &Entry, layout: bool) -> Value {
+    let mut map = vec![(0, Value::Bytes(e.path.clone()))];
+    match &e.kind {
+        EntryKind::Dir => map.push((1, Value::Uint(0))),
+        EntryKind::File {
+            executable,
+            size,
+            content,
+            chunks,
+        } => {
+            map.push((1, Value::Uint(1)));
+            if *executable {
+                map.push((2, Value::Bool(true)));
+            }
+            map.push((3, Value::Uint(*size)));
+            map.push((4, Value::Bytes(content.0.to_vec())));
+            if layout && !chunks.is_empty() {
+                let list = chunks
+                    .iter()
+                    .map(|c| Value::Array(vec![Value::Bytes(c.id.0.to_vec()), Value::Uint(c.len as u64)]))
+                    .collect();
+                map.push((6, Value::Array(list)));
+            }
+        }
+        EntryKind::Symlink { target } => {
+            map.push((1, Value::Uint(2)));
+            map.push((5, Value::Bytes(target.clone())));
+        }
+    }
+    Value::Map(map)
+}
+
+fn decode_entry(v: Value) -> std::result::Result<Entry, cbor::DecodeError> {
+    use cbor::DecodeError as E;
+    let id = |v: Value| ObjectId::from_slice(&v.into_bytes()?).ok_or(E("identity must be 32 bytes"));
+    let mut m = MapReader::new(v)?;
+    let path = m.required(0)?.into_bytes()?;
+    let kind = match m.required(1)?.as_uint()? {
+        0 => EntryKind::Dir,
+        1 => {
+            let executable = match m.optional(2) {
+                Some(v) if v.as_bool()? => true,
+                Some(_) => return Err(E("executable flag must be omitted when false")),
+                None => false,
+            };
+            let size = m.required(3)?.as_uint()?;
+            let content = id(m.required(4)?)?;
+            let chunks = match m.optional(6) {
+                None => Vec::new(),
+                Some(list) => list
+                    .into_array()?
+                    .into_iter()
+                    .map(|c| {
+                        let mut pair = c.into_array()?.into_iter();
+                        let (Some(cid), Some(len), None) = (pair.next(), pair.next(), pair.next()) else {
+                            return Err(E("chunk reference must be [id, length]"));
+                        };
+                        let len = u32::try_from(len.as_uint()?).map_err(|_| E("chunk too large"))?;
+                        Ok(ChunkRef { id: id(cid)?, len })
+                    })
+                    .collect::<std::result::Result<_, _>>()?,
+            };
+            EntryKind::File {
+                executable,
+                size,
+                content,
+                chunks,
+            }
+        }
+        2 => EntryKind::Symlink {
+            target: m.required(5)?.into_bytes()?,
+        },
+        _ => return Err(E("unknown entry type")),
+    };
+    m.finish()?;
+    Ok(Entry { path, kind })
+}
+
+/// Validates a manifest path: relative, `/`-separated, no empty, `.` or `..`
+/// components, no NUL bytes.
+pub fn validate_path(path: &[u8], limits: &Limits) -> std::result::Result<(), &'static str> {
+    if path.is_empty() {
+        return Err("path is empty");
+    }
+    if path.len() > limits.max_path_len {
+        return Err("path is too long");
+    }
+    if path.contains(&0) {
+        return Err("path contains a NUL byte");
+    }
+    if path[0] == b'/' {
+        return Err("path is absolute");
+    }
+    let mut depth = 0;
+    for c in path.split(|&b| b == b'/') {
+        match c {
+            b"" => return Err("path contains an empty component"),
+            b"." | b".." => return Err("path contains a relative component"),
+            _ if c.len() > 255 => return Err("path component is longer than 255 bytes"),
+            _ => {}
+        }
+        depth += 1;
+    }
+    if depth > limits.max_path_depth {
+        return Err("path is nested too deeply");
+    }
+    Ok(())
+}
+
+/// A symlink target must be relative and, resolved lexically from the link's
+/// directory, must stay within the snapshot root.
+pub fn validate_symlink(path: &[u8], target: &[u8]) -> std::result::Result<(), &'static str> {
+    if target.is_empty() {
+        return Err("symlink target is empty");
+    }
+    if target.len() > 4096 {
+        return Err("symlink target is too long");
+    }
+    if target.contains(&0) {
+        return Err("symlink target contains a NUL byte");
+    }
+    if target[0] == b'/' || target.contains(&b'\\') || target.get(1) == Some(&b':') {
+        return Err("symlink target is absolute or not portable");
+    }
+    let mut depth: i64 = path.iter().filter(|&&b| b == b'/').count() as i64;
+    for c in target.split(|&b| b == b'/') {
+        match c {
+            b"" | b"." => {}
+            b".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("symlink target escapes the snapshot root");
+                }
+            }
+            _ => depth += 1,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, data: &[u8]) -> Entry {
+        Entry {
+            path: path.as_bytes().to_vec(),
+            kind: EntryKind::File {
+                executable: false,
+                size: data.len() as u64,
+                content: ObjectId::blob(data),
+                chunks: vec![],
+            },
+        }
+    }
+
+    fn dir(path: &str) -> Entry {
+        Entry {
+            path: path.as_bytes().to_vec(),
+            kind: EntryKind::Dir,
+        }
+    }
+
+    fn sample() -> Manifest {
+        Manifest {
+            profile: 1,
+            entries: vec![dir("a"), file("a/b.js", b"x"), file("c", b"")],
+        }
+    }
+
+    #[test]
+    fn encode_decode_round_trip() {
+        let m = sample();
+        let bytes = m.encode();
+        let back = Manifest::decode(&bytes, &Limits::default()).unwrap();
+        assert_eq!(back, m);
+        assert_eq!(back.encode(), bytes);
+    }
+
+    #[test]
+    fn snapshot_identity_ignores_layout() {
+        let mut a = sample();
+        let mut b = sample();
+        a.profile = 1;
+        b.profile = 2;
+        assert_eq!(a.snapshot_id(), b.snapshot_id());
+        assert_ne!(a.id(), b.id());
+    }
+
+    #[test]
+    fn rejects_unsorted_and_orphans() {
+        let l = Limits::default();
+        let m = Manifest {
+            profile: 1,
+            entries: vec![file("b", b""), file("a", b"")],
+        };
+        assert!(m.validate(&l).is_err());
+        let m = Manifest {
+            profile: 1,
+            entries: vec![file("a/b", b"")],
+        };
+        assert!(m.validate(&l).is_err());
+        let m = Manifest {
+            profile: 1,
+            entries: vec![file("a", b""), file("a/b", b"")],
+        };
+        assert!(m.validate(&l).is_err(), "file cannot be a parent");
+    }
+
+    #[test]
+    fn path_rules() {
+        let l = Limits::default();
+        for bad in [&b""[..], b"/etc", b"a//b", b"a/../b", b"./a", b"a/", b"a\0b"] {
+            assert!(validate_path(bad, &l).is_err(), "{bad:?}");
+        }
+        for good in [&b"a"[..], b"a/b c/\xff\xfe", b".env", b"..a"] {
+            assert!(validate_path(good, &l).is_ok(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn symlink_rules() {
+        assert!(validate_symlink(b"a/link", b"../b").is_ok());
+        assert!(validate_symlink(b"a/link", b"../../b").is_err());
+        assert!(validate_symlink(b"link", b"/etc/passwd").is_err());
+        assert!(validate_symlink(b"link", b"x/../../y").is_err());
+        assert!(validate_symlink(b"link", b"C:/x").is_err());
+    }
+
+    #[test]
+    fn rejects_explicit_false_flag() {
+        // Hand-built entry with executable=false must be rejected so that
+        // encodings stay unique.
+        let entry = Value::Map(vec![
+            (0, Value::Bytes(b"f".to_vec())),
+            (1, Value::Uint(1)),
+            (2, Value::Bool(false)),
+            (3, Value::Uint(0)),
+            (4, Value::Bytes(ObjectId::blob(b"").0.to_vec())),
+        ]);
+        let doc = Value::Map(vec![
+            (0, Value::Uint(1)),
+            (1, Value::Uint(1)),
+            (2, Value::Array(vec![entry])),
+        ]);
+        assert!(Manifest::decode(&cbor::encode(&doc), &Limits::default()).is_err());
+    }
+}

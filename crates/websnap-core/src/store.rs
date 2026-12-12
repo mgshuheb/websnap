@@ -1,0 +1,862 @@
+//! Local content-addressed store.
+//!
+//! Layout (all paths relative to the store root):
+//!
+//! ```text
+//! objects/ab/<62 hex>        blob stored raw
+//! objects/ab/<62 hex>.zst    blob stored as a zstd frame
+//! manifests/<64 hex>.zst     manifest, zstd-compressed canonical CBOR
+//! snapshots/<64 hex>.snap.json  retained snapshot descriptors
+//! refs/<name>                named references ("b3:<hex>\n")
+//! pins/<64 hex>              pinned snapshots (empty files)
+//! transfers/<64 hex>         manifests of incomplete transfers
+//! history.jsonl              append-only snapshot history
+//! tmp/                       staging area for atomic publication
+//! lock                       advisory lock: shared for normal operations,
+//!                            exclusive for garbage collection
+//! ```
+//!
+//! Objects are written to `tmp/`, optionally synced, and renamed into place,
+//! so a reader never observes a partially written object under its final
+//! name. Every read verifies the BLAKE3 identity, so damaged objects are
+//! detected rather than trusted.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rayon::prelude::*;
+
+use crate::codec::{self, Codec};
+use crate::descriptor::Descriptor;
+use crate::manifest::Manifest;
+use crate::{Error, Limits, ObjectId, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Normal operation. Many shared holders may use a store concurrently.
+    Shared,
+    /// Required for garbage collection and snapshot removal.
+    Exclusive,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoreOptions {
+    /// Sync object data and directories before publishing snapshots.
+    pub durable: bool,
+    /// Wait for the lock instead of failing when the store is busy.
+    pub wait: bool,
+    pub limits: Limits,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        StoreOptions {
+            durable: true,
+            wait: true,
+            limits: Limits::default(),
+        }
+    }
+}
+
+pub struct Store {
+    root: PathBuf,
+    opts: StoreOptions,
+    _lock: File,
+    access: Access,
+}
+
+/// Where and how a blob is stored.
+#[derive(Debug, Clone)]
+pub struct StoredBlob {
+    pub path: PathBuf,
+    pub codec: Codec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    /// Decide per blob from a content sample.
+    Auto,
+    None,
+}
+
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct GcReport {
+    pub snapshots_removed: u64,
+    pub objects_removed: u64,
+    pub bytes_removed: u64,
+    pub manifests_removed: u64,
+    pub objects_retained: u64,
+    pub temp_files_removed: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GcOptions {
+    /// Report what would be removed without removing anything.
+    pub dry_run: bool,
+    /// Keep only this many most recent unpinned, unreferenced snapshots.
+    pub keep_last: Option<usize>,
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct VerifyReport {
+    pub objects_checked: u64,
+    pub bytes_checked: u64,
+    pub corrupt: Vec<ObjectId>,
+    pub removed: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct StoreStats {
+    pub snapshots: u64,
+    pub objects: u64,
+    pub stored_bytes: u64,
+    pub manifests: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct HistoryEntry {
+    pub time: u64,
+    pub snapshot: ObjectId,
+    pub event: String,
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl Store {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Store> {
+        Self::open_with(root, Access::Shared, StoreOptions::default())
+    }
+
+    pub fn open_with(root: impl Into<PathBuf>, access: Access, opts: StoreOptions) -> Result<Store> {
+        let root = root.into();
+        for d in ["objects", "manifests", "snapshots", "refs", "pins", "transfers", "tmp"] {
+            let p = root.join(d);
+            fs::create_dir_all(&p).map_err(Error::io("create directory", &p))?;
+        }
+        let lock_path = root.join("lock");
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(Error::io("open", &lock_path))?;
+        let busy = || Error::Conflict(format!("store {} is in use by another operation", root.display()));
+        match (access, opts.wait) {
+            (Access::Shared, true) => lock.lock_shared().map_err(Error::io("lock", &lock_path))?,
+            (Access::Exclusive, true) => lock.lock().map_err(Error::io("lock", &lock_path))?,
+            (Access::Shared, false) => lock.try_lock_shared().map_err(|_| busy())?,
+            (Access::Exclusive, false) => lock.try_lock().map_err(|_| busy())?,
+        }
+        Ok(Store {
+            root,
+            opts,
+            _lock: lock,
+            access,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.opts.limits
+    }
+
+    pub fn durable(&self) -> bool {
+        self.opts.durable
+    }
+
+    fn blob_base(&self, id: &ObjectId) -> PathBuf {
+        let hex = id.to_hex();
+        self.root.join("objects").join(&hex[..2]).join(&hex[2..])
+    }
+
+    pub fn locate_blob(&self, id: &ObjectId) -> Option<StoredBlob> {
+        let raw = self.blob_base(id);
+        if raw.is_file() {
+            return Some(StoredBlob {
+                path: raw,
+                codec: Codec::Raw,
+            });
+        }
+        let zst = raw.with_extension("zst");
+        if zst.is_file() {
+            return Some(StoredBlob {
+                path: zst,
+                codec: Codec::Zstd,
+            });
+        }
+        None
+    }
+
+    pub fn has_blob(&self, id: &ObjectId) -> bool {
+        self.locate_blob(id).is_some()
+    }
+
+    /// Stores `data` under `id` unless already present. `id` must be the blob
+    /// identity of `data`; callers that did not compute it themselves must use
+    /// [`Store::put_blob_untrusted`]. Returns the number of bytes written.
+    pub fn put_blob(&self, id: &ObjectId, data: &[u8], compression: Compression) -> Result<u64> {
+        debug_assert_eq!(ObjectId::blob(data), *id);
+        if self.has_blob(id) {
+            return Ok(0);
+        }
+        let compressed = compression == Compression::Auto && codec::worth_compressing(data);
+        if compressed {
+            let enc = codec::encode(Codec::Zstd, data);
+            if enc.len() < data.len() {
+                self.publish(&self.blob_base(id).with_extension("zst"), &enc)?;
+                return Ok(enc.len() as u64);
+            }
+        }
+        self.publish(&self.blob_base(id), data)?;
+        Ok(data.len() as u64)
+    }
+
+    /// Verifies and stores bytes received from an untrusted source.
+    pub fn put_blob_untrusted(&self, id: &ObjectId, data: &[u8], compression: Compression) -> Result<u64> {
+        if ObjectId::blob(data) != *id {
+            return Err(Error::CorruptObject {
+                id: *id,
+                reason: "content does not match its identity".into(),
+            });
+        }
+        self.put_blob(id, data, compression)
+    }
+
+    /// Stores an already-encoded blob after decoding and verifying it. Zstd
+    /// payloads are kept as received to avoid recompression.
+    pub fn put_encoded_untrusted(&self, id: &ObjectId, codec: Codec, payload: &[u8], raw_len: u64) -> Result<u64> {
+        if raw_len > self.opts.limits.max_object_size {
+            return Err(Error::LimitExceeded(format!(
+                "object {id} declares {raw_len} bytes; limit is {}",
+                self.opts.limits.max_object_size
+            )));
+        }
+        let raw = codec::decode(codec, payload, raw_len as usize, *id)?;
+        if ObjectId::blob(&raw) != *id {
+            return Err(Error::CorruptObject {
+                id: *id,
+                reason: "content does not match its identity".into(),
+            });
+        }
+        if self.has_blob(id) {
+            return Ok(0);
+        }
+        match codec {
+            Codec::Zstd if payload.len() < raw.len() => {
+                self.publish(&self.blob_base(id).with_extension("zst"), payload)?;
+                Ok(payload.len() as u64)
+            }
+            _ => self.put_blob(id, &raw, Compression::Auto),
+        }
+    }
+
+    /// Reads and verifies a blob.
+    pub fn get_blob(&self, id: &ObjectId) -> Result<Vec<u8>> {
+        let loc = self.locate_blob(id).ok_or(Error::MissingObject(*id))?;
+        let payload = self.read_limited(&loc.path)?;
+        let data = match loc.codec {
+            Codec::Raw => payload,
+            c => {
+                let size = codec::zstd_content_size(&payload).ok_or_else(|| Error::CorruptObject {
+                    id: *id,
+                    reason: "zstd frame does not declare its size".into(),
+                })?;
+                if size > self.opts.limits.max_object_size {
+                    return Err(Error::CorruptObject {
+                        id: *id,
+                        reason: "declared size exceeds the object size limit".into(),
+                    });
+                }
+                codec::decode(c, &payload, size as usize, *id)?
+            }
+        };
+        if ObjectId::blob(&data) != *id {
+            return Err(Error::CorruptObject {
+                id: *id,
+                reason: "stored content does not match its identity".into(),
+            });
+        }
+        Ok(data)
+    }
+
+    /// Returns the stored representation of a blob without decoding it.
+    pub fn read_stored(&self, id: &ObjectId) -> Result<(Codec, Vec<u8>)> {
+        let loc = self.locate_blob(id).ok_or(Error::MissingObject(*id))?;
+        Ok((loc.codec, self.read_limited(&loc.path)?))
+    }
+
+    fn read_limited(&self, path: &Path) -> Result<Vec<u8>> {
+        let f = File::open(path).map_err(Error::io("open", path))?;
+        let limit = self.opts.limits.max_object_size + 1024;
+        let mut buf = Vec::new();
+        f.take(limit + 1)
+            .read_to_end(&mut buf)
+            .map_err(Error::io("read", path))?;
+        if buf.len() as u64 > limit {
+            return Err(Error::LimitExceeded(format!(
+                "{} exceeds the object size limit",
+                path.display()
+            )));
+        }
+        Ok(buf)
+    }
+
+    /// Removes a blob, for example after it failed verification.
+    pub fn remove_blob(&self, id: &ObjectId) -> Result<()> {
+        while let Some(loc) = self.locate_blob(id) {
+            fs::remove_file(&loc.path).map_err(Error::io("remove", &loc.path))?;
+        }
+        Ok(())
+    }
+
+    fn manifest_path(&self, id: &ObjectId) -> PathBuf {
+        self.root.join("manifests").join(format!("{}.zst", id.to_hex()))
+    }
+
+    pub fn has_manifest(&self, id: &ObjectId) -> bool {
+        self.manifest_path(id).is_file()
+    }
+
+    pub fn put_manifest(&self, manifest: &Manifest) -> Result<ObjectId> {
+        let bytes = manifest.encode();
+        let id = ObjectId::hash(crate::id::domain::MANIFEST, &bytes);
+        self.put_manifest_bytes(&id, &bytes)?;
+        Ok(id)
+    }
+
+    /// Stores canonical manifest bytes after validating them.
+    pub fn put_manifest_bytes(&self, id: &ObjectId, bytes: &[u8]) -> Result<Manifest> {
+        if ObjectId::hash(crate::id::domain::MANIFEST, bytes) != *id {
+            return Err(Error::CorruptObject {
+                id: *id,
+                reason: "manifest does not match its identity".into(),
+            });
+        }
+        let manifest = Manifest::decode(bytes, &self.opts.limits)?;
+        let path = self.manifest_path(id);
+        if !path.is_file() {
+            self.publish(&path, &codec::encode(Codec::Zstd, bytes))?;
+        }
+        Ok(manifest)
+    }
+
+    pub fn get_manifest_bytes(&self, id: &ObjectId) -> Result<Vec<u8>> {
+        let path = self.manifest_path(id);
+        let payload = match fs::read(&path) {
+            Ok(p) => p,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Error::MissingObject(*id)),
+            Err(e) => return Err(Error::io("read", &path)(e)),
+        };
+        let size = codec::zstd_content_size(&payload)
+            .filter(|&s| s <= self.opts.limits.max_manifest_bytes)
+            .ok_or_else(|| Error::CorruptObject {
+                id: *id,
+                reason: "invalid stored manifest frame".into(),
+            })?;
+        let bytes = codec::decode(Codec::Zstd, &payload, size as usize, *id)?;
+        if ObjectId::hash(crate::id::domain::MANIFEST, &bytes) != *id {
+            return Err(Error::CorruptObject {
+                id: *id,
+                reason: "stored manifest does not match its identity".into(),
+            });
+        }
+        Ok(bytes)
+    }
+
+    pub fn get_manifest(&self, id: &ObjectId) -> Result<Manifest> {
+        Manifest::decode(&self.get_manifest_bytes(id)?, &self.opts.limits)
+    }
+
+    fn descriptor_path(&self, snapshot: &ObjectId) -> PathBuf {
+        self.root
+            .join("snapshots")
+            .join(format!("{}.snap.json", snapshot.to_hex()))
+    }
+
+    /// Retains a snapshot. The manifest must already be stored.
+    pub fn put_descriptor(&self, d: &Descriptor) -> Result<()> {
+        let path = self.descriptor_path(&d.snapshot);
+        self.publish_replace(&path, d.to_json().as_bytes())
+    }
+
+    pub fn get_descriptor(&self, snapshot: &ObjectId) -> Result<Descriptor> {
+        let path = self.descriptor_path(snapshot);
+        match fs::read(&path) {
+            Ok(b) => Descriptor::from_json(&b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Error::SnapshotNotFound(snapshot.to_string())),
+            Err(e) => Err(Error::io("read", &path)(e)),
+        }
+    }
+
+    pub fn has_snapshot(&self, snapshot: &ObjectId) -> bool {
+        self.descriptor_path(snapshot).is_file()
+    }
+
+    pub fn list_snapshots(&self) -> Result<Vec<ObjectId>> {
+        let dir = self.root.join("snapshots");
+        let mut out = Vec::new();
+        for e in fs::read_dir(&dir).map_err(Error::io("read directory", &dir))? {
+            let e = e.map_err(Error::io("read directory", &dir))?;
+            if let Some(id) = e
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".snap.json"))
+                .and_then(ObjectId::from_hex)
+            {
+                out.push(id);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Stops retaining a snapshot. Its content is reclaimed by the next
+    /// garbage collection unless another snapshot references it.
+    pub fn remove_snapshot(&self, snapshot: &ObjectId) -> Result<()> {
+        if self.is_pinned(snapshot) {
+            return Err(Error::Conflict(format!(
+                "snapshot {snapshot} is pinned; unpin it first"
+            )));
+        }
+        let path = self.descriptor_path(snapshot);
+        fs::remove_file(&path).map_err(Error::io("remove", &path))
+    }
+
+    /// Resolves a reference name, a full identity or an unambiguous hex
+    /// prefix of at least 8 digits to a retained snapshot.
+    pub fn resolve(&self, spec: &str) -> Result<ObjectId> {
+        if let Ok(id) = spec.parse::<ObjectId>() {
+            return Ok(id);
+        }
+        if let Some(id) = self.get_ref(spec)? {
+            return Ok(id);
+        }
+        let prefix = spec.strip_prefix("b3:").unwrap_or(spec);
+        if prefix.len() >= 8 && prefix.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            let matches: Vec<_> = self
+                .list_snapshots()?
+                .into_iter()
+                .filter(|id| id.to_hex().starts_with(prefix))
+                .collect();
+            match matches.len() {
+                1 => return Ok(matches[0]),
+                0 => {}
+                _ => return Err(Error::InvalidArgument(format!("snapshot prefix {spec:?} is ambiguous"))),
+            }
+        }
+        Err(Error::SnapshotNotFound(spec.to_string()))
+    }
+
+    pub fn set_ref(&self, name: &str, snapshot: &ObjectId) -> Result<()> {
+        validate_ref_name(name)?;
+        self.publish_replace(&self.root.join("refs").join(name), format!("{snapshot}\n").as_bytes())
+    }
+
+    pub fn get_ref(&self, name: &str) -> Result<Option<ObjectId>> {
+        if validate_ref_name(name).is_err() {
+            return Ok(None);
+        }
+        let path = self.root.join("refs").join(name);
+        match fs::read_to_string(&path) {
+            Ok(s) => s
+                .trim()
+                .parse()
+                .map(Some)
+                .map_err(|_| Error::InvalidArgument(format!("reference {name} is malformed"))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::io("read", &path)(e)),
+        }
+    }
+
+    pub fn delete_ref(&self, name: &str) -> Result<()> {
+        validate_ref_name(name)?;
+        let path = self.root.join("refs").join(name);
+        fs::remove_file(&path).map_err(Error::io("remove", &path))
+    }
+
+    pub fn list_refs(&self) -> Result<Vec<(String, ObjectId)>> {
+        let dir = self.root.join("refs");
+        let mut out = Vec::new();
+        for e in fs::read_dir(&dir).map_err(Error::io("read directory", &dir))? {
+            let e = e.map_err(Error::io("read directory", &dir))?;
+            if let Some(name) = e.file_name().to_str()
+                && let Some(id) = self.get_ref(name)?
+            {
+                out.push((name.to_string(), id));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    pub fn pin(&self, snapshot: &ObjectId) -> Result<()> {
+        if !self.has_snapshot(snapshot) {
+            return Err(Error::SnapshotNotFound(snapshot.to_string()));
+        }
+        self.publish_replace(&self.root.join("pins").join(snapshot.to_hex()), b"")
+    }
+
+    pub fn unpin(&self, snapshot: &ObjectId) -> Result<()> {
+        let path = self.root.join("pins").join(snapshot.to_hex());
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::io("remove", &path)(e)),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn is_pinned(&self, snapshot: &ObjectId) -> bool {
+        self.root.join("pins").join(snapshot.to_hex()).is_file()
+    }
+
+    fn pinned(&self) -> Result<HashSet<ObjectId>> {
+        list_hex_dir(&self.root.join("pins"))
+    }
+
+    /// Records that a transfer of `manifest` is in progress, protecting the
+    /// content received so far from garbage collection.
+    pub fn begin_transfer(&self, manifest: &ObjectId) -> Result<()> {
+        self.publish_replace(&self.root.join("transfers").join(manifest.to_hex()), b"")
+    }
+
+    pub fn end_transfer(&self, manifest: &ObjectId) -> Result<()> {
+        let path = self.root.join("transfers").join(manifest.to_hex());
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::io("remove", &path)(e)),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn record_history(&self, snapshot: &ObjectId, event: &str) -> Result<()> {
+        let entry = HistoryEntry {
+            time: now_secs(),
+            snapshot: *snapshot,
+            event: event.to_string(),
+        };
+        let mut line = serde_json::to_string(&entry).expect("history entry serializes");
+        line.push('\n');
+        let path = self.root.join("history.jsonl");
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(Error::io("open", &path))?;
+        f.write_all(line.as_bytes()).map_err(Error::io("write", &path))
+    }
+
+    pub fn history(&self) -> Result<Vec<HistoryEntry>> {
+        let path = self.root.join("history.jsonl");
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(Error::io("read", &path)(e)),
+        };
+        // A torn final line after a crash is ignored rather than fatal.
+        Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+    }
+
+    /// Writes `data` to `dest` atomically. If `dest` already exists the new
+    /// copy is discarded: content-addressed files are immutable.
+    fn publish(&self, dest: &Path, data: &[u8]) -> Result<()> {
+        let tmp = self.write_temp(data)?;
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
+        }
+        match fs::rename(&tmp, dest) {
+            Ok(()) => Ok(()),
+            Err(_) if dest.is_file() => {
+                let _ = fs::remove_file(&tmp);
+                Ok(())
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(Error::io("rename", dest)(e))
+            }
+        }
+    }
+
+    /// Atomically replaces a mutable metadata file.
+    fn publish_replace(&self, dest: &Path, data: &[u8]) -> Result<()> {
+        let tmp = self.write_temp(data)?;
+        fs::rename(&tmp, dest).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            Error::io("rename", dest)(e)
+        })?;
+        if self.opts.durable
+            && let Some(parent) = dest.parent()
+        {
+            sync_dir(parent)?;
+        }
+        Ok(())
+    }
+
+    fn write_temp(&self, data: &[u8]) -> Result<PathBuf> {
+        let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let tmp = self
+            .root
+            .join("tmp")
+            .join(format!("{}-{n}-{nanos}", std::process::id()));
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(Error::io("create", &tmp))?;
+        let res = f
+            .write_all(data)
+            .and_then(|_| if self.opts.durable { f.sync_data() } else { Ok(()) });
+        if let Err(e) = res {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(Error::io("write", &tmp)(e));
+        }
+        Ok(tmp)
+    }
+
+    /// Makes previously published objects durable before a snapshot that
+    /// references them is recorded: syncs every object fan-out directory.
+    pub fn sync_object_dirs(&self) -> Result<()> {
+        if !self.opts.durable {
+            return Ok(());
+        }
+        let objects = self.root.join("objects");
+        let dirs: Vec<PathBuf> = fs::read_dir(&objects)
+            .map_err(Error::io("read directory", &objects))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        dirs.par_iter().try_for_each(|d| sync_dir(d))?;
+        sync_dir(&objects)?;
+        sync_dir(&self.root.join("manifests"))
+    }
+
+    pub fn stats(&self) -> Result<StoreStats> {
+        let mut s = StoreStats {
+            snapshots: self.list_snapshots()?.len() as u64,
+            ..Default::default()
+        };
+        self.for_each_object(|_, _, size| {
+            s.objects += 1;
+            s.stored_bytes += size;
+        })?;
+        s.manifests = list_hex_dir_suffix(&self.root.join("manifests"), ".zst")?.len() as u64;
+        Ok(s)
+    }
+
+    fn for_each_object(&self, mut f: impl FnMut(ObjectId, PathBuf, u64)) -> Result<()> {
+        let objects = self.root.join("objects");
+        for fan in fs::read_dir(&objects).map_err(Error::io("read directory", &objects))? {
+            let fan = fan.map_err(Error::io("read directory", &objects))?;
+            let prefix = fan.file_name().to_string_lossy().into_owned();
+            if prefix.len() != 2 {
+                continue;
+            }
+            let dir = fan.path();
+            for e in fs::read_dir(&dir).map_err(Error::io("read directory", &dir))? {
+                let e = e.map_err(Error::io("read directory", &dir))?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                let stem = name.strip_suffix(".zst").unwrap_or(&name);
+                if let Some(id) = ObjectId::from_hex(&format!("{prefix}{stem}")) {
+                    let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    f(id, e.path(), size);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Verifies every stored blob and manifest. With `repair`, damaged
+    /// objects are removed so that they can be fetched again from a trusted
+    /// source.
+    pub fn verify_all(&self, repair: bool) -> Result<VerifyReport> {
+        let mut ids = Vec::new();
+        self.for_each_object(|id, _, size| ids.push((id, size)))?;
+        let results: Vec<(ObjectId, u64, bool)> = ids
+            .par_iter()
+            .map(|(id, size)| (*id, *size, self.get_blob(id).is_ok()))
+            .collect();
+        let mut report = VerifyReport::default();
+        for (id, size, ok) in results {
+            report.objects_checked += 1;
+            report.bytes_checked += size;
+            if !ok {
+                report.corrupt.push(id);
+            }
+        }
+        for m in list_hex_dir_suffix(&self.root.join("manifests"), ".zst")? {
+            report.objects_checked += 1;
+            if self.get_manifest_bytes(&m).is_err() {
+                report.corrupt.push(m);
+                if repair {
+                    let p = self.manifest_path(&m);
+                    fs::remove_file(&p).map_err(Error::io("remove", &p))?;
+                    report.removed += 1;
+                }
+            }
+        }
+        if repair {
+            for id in &report.corrupt {
+                if self.has_blob(id) {
+                    self.remove_blob(id)?;
+                    report.removed += 1;
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// Removes unreferenced content. Requires exclusive access, so it cannot
+    /// race with packing, transfers or restores using the same store.
+    pub fn gc(&self, opts: GcOptions) -> Result<GcReport> {
+        if self.access != Access::Exclusive {
+            return Err(Error::InvalidArgument(
+                "garbage collection requires exclusive store access".into(),
+            ));
+        }
+        let mut report = GcReport::default();
+        let pinned = self.pinned()?;
+        let referenced: HashSet<ObjectId> = self.list_refs()?.into_iter().map(|(_, id)| id).collect();
+        let mut snapshots = self.list_snapshots()?;
+
+        if let Some(keep) = opts.keep_last {
+            let mut last_seen: HashMap<ObjectId, u64> = HashMap::new();
+            for (i, h) in self.history()?.into_iter().enumerate() {
+                last_seen.insert(h.snapshot, i as u64 + 1);
+            }
+            let mut candidates: Vec<ObjectId> = snapshots
+                .iter()
+                .copied()
+                .filter(|s| !pinned.contains(s) && !referenced.contains(s))
+                .collect();
+            candidates.sort_by_key(|s| std::cmp::Reverse(last_seen.get(s).copied().unwrap_or(0)));
+            for s in candidates.into_iter().skip(keep) {
+                if !opts.dry_run {
+                    let p = self.descriptor_path(&s);
+                    fs::remove_file(&p).map_err(Error::io("remove", &p))?;
+                }
+                snapshots.retain(|x| *x != s);
+                report.snapshots_removed += 1;
+            }
+        }
+
+        let mut live_manifests: HashSet<ObjectId> = HashSet::new();
+        for s in &snapshots {
+            live_manifests.insert(self.get_descriptor(s)?.manifest);
+        }
+        live_manifests.extend(list_hex_dir(&self.root.join("transfers"))?);
+
+        let mut live_blobs: HashSet<ObjectId> = HashSet::new();
+        for m in &live_manifests {
+            match self.get_manifest(m) {
+                Ok(manifest) => live_blobs.extend(manifest.unique_blobs().into_iter().map(|(id, _)| id)),
+                // A retained snapshot whose manifest is missing or damaged keeps
+                // nothing alive; refuse to continue rather than reclaim content
+                // that a repaired manifest would need.
+                Err(e) => {
+                    return Err(Error::Conflict(format!(
+                        "cannot read manifest {m} of a retained snapshot ({e}); run `websnap cache verify` first"
+                    )));
+                }
+            }
+        }
+
+        let mut dead = Vec::new();
+        self.for_each_object(|id, path, size| {
+            if live_blobs.contains(&id) {
+                report.objects_retained += 1;
+            } else {
+                dead.push(path);
+                report.objects_removed += 1;
+                report.bytes_removed += size;
+            }
+        })?;
+        for m in list_hex_dir_suffix(&self.root.join("manifests"), ".zst")? {
+            if !live_manifests.contains(&m) {
+                report.manifests_removed += 1;
+                dead.push(self.manifest_path(&m));
+            }
+        }
+        let tmp = self.root.join("tmp");
+        for e in fs::read_dir(&tmp).map_err(Error::io("read directory", &tmp))? {
+            let e = e.map_err(Error::io("read directory", &tmp))?;
+            report.temp_files_removed += 1;
+            dead.push(e.path());
+        }
+        if !opts.dry_run {
+            for p in dead {
+                match fs::remove_file(&p) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Error::io("remove", &p)(e)),
+                    _ => {}
+                }
+            }
+        }
+        Ok(report)
+    }
+}
+
+pub fn validate_ref_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "reference name {name:?} must be 1-128 characters of [A-Za-z0-9._-] and not start with '.'"
+        )))
+    }
+}
+
+fn list_hex_dir(dir: &Path) -> Result<HashSet<ObjectId>> {
+    Ok(list_hex_dir_suffix(dir, "")?.into_iter().collect())
+}
+
+fn list_hex_dir_suffix(dir: &Path, suffix: &str) -> Result<Vec<ObjectId>> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).map_err(Error::io("read directory", dir))? {
+        let e = e.map_err(Error::io("read directory", dir))?;
+        if let Some(id) = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_suffix(suffix))
+            .and_then(ObjectId::from_hex)
+        {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(dir)
+            .and_then(|f| f.sync_all())
+            .map_err(Error::io("sync directory", dir))
+    }
+    #[cfg(not(unix))]
+    {
+        // Directory handles cannot be synced on Windows; NTFS journals
+        // metadata updates such as renames.
+        let _ = dir;
+        Ok(())
+    }
+}
+
+pub(crate) fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}

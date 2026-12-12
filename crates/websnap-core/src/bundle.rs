@@ -1,0 +1,495 @@
+//! Portable snapshots (`.snap`) and incremental bundles (`.snap.delta`).
+//!
+//! Both use one container format: a fixed header, object payloads in their
+//! stored encoding, a canonical CBOR index and a fixed trailer. The index is
+//! at the end so bundles can be written in one streaming pass, and read with
+//! random access: a bundle published on a static HTTP server can be fetched
+//! selectively with range requests. See `spec/snapshot.md`.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::Mutex;
+
+use crate::cbor::{self, MapReader, Value};
+use crate::codec::{self, Codec};
+use crate::descriptor::Descriptor;
+use crate::id::{ObjectId, domain};
+use crate::manifest::Manifest;
+use crate::store::Store;
+use crate::{Error, Limits, Result};
+
+pub const MAGIC: [u8; 8] = [0x89, b'W', b'S', b'N', b'P', 0x0d, 0x0a, 0x1a];
+pub const END_MAGIC: [u8; 8] = *b"WSNPEND\0";
+pub const VERSION: u32 = 1;
+pub const HEADER_LEN: u64 = 16;
+pub const TRAILER_LEN: u64 = 56;
+const FLAG_COMPLETE: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ObjectKind {
+    Blob = 0,
+    Manifest = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub kind: ObjectKind,
+    pub id: ObjectId,
+    pub codec: Codec,
+    pub offset: u64,
+    pub len: u64,
+    pub raw_len: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Index {
+    pub descriptor: Descriptor,
+    /// Snapshots whose content an incremental bundle omits.
+    pub bases: Vec<ObjectId>,
+    pub complete: bool,
+    pub entries: Vec<IndexEntry>,
+}
+
+impl Index {
+    fn encode(&self) -> Vec<u8> {
+        let objects = self
+            .entries
+            .iter()
+            .map(|e| {
+                Value::Array(vec![
+                    Value::Uint(e.kind as u64),
+                    Value::Bytes(e.id.0.to_vec()),
+                    Value::Uint(e.codec as u64),
+                    Value::Uint(e.offset),
+                    Value::Uint(e.len),
+                    Value::Uint(e.raw_len),
+                ])
+            })
+            .collect();
+        cbor::encode(&Value::Map(vec![
+            (0, Value::Text(self.descriptor.to_json())),
+            (1, Value::Bool(self.complete)),
+            (
+                2,
+                Value::Array(self.bases.iter().map(|b| Value::Bytes(b.0.to_vec())).collect()),
+            ),
+            (3, Value::Array(objects)),
+        ]))
+    }
+
+    fn decode(bytes: &[u8], data_end: u64, limits: &Limits) -> Result<Index> {
+        let bad = |e: cbor::DecodeError| Error::InvalidBundle(format!("index: {}", e.0));
+        let mut m = MapReader::new(cbor::decode(bytes).map_err(bad)?).map_err(bad)?;
+        let descriptor = Descriptor::from_json(m.required(0).and_then(Value::into_text).map_err(bad)?.as_bytes())?;
+        let complete = m.required(1).and_then(|v| v.as_bool()).map_err(bad)?;
+        let id = |v: Value| -> Result<ObjectId> {
+            ObjectId::from_slice(&v.into_bytes().map_err(bad)?)
+                .ok_or_else(|| Error::InvalidBundle("identity must be 32 bytes".into()))
+        };
+        let bases = m
+            .required(2)
+            .and_then(Value::into_array)
+            .map_err(bad)?
+            .into_iter()
+            .map(id)
+            .collect::<Result<Vec<_>>>()?;
+        let mut entries = Vec::new();
+        for item in m.required(3).and_then(Value::into_array).map_err(bad)? {
+            let f = item.into_array().map_err(bad)?;
+            if f.len() != 6 {
+                return Err(Error::InvalidBundle("index entry must have 6 fields".into()));
+            }
+            let mut f = f.into_iter();
+            let kind = match f.next().unwrap().as_uint().map_err(bad)? {
+                0 => ObjectKind::Blob,
+                1 => ObjectKind::Manifest,
+                k => return Err(Error::InvalidBundle(format!("unknown object kind {k}"))),
+            };
+            let oid = id(f.next().unwrap())?;
+            let codec = u8::try_from(f.next().unwrap().as_uint().map_err(bad)?)
+                .ok()
+                .and_then(Codec::from_u8)
+                .ok_or_else(|| Error::InvalidBundle("unknown codec".into()))?;
+            let offset = f.next().unwrap().as_uint().map_err(bad)?;
+            let len = f.next().unwrap().as_uint().map_err(bad)?;
+            let raw_len = f.next().unwrap().as_uint().map_err(bad)?;
+            let max = match kind {
+                ObjectKind::Blob => limits.max_object_size,
+                ObjectKind::Manifest => limits.max_manifest_bytes,
+            };
+            if raw_len > max || len > max + 1024 {
+                return Err(Error::LimitExceeded(format!(
+                    "bundle object {oid} exceeds the size limit"
+                )));
+            }
+            if offset < HEADER_LEN || offset.checked_add(len).is_none_or(|end| end > data_end) {
+                return Err(Error::InvalidBundle(format!(
+                    "object {oid} lies outside the data section"
+                )));
+            }
+            let e = IndexEntry {
+                kind,
+                id: oid,
+                codec,
+                offset,
+                len,
+                raw_len,
+            };
+            if entries
+                .last()
+                .is_some_and(|p: &IndexEntry| (p.kind, p.id) >= (e.kind, e.id))
+            {
+                return Err(Error::InvalidBundle("index entries are not sorted and unique".into()));
+            }
+            entries.push(e);
+        }
+        m.finish().map_err(bad)?;
+        if entries.len() as u64 > limits.max_entries * 2 + 16 {
+            return Err(Error::LimitExceeded("bundle index has too many objects".into()));
+        }
+        if !entries
+            .iter()
+            .any(|e| e.kind == ObjectKind::Manifest && e.id == descriptor.manifest)
+        {
+            return Err(Error::InvalidBundle("bundle does not contain its manifest".into()));
+        }
+        Ok(Index {
+            descriptor,
+            bases,
+            complete,
+            entries,
+        })
+    }
+
+    pub fn find(&self, kind: ObjectKind, id: &ObjectId) -> Option<&IndexEntry> {
+        self.entries
+            .binary_search_by(|e| (e.kind, e.id).cmp(&(kind, *id)))
+            .ok()
+            .map(|i| &self.entries[i])
+    }
+}
+
+/// Random-access byte source for reading bundles from files or remote
+/// servers.
+pub trait RangeSource: Send + Sync {
+    /// Total size of the source in bytes.
+    fn size(&self) -> Result<u64>;
+    fn read_at(&self, offset: u64, len: u64) -> Result<Vec<u8>>;
+    /// Reads several ranges. Implementations may coalesce them.
+    fn read_ranges(&self, ranges: &[(u64, u64)]) -> Result<Vec<Vec<u8>>> {
+        ranges.iter().map(|&(o, l)| self.read_at(o, l)).collect()
+    }
+}
+
+pub struct FileSource {
+    file: Mutex<File>,
+    path: std::path::PathBuf,
+}
+
+impl FileSource {
+    pub fn open(path: &Path) -> Result<FileSource> {
+        Ok(FileSource {
+            file: Mutex::new(File::open(path).map_err(Error::io("open", path))?),
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+impl RangeSource for FileSource {
+    fn size(&self) -> Result<u64> {
+        let f = self.file.lock().unwrap();
+        f.metadata()
+            .map(|m| m.len())
+            .map_err(Error::io("read metadata", &self.path))
+    }
+    fn read_at(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        let mut f = self.file.lock().unwrap();
+        f.seek(SeekFrom::Start(offset)).map_err(Error::io("seek", &self.path))?;
+        let mut buf = vec![0u8; usize::try_from(len).map_err(|_| Error::LimitExceeded("range too large".into()))?];
+        f.read_exact(&mut buf).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                Error::InvalidBundle(format!("{} is truncated", self.path.display()))
+            } else {
+                Error::io("read", &self.path)(e)
+            }
+        })?;
+        Ok(buf)
+    }
+}
+
+pub struct BundleReader<S: RangeSource> {
+    source: S,
+    pub index: Index,
+    limits: Limits,
+}
+
+impl BundleReader<FileSource> {
+    pub fn open(path: &Path, limits: &Limits) -> Result<Self> {
+        BundleReader::new(FileSource::open(path)?, limits)
+    }
+}
+
+impl<S: RangeSource> BundleReader<S> {
+    pub fn new(source: S, limits: &Limits) -> Result<Self> {
+        let total = source.size()?;
+        if total < HEADER_LEN + TRAILER_LEN {
+            return Err(Error::InvalidBundle("file is too short to be a snapshot bundle".into()));
+        }
+        let head = source.read_at(0, HEADER_LEN)?;
+        if head[..8] != MAGIC {
+            return Err(Error::InvalidBundle("not a WebSnap bundle (bad magic)".into()));
+        }
+        let version = u32::from_le_bytes(head[8..12].try_into().unwrap());
+        if version != VERSION {
+            return Err(Error::Unsupported(format!("bundle version {version}")));
+        }
+        let flags = u32::from_le_bytes(head[12..16].try_into().unwrap());
+        if flags & !FLAG_COMPLETE != 0 {
+            return Err(Error::Unsupported(format!("bundle flags {flags:#x}")));
+        }
+        let trailer = source.read_at(total - TRAILER_LEN, TRAILER_LEN)?;
+        if trailer[48..] != END_MAGIC {
+            return Err(Error::InvalidBundle(
+                "bundle is truncated or damaged (bad trailer)".into(),
+            ));
+        }
+        let index_off = u64::from_le_bytes(trailer[0..8].try_into().unwrap());
+        let index_len = u64::from_le_bytes(trailer[8..16].try_into().unwrap());
+        if index_len > limits.max_manifest_bytes
+            || index_off < HEADER_LEN
+            || index_off.checked_add(index_len) != Some(total - TRAILER_LEN)
+        {
+            return Err(Error::InvalidBundle("index location is invalid".into()));
+        }
+        let index_bytes = source.read_at(index_off, index_len)?;
+        if ObjectId::hash(domain::PACK_INDEX, &index_bytes).0[..] != trailer[16..48] {
+            return Err(Error::InvalidBundle("index checksum mismatch".into()));
+        }
+        let index = Index::decode(&index_bytes, index_off, limits)?;
+        if index.complete != (flags & FLAG_COMPLETE != 0) {
+            return Err(Error::InvalidBundle(
+                "header and index disagree about completeness".into(),
+            ));
+        }
+        Ok(BundleReader {
+            source,
+            index,
+            limits: limits.clone(),
+        })
+    }
+
+    pub fn source(&self) -> &S {
+        &self.source
+    }
+
+    /// Reads and verifies the manifest.
+    pub fn manifest_bytes(&self) -> Result<Vec<u8>> {
+        let id = self.index.descriptor.manifest;
+        let e = *self.index.find(ObjectKind::Manifest, &id).expect("index validated");
+        let payload = self.source.read_at(e.offset, e.len)?;
+        let raw = codec::decode(e.codec, &payload, e.raw_len as usize, id)?;
+        if ObjectId::hash(domain::MANIFEST, &raw) != id {
+            return Err(Error::CorruptObject {
+                id,
+                reason: "bundled manifest does not match its identity".into(),
+            });
+        }
+        Ok(raw)
+    }
+
+    pub fn manifest(&self) -> Result<Manifest> {
+        let m = Manifest::decode(&self.manifest_bytes()?, &self.limits)?;
+        self.index.descriptor.check_manifest(&m)?;
+        Ok(m)
+    }
+
+    /// Imports the bundle into `store` and retains its snapshot. Objects
+    /// already present are skipped; every imported object is verified.
+    /// Fails with [`Error::MissingObject`] when an incremental bundle's base
+    /// content is not available, after keeping what was imported.
+    pub fn import(&self, store: &Store) -> Result<ImportReport> {
+        let manifest_bytes = self.manifest_bytes()?;
+        let manifest = store.put_manifest_bytes(&self.index.descriptor.manifest, &manifest_bytes)?;
+        self.index.descriptor.check_manifest(&manifest)?;
+        let mut report = ImportReport {
+            snapshot: self.index.descriptor.snapshot,
+            ..Default::default()
+        };
+        let wanted: Vec<IndexEntry> = self
+            .index
+            .entries
+            .iter()
+            .filter(|e| e.kind == ObjectKind::Blob && !store.has_blob(&e.id))
+            .copied()
+            .collect();
+        for batch in coalesce(&wanted, 8 << 20) {
+            let start = batch[0].offset;
+            let end = batch.last().map(|e| e.offset + e.len).unwrap();
+            let data = self.source.read_at(start, end - start)?;
+            for e in batch {
+                let p = &data[(e.offset - start) as usize..(e.offset - start + e.len) as usize];
+                report.stored_bytes += store.put_encoded_untrusted(&e.id, e.codec, p, e.raw_len)?;
+                report.objects += 1;
+            }
+        }
+        let missing: Vec<ObjectId> = manifest
+            .unique_blobs()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| !store.has_blob(id))
+            .collect();
+        if let Some(first) = missing.first() {
+            return Err(Error::MissingObject(*first));
+        }
+        store.sync_object_dirs()?;
+        store.put_descriptor(&self.index.descriptor)?;
+        store.record_history(&report.snapshot, "import")?;
+        Ok(report)
+    }
+}
+
+/// Groups entries sorted by offset into batches of adjacent ranges.
+pub(crate) fn coalesce(entries: &[IndexEntry], max_batch: u64) -> Vec<Vec<IndexEntry>> {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by_key(|e| e.offset);
+    let mut out: Vec<Vec<IndexEntry>> = Vec::new();
+    for e in sorted {
+        if let Some(last) = out.last_mut() {
+            let first = last[0].offset;
+            let prev = last.last().unwrap();
+            if e.offset == prev.offset + prev.len && e.offset + e.len - first <= max_batch {
+                last.push(e);
+                continue;
+            }
+        }
+        out.push(vec![e]);
+    }
+    out
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ImportReport {
+    pub snapshot: ObjectId,
+    pub objects: u64,
+    pub stored_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ExportReport {
+    pub snapshot: Option<ObjectId>,
+    pub objects: u64,
+    pub omitted_objects: u64,
+    pub bytes: u64,
+    pub complete: bool,
+}
+
+/// Writes a bundle for `snapshot`. With `bases`, content referenced by any of
+/// those snapshots is omitted, producing an incremental bundle that applies
+/// on top of any destination holding that content, regardless of order.
+pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path) -> Result<ExportReport> {
+    let desc = store.get_descriptor(snapshot)?;
+    let manifest_bytes = store.get_manifest_bytes(&desc.manifest)?;
+    let manifest = Manifest::decode(&manifest_bytes, store.limits())?;
+    let mut omit: HashSet<ObjectId> = HashSet::new();
+    for b in bases {
+        let bd = store.get_descriptor(b)?;
+        omit.extend(
+            store
+                .get_manifest(&bd.manifest)?
+                .unique_blobs()
+                .into_iter()
+                .map(|(id, _)| id),
+        );
+    }
+    let blobs: Vec<(ObjectId, u64)> = manifest.unique_blobs();
+    let mut report = ExportReport {
+        snapshot: Some(*snapshot),
+        complete: bases.is_empty(),
+        ..Default::default()
+    };
+
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let tmp = parent.join(format!(
+        ".{}.websnap-tmp-{}",
+        out.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id()
+    ));
+    let result = (|| -> Result<()> {
+        let file = File::create(&tmp).map_err(Error::io("create", &tmp))?;
+        let mut w = BufWriter::with_capacity(1 << 20, file);
+        let wr = |w: &mut BufWriter<File>, b: &[u8]| w.write_all(b).map_err(Error::io("write", &tmp));
+        wr(&mut w, &MAGIC)?;
+        wr(&mut w, &VERSION.to_le_bytes())?;
+        wr(&mut w, &(if report.complete { FLAG_COMPLETE } else { 0 }).to_le_bytes())?;
+        let mut offset = HEADER_LEN;
+        let mut entries = Vec::new();
+        let mfp = codec::encode(Codec::Zstd, &manifest_bytes);
+        wr(&mut w, &mfp)?;
+        entries.push(IndexEntry {
+            kind: ObjectKind::Manifest,
+            id: desc.manifest,
+            codec: Codec::Zstd,
+            offset,
+            len: mfp.len() as u64,
+            raw_len: manifest_bytes.len() as u64,
+        });
+        offset += mfp.len() as u64;
+        // Blobs follow manifest order so that a sequential reader restores
+        // files front to back.
+        for (id, raw_len) in &blobs {
+            if omit.contains(id) {
+                report.omitted_objects += 1;
+                continue;
+            }
+            let (codec, payload) = store.read_stored(id)?;
+            wr(&mut w, &payload)?;
+            entries.push(IndexEntry {
+                kind: ObjectKind::Blob,
+                id: *id,
+                codec,
+                offset,
+                len: payload.len() as u64,
+                raw_len: *raw_len,
+            });
+            offset += payload.len() as u64;
+            report.objects += 1;
+        }
+        entries.sort_by_key(|e| (e.kind, e.id));
+        let index = Index {
+            descriptor: desc.clone(),
+            bases: bases.to_vec(),
+            complete: report.complete,
+            entries,
+        }
+        .encode();
+        wr(&mut w, &index)?;
+        wr(&mut w, &offset.to_le_bytes())?;
+        wr(&mut w, &(index.len() as u64).to_le_bytes())?;
+        wr(&mut w, ObjectId::hash(domain::PACK_INDEX, &index).as_bytes())?;
+        wr(&mut w, &END_MAGIC)?;
+        let file = w.into_inner().map_err(|e| Error::io("write", &tmp)(e.into_error()))?;
+        if store.durable() {
+            file.sync_all().map_err(Error::io("sync", &tmp))?;
+        }
+        report.bytes = offset + index.len() as u64 + TRAILER_LEN;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, out).map_err(Error::io("rename", out))?;
+    Ok(report)
+}
+
+/// Blob sizes by identity, for reports.
+pub fn blob_lengths(m: &Manifest) -> HashMap<ObjectId, u64> {
+    m.unique_blobs().into_iter().collect()
+}

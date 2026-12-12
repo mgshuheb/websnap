@@ -1,0 +1,408 @@
+mod common;
+
+use std::fs;
+
+use common::*;
+use websnap_core::bundle::{self, BundleReader};
+use websnap_core::store::GcOptions;
+use websnap_core::{Error, ErrorKind, PackOptions, RestoreOptions, create_snapshot, restore};
+
+#[test]
+fn restore_of_pack_is_identity() {
+    let t = TempDir::new("roundtrip");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    write(&src, "bin/run", b"#!/bin/sh\necho hi\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(src.join("bin/run"), fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("../index.html", src.join("assets/index-link")).unwrap();
+        // Non-UTF-8 file name.
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(src.join(std::ffi::OsStr::from_bytes(b"latin1-\xe9.txt")), b"x").unwrap();
+    }
+    write(&src, "unicode/日本語 ファイル.txt", "ü".as_bytes());
+    let big = noise(5 << 20, 3);
+    write(&src, "big.bin", &big);
+
+    let store = store_at(&t.join("store"));
+    let (m, report) = create_snapshot(&store, &src, &PackOptions::default()).unwrap();
+    assert_eq!(report.reused_bytes, 0);
+    let out = t.join("out");
+    restore(&store, &m, &out, &RestoreOptions::default()).unwrap();
+    assert_eq!(scan_id(&out), m.snapshot_id());
+    assert_eq!(fs::read(out.join("big.bin")).unwrap(), big);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(out.join("bin/run")).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::read_link(out.join("assets/index-link")).unwrap().to_str(),
+            Some("../index.html")
+        );
+    }
+    assert!(out.join("assets/emptydir").is_dir());
+    assert_eq!(fs::read(out.join("assets/empty.txt")).unwrap(), b"");
+}
+
+#[test]
+fn identity_is_deterministic_and_independent_of_mtime_and_store() {
+    let t = TempDir::new("determinism");
+    let (a, b) = (t.join("a"), t.join("b"));
+    sample_app(&a, 1);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    sample_app(&b, 1);
+    let s1 = store_at(&t.join("s1"));
+    let s2 = store_at(&t.join("s2"));
+    let (m1, _) = create_snapshot(&s1, &a, &PackOptions::default()).unwrap();
+    let (m2, r2) = create_snapshot(&s2, &b, &PackOptions::default()).unwrap();
+    assert_eq!(m1.snapshot_id(), m2.snapshot_id());
+    assert_eq!(m1.id(), m2.id());
+    assert_eq!(m1.encode(), m2.encode());
+    // Repacking into a warm store stores nothing new.
+    let (_, r3) = create_snapshot(&s2, &a, &PackOptions::default()).unwrap();
+    assert_eq!(r3.new_blobs, 0);
+    assert_eq!(r3.reused_bytes, r2.bytes);
+}
+
+#[test]
+fn small_change_reuses_most_content() {
+    let t = TempDir::new("reuse");
+    let store = store_at(&t.join("store"));
+    sample_app(&t.join("v1"), 1);
+    sample_app(&t.join("v2"), 2);
+    let (_, r1) = create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap();
+    let (_, r2) = create_snapshot(&store, &t.join("v2"), &PackOptions::default()).unwrap();
+    assert!(r2.reused_bytes as f64 > r1.bytes as f64 * 0.8, "{r2:?}");
+    assert!(r2.new_blobs <= 3, "{r2:?}");
+}
+
+#[test]
+fn corruption_is_detected_and_repairable() {
+    let t = TempDir::new("corrupt");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    let store = store_at(&t.join("store"));
+    let (m, _) = create_snapshot(&store, &src, &PackOptions::default()).unwrap();
+    let portable = t.join("app.snap");
+    bundle::export(&store, &m.snapshot_id(), &[], &portable).unwrap();
+
+    // Damage one stored object in place.
+    let (victim, _) = m.unique_blobs()[1];
+    let loc = store.locate_blob(&victim).unwrap();
+    let mut bytes = fs::read(&loc.path).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xff;
+    fs::write(&loc.path, &bytes).unwrap();
+
+    let err = restore(&store, &m, &t.join("out"), &RestoreOptions::default()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Integrity, "{err}");
+    assert!(!t.join("out").exists(), "no partial output may be published");
+    let staging_left = fs::read_dir(t.path())
+        .unwrap()
+        .any(|e| e.unwrap().file_name().to_string_lossy().contains("staging"));
+    assert!(!staging_left);
+
+    let report = store.verify_all(true).unwrap();
+    assert_eq!(report.corrupt, vec![victim]);
+    assert!(!store.has_blob(&victim));
+    // Recover from an authorized source.
+    BundleReader::open(&portable, store.limits())
+        .unwrap()
+        .import(&store)
+        .unwrap();
+    restore(&store, &m, &t.join("out"), &RestoreOptions::default()).unwrap();
+    assert_eq!(scan_id(&t.join("out")), m.snapshot_id());
+}
+
+#[test]
+fn failed_replace_keeps_previous_artifact() {
+    let t = TempDir::new("atomic");
+    let store = store_at(&t.join("store"));
+    sample_app(&t.join("v1"), 1);
+    sample_app(&t.join("v2"), 2);
+    let (m1, _) = create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap();
+    let (m2, _) = create_snapshot(&store, &t.join("v2"), &PackOptions::default()).unwrap();
+    let out = t.join("site");
+    restore(&store, &m1, &out, &RestoreOptions::default()).unwrap();
+
+    // Make v2 unreconstructable by removing a blob only it needs.
+    let v1_blobs: std::collections::HashSet<_> = m1.unique_blobs().into_iter().collect();
+    let (only_v2, _) = m2.unique_blobs().into_iter().find(|b| !v1_blobs.contains(b)).unwrap();
+    store.remove_blob(&only_v2).unwrap();
+    let err = restore(&store, &m2, &out, &RestoreOptions { replace: true }).unwrap_err();
+    assert!(matches!(err, Error::MissingObject(id) if id == only_v2));
+    assert_eq!(scan_id(&out), m1.snapshot_id());
+    // Without replace, an existing output is never touched.
+    assert!(restore(&store, &m1, &out, &RestoreOptions::default()).is_err());
+}
+
+#[test]
+fn replace_publishes_new_version() {
+    let t = TempDir::new("replace");
+    let store = store_at(&t.join("store"));
+    sample_app(&t.join("v1"), 1);
+    sample_app(&t.join("v2"), 2);
+    let (m1, _) = create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap();
+    let (m2, _) = create_snapshot(&store, &t.join("v2"), &PackOptions::default()).unwrap();
+    let out = t.join("site");
+    restore(&store, &m1, &out, &RestoreOptions::default()).unwrap();
+    restore(&store, &m2, &out, &RestoreOptions { replace: true }).unwrap();
+    assert_eq!(scan_id(&out), m2.snapshot_id());
+    let leftovers: Vec<_> = fs::read_dir(t.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().starts_with(".site"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn portable_bundle_restores_offline_into_empty_store() {
+    let t = TempDir::new("portable");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    let store = store_at(&t.join("store"));
+    let (m, _) = create_snapshot(&store, &src, &PackOptions::default()).unwrap();
+    let file = t.join("app.snap");
+    let r = bundle::export(&store, &m.snapshot_id(), &[], &file).unwrap();
+    assert!(r.complete);
+
+    let other = store_at(&t.join("other"));
+    let reader = BundleReader::open(&file, other.limits()).unwrap();
+    assert_eq!(reader.index.descriptor.snapshot, m.snapshot_id());
+    reader.import(&other).unwrap();
+    let dm = other
+        .get_manifest(&other.get_descriptor(&m.snapshot_id()).unwrap().manifest)
+        .unwrap();
+    restore(&other, &dm, &t.join("out"), &RestoreOptions::default()).unwrap();
+    assert_eq!(scan_id(&t.join("out")), m.snapshot_id());
+}
+
+#[test]
+fn incremental_bundle_uses_content_from_several_releases() {
+    let t = TempDir::new("delta");
+    let src = store_at(&t.join("src-store"));
+    // v3 shares app.js with v1 (same version marker) and vendor.js with v2.
+    sample_app(&t.join("v1"), 1);
+    sample_app(&t.join("v2"), 2);
+    sample_app(&t.join("v3"), 1);
+    write(&t.join("v2"), "assets/vendor.js", b"export const vendor=2;\n");
+    write(&t.join("v3"), "assets/vendor.js", b"export const vendor=2;\n");
+    write(&t.join("v3"), "index.html", b"<!doctype html><title>v3</title>");
+    let (m1, _) = create_snapshot(&src, &t.join("v1"), &PackOptions::default()).unwrap();
+    let (m2, _) = create_snapshot(&src, &t.join("v2"), &PackOptions::default()).unwrap();
+    let (m3, _) = create_snapshot(&src, &t.join("v3"), &PackOptions::default()).unwrap();
+
+    // Destination holds v1 and v2 (from portable bundles), not any patch chain.
+    let dst = store_at(&t.join("dst-store"));
+    for (m, name) in [(&m1, "v1.snap"), (&m2, "v2.snap")] {
+        bundle::export(&src, &m.snapshot_id(), &[], &t.join(name)).unwrap();
+        BundleReader::open(&t.join(name), dst.limits())
+            .unwrap()
+            .import(&dst)
+            .unwrap();
+    }
+    let delta = t.join("v3.snap.delta");
+    let full = t.join("v3.snap");
+    let rd = bundle::export(&src, &m3.snapshot_id(), &[m1.snapshot_id(), m2.snapshot_id()], &delta).unwrap();
+    let rf = bundle::export(&src, &m3.snapshot_id(), &[], &full).unwrap();
+    assert!(!rd.complete);
+    assert_eq!(rd.objects, 1, "only index.html is new");
+    assert!(rd.bytes * 10 < rf.bytes);
+    BundleReader::open(&delta, dst.limits()).unwrap().import(&dst).unwrap();
+    let dm = dst
+        .get_manifest(&dst.get_descriptor(&m3.snapshot_id()).unwrap().manifest)
+        .unwrap();
+    restore(&dst, &dm, &t.join("out"), &RestoreOptions::default()).unwrap();
+    assert_eq!(scan_id(&t.join("out")), m3.snapshot_id());
+
+    // A destination lacking the bases cannot complete the import.
+    let empty = store_at(&t.join("empty-store"));
+    let err = BundleReader::open(&delta, empty.limits())
+        .unwrap()
+        .import(&empty)
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::NotFound);
+    assert!(!empty.has_snapshot(&m3.snapshot_id()));
+}
+
+#[test]
+fn truncated_or_tampered_bundles_are_rejected() {
+    let t = TempDir::new("tamper");
+    sample_app(&t.join("src"), 1);
+    let store = store_at(&t.join("store"));
+    let (m, _) = create_snapshot(&store, &t.join("src"), &PackOptions::default()).unwrap();
+    let file = t.join("app.snap");
+    bundle::export(&store, &m.snapshot_id(), &[], &file).unwrap();
+    let bytes = fs::read(&file).unwrap();
+
+    let truncated = t.join("trunc.snap");
+    fs::write(&truncated, &bytes[..bytes.len() - 100]).unwrap();
+    assert!(BundleReader::open(&truncated, store.limits()).is_err());
+
+    // Flip a byte inside an object payload: the index is intact, so the error
+    // surfaces when the object is verified during import.
+    let mut tampered = bytes.clone();
+    tampered[bytes.len() / 3] ^= 1;
+    let tf = t.join("tampered.snap");
+    fs::write(&tf, &tampered).unwrap();
+    let fresh = store_at(&t.join("fresh"));
+    let res = BundleReader::open(&tf, fresh.limits()).and_then(|r| r.import(&fresh));
+    assert!(res.is_err());
+    assert!(!fresh.has_snapshot(&m.snapshot_id()));
+
+    for len in [0usize, 10, 71] {
+        let f = t.join("short.snap");
+        fs::write(&f, &bytes[..len.min(bytes.len())]).unwrap();
+        assert!(BundleReader::open(&f, store.limits()).is_err());
+    }
+}
+
+#[test]
+fn gc_keeps_retained_pinned_and_in_progress_content() {
+    let t = TempDir::new("gc");
+    let root = t.join("store");
+    let (m1, m2, m3);
+    {
+        let store = store_at(&root);
+        sample_app(&t.join("v1"), 1);
+        sample_app(&t.join("v2"), 2);
+        sample_app(&t.join("v3"), 3);
+        m1 = create_snapshot(&store, &t.join("v1"), &PackOptions::default())
+            .unwrap()
+            .0;
+        m2 = create_snapshot(&store, &t.join("v2"), &PackOptions::default())
+            .unwrap()
+            .0;
+        m3 = create_snapshot(&store, &t.join("v3"), &PackOptions::default())
+            .unwrap()
+            .0;
+        store.pin(&m1.snapshot_id()).unwrap();
+        // While a shared handle is open, exclusive access is refused.
+        let busy = websnap_core::Store::open_with(
+            &root,
+            websnap_core::store::Access::Exclusive,
+            websnap_core::StoreOptions {
+                wait: false,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(busy, Err(Error::Conflict(_))));
+    }
+    let store = exclusive_store_at(&root);
+    let dry = store
+        .gc(GcOptions {
+            dry_run: true,
+            keep_last: Some(0),
+        })
+        .unwrap();
+    assert_eq!(dry.snapshots_removed, 2);
+    assert!(store.has_snapshot(&m2.snapshot_id()));
+    store
+        .gc(GcOptions {
+            dry_run: false,
+            keep_last: Some(1),
+        })
+        .unwrap();
+    assert!(store.has_snapshot(&m1.snapshot_id()), "pinned");
+    assert!(!store.has_snapshot(&m2.snapshot_id()), "oldest unpinned dropped");
+    assert!(store.has_snapshot(&m3.snapshot_id()), "most recent kept");
+    for m in [&m1, &m3] {
+        for (id, _) in m.unique_blobs() {
+            assert!(store.has_blob(&id));
+        }
+        restore(
+            &store,
+            m,
+            &t.join(&format!("out-{}", m.snapshot_id().to_hex())),
+            &RestoreOptions::default(),
+        )
+        .unwrap();
+    }
+    let v1v3: std::collections::HashSet<_> = m1
+        .unique_blobs()
+        .into_iter()
+        .chain(m3.unique_blobs())
+        .map(|b| b.0)
+        .collect();
+    let v2_only: Vec<_> = m2
+        .unique_blobs()
+        .into_iter()
+        .map(|b| b.0)
+        .filter(|b| !v1v3.contains(b))
+        .collect();
+    assert!(!v2_only.is_empty());
+    assert!(v2_only.iter().all(|b| !store.has_blob(b)));
+}
+
+#[test]
+fn gc_protects_incomplete_transfers() {
+    let t = TempDir::new("gc-transfer");
+    let root = t.join("store");
+    sample_app(&t.join("v1"), 1);
+    let m = {
+        let store = store_at(&root);
+        let m = create_snapshot(&store, &t.join("v1"), &PackOptions::default())
+            .unwrap()
+            .0;
+        store.begin_transfer(&m.id()).unwrap();
+        store.remove_snapshot(&m.snapshot_id()).unwrap();
+        m
+    };
+    let store = exclusive_store_at(&root);
+    let r = store
+        .gc(GcOptions {
+            dry_run: false,
+            keep_last: None,
+        })
+        .unwrap();
+    assert_eq!(r.objects_removed, 0);
+    store.end_transfer(&m.id()).unwrap();
+    let r = store
+        .gc(GcOptions {
+            dry_run: false,
+            keep_last: None,
+        })
+        .unwrap();
+    assert_eq!(r.objects_retained, 0);
+}
+
+#[test]
+fn source_modification_during_pack_is_detected() {
+    // Exercise the size check directly: a file that grows between listing
+    // and reading must not be packed silently.
+    let t = TempDir::new("modify");
+    let src = t.join("src");
+    write(&src, "a.txt", b"one");
+    let store = store_at(&t.join("store"));
+    let opts = PackOptions::default();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let s2 = stop.clone();
+    let p = src.join("a.txt");
+    let writer = std::thread::spawn(move || {
+        let mut n = 0u64;
+        while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+            n += 1;
+            let _ = fs::write(&p, vec![b'x'; (n % 5000) as usize]);
+        }
+    });
+    let mut saw_conflict = false;
+    for _ in 0..200 {
+        match create_snapshot(&store, &src, &opts) {
+            Err(Error::Conflict(_)) => {
+                saw_conflict = true;
+                break;
+            }
+            Err(e) => panic!("unexpected error {e}"),
+            Ok(_) => {}
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(saw_conflict, "concurrent modification was never detected");
+}

@@ -1,0 +1,19 @@
+[package]
+name = "websnap-cli"
+description = "Command-line interface for WebSnap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "websnap"
+path = "src/main.rs"
+
+[dependencies]
+websnap-core.workspace = true
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+rayon = "1"

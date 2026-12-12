@@ -1,0 +1,6 @@
+/target
+node_modules/
+*.node
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
