@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#adapters">Other Node.js apps</a><a href="#actions">GitHub Actions</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#adapters">Other Node.js apps</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -156,6 +156,112 @@ steps:
       store: ${{ runner.temp }}/websnap-store
       signing-key: ${{ secrets.WEBSNAP_SIGNING_KEY }}
       output: app.snap</pre></div>
+  </div>
+</section>
+
+<section class="band" id="together">
+  <div class="wrap grid" style="gap:32px">
+    <div class="head" style="margin:0">
+      <span class="label">Worked example</span>
+      <h2 class="h1">GitHub, Docker and websnap together.</h2>
+      <p class="muted">A small online shop with a storefront built by Vite and served by nginx. GitHub holds the code and builds it. Docker keeps the web server running. websnap delivers each new build to the server and switches it live.</p>
+    </div>
+
+    <div class="steps" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))">
+      <div class="step"><span class="verb">edit</span><p>A developer changes "Free shipping over $50" to "over $40" and pushes to GitHub.</p></div>
+      <div class="step"><span class="verb">build</span><p>GitHub Actions runs <code>npm run build</code> and signs the result.</p></div>
+      <div class="step"><span class="verb">deliver</span><p>websnap compares the build with what the server holds and sends only the changed pieces, each checked on arrival.</p></div>
+      <div class="step"><span class="verb">serve</span><p>The nginx container never stops. The new version goes live in one switch; one command switches back.</p></div>
+    </div>
+
+    <div class="grid g2" style="align-items:start">
+      <div class="prose">
+        <h3 class="h2">1. GitHub: code, history and the build</h3>
+        <p>On every push to <code>main</code>, the workflow builds the storefront and hands <code>dist/</code> to the websnap action, which packs it, signs it and pushes it over SSH. The SSH key, the server's host key and the signing key are repository secrets.</p>
+      </div>
+      <div class="code"><span class="cap">.github/workflows/deploy.yml</span><pre>on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci &amp;&amp; npm run build
+      - name: SSH access to the shop server
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" &gt; ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          echo "${{ secrets.SHOP_HOST_KEY }}" &gt;&gt; ~/.ssh/known_hosts
+      - uses: mgshuheb/websnap/action@v0.1.0
+        with:
+          version: 0.1.0
+          path: dist
+          name: storefront
+          signing-key: ${{ secrets.WEBSNAP_SIGNING_KEY }}
+          destination: ssh://deploy@shop.example.com/srv/shop
+          activate: true</pre></div>
+    </div>
+
+    <div class="grid g2" style="align-items:start">
+      <div class="prose">
+        <h3 class="h2">2. websnap: delivery to the server</h3>
+        <p>The server needs <code>websnap</code> on the deploy user's <code>PATH</code>. Under <code>/srv/shop</code> it keeps every piece it has received once, the last three releases complete, and a <code>current</code> link to the live one.</p>
+        <p>If the new price is wrong, run <code>websnap rollback --root /srv/shop</code> on the server.</p>
+      </div>
+<pre class="tree" aria-label="Release root on the server">/srv/shop/
+├── store/            <span class="muted">every piece received, once</span>
+├── releases/
+│   ├── 3f9a…e1c0/
+│   ├── c3dd…ae3a/    <span class="muted">previous, for rollback</span>
+│   └── cf7a…8cff/
+└── <span class="hl">current → releases/cf7a…8cff</span></pre>
+    </div>
+
+    <div class="grid g2" style="align-items:start">
+      <div class="prose">
+        <h3 class="h2">3. Docker: the web server that stays up</h3>
+        <p>nginx runs in a container and serves whatever <code>current</code> points at. Its image is rebuilt only when the server software changes, such as an nginx upgrade; everyday content changes never touch it.</p>
+        <p>Mount the whole <code>/srv/shop</code> directory, not <code>current</code> alone. A bind mount of <code>current</code> is fixed to the release it pointed at when the container started; mounting the parent lets nginx follow the link to each new release.</p>
+      </div>
+      <div class="grid" style="gap:12px">
+        <div class="code"><span class="cap">docker-compose.yml</span><pre>services:
+  web:
+    image: nginx:1.27
+    ports: ["80:80"]
+    volumes:
+      - /srv/shop:/srv/shop:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped</pre></div>
+        <div class="code"><span class="cap">nginx.conf</span><pre>server {
+  listen 80;
+  root /srv/shop/current;
+  location / {
+    try_files $uri /index.html;
+  }
+}</pre></div>
+      </div>
+    </div>
+
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Step</th><th>Who</th><th>What moves</th></tr></thead>
+        <tbody>
+          <tr><td>Developer saves the edit</td><td>GitHub</td><td>A few lines of code</td></tr>
+          <tr><td>Build and sign</td><td>GitHub Actions</td><td>Nothing leaves GitHub yet</td></tr>
+          <tr><td>Deliver</td><td>websnap</td><td>Only the new pieces of changed files, each verified on arrival</td></tr>
+          <tr><td>Go live</td><td>websnap</td><td>One atomic switch of <code>current</code></td></tr>
+          <tr><td>Serve customers</td><td>Docker (nginx)</td><td>Nothing; the container keeps running</td></tr>
+          <tr><td>Undo</td><td>websnap</td><td><code>websnap rollback --root /srv/shop</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid g2">
+      <div class="notice"><span class="glyph">!</span><p class="small">The workflow uses the action at <code>v0.1.0</code>, which downloads a published release, and none exists yet. Until one does, build <code>websnap</code> from source and pass its path in the action's <code>binary</code> input instead of <code>version</code>.</p></div>
+      <div class="notice"><span class="glyph">!</span><p class="small">A static storefront picks up new files at once. An application server, such as Node.js running <code>/srv/shop/current/server.js</code>, has already loaded its code: restart it after activation, for example with <code>docker compose restart web</code>.</p></div>
+    </div>
   </div>
 </section>
 
