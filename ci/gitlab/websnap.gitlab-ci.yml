@@ -1,0 +1,40 @@
+# WebSnap for GitLab CI.
+#
+# Include this file and extend the hidden job, for example:
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/mgshuheb/websnap/main/ci/gitlab/websnap.gitlab-ci.yml
+#
+#   deploy:
+#     extends: .websnap-deploy
+#     needs: [build]
+#     variables:
+#       WEBSNAP_PATH: dist
+#       WEBSNAP_DESTINATION: ssh://deploy@web1.example.com/srv/app
+#
+# Settings > CI/CD > Variables (protected, masked where possible):
+#   WEBSNAP_SIGNING_KEY       the signing key line, or a File-type variable
+#   WEBSNAP_SSH_PRIVATE_KEY   File-type variable with the deploy key
+#   WEBSNAP_SSH_KNOWN_HOSTS   known_hosts line(s) for the server
+#
+# Pin the include to a release tag instead of main for reproducible builds.
+
+.websnap-deploy:
+  image: ${WEBSNAP_IMAGE}
+  variables:
+    WEBSNAP_IMAGE: ghcr.io/mgshuheb/websnap:0.1.0
+    WEBSNAP_STORE: ${CI_PROJECT_DIR}/.websnap-store
+    WEBSNAP_NAME: ${CI_COMMIT_REF_SLUG}
+    WEBSNAP_ACTIVATE: "true"
+    WEBSNAP_DOTENV: websnap.env
+  cache:
+    # The store keeps content from earlier runs, so packing reuses it and
+    # the push negotiates against releases the server already has.
+    key: websnap-store
+    paths: [.websnap-store/]
+  script:
+    - websnap-ci
+  artifacts:
+    reports:
+      dotenv: websnap.env
+  resource_group: websnap-${CI_ENVIRONMENT_NAME}

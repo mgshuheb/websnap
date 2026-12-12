@@ -1,0 +1,41 @@
+# WebSnap for Buildkite (docker plugin).
+#
+# Provide WEBSNAP_SIGNING_KEY, WEBSNAP_SSH_PRIVATE_KEY and
+# WEBSNAP_SSH_KNOWN_HOSTS to the step from your secrets setup, for example an
+# agent environment hook that reads them with `buildkite-agent secret get`.
+steps:
+  - label: ":package: build"
+    command: npm ci && npm run build
+    artifact_paths: dist/**/*
+    plugins:
+      - docker#v5.12.0:
+          image: node:22
+
+  - wait
+
+  - label: ":rocket: deploy"
+    branches: main
+    concurrency: 1
+    concurrency_group: websnap/production
+    command: |
+      buildkite-agent artifact download 'dist/**/*' .
+      websnap-ci
+    env:
+      WEBSNAP_PATH: dist
+      WEBSNAP_DESTINATION: ssh://deploy@web1.example.com/srv/app
+      WEBSNAP_ACTIVATE: "true"
+      WEBSNAP_NAME: production
+    plugins:
+      - docker#v5.12.0:
+          image: ghcr.io/mgshuheb/websnap:0.1.0
+          # Agents keep the store between builds in a named volume.
+          volumes: ["websnap-store:/var/cache/websnap"]
+          mount-buildkite-agent: true
+          environment:
+            - WEBSNAP_SIGNING_KEY
+            - WEBSNAP_SSH_PRIVATE_KEY
+            - WEBSNAP_SSH_KNOWN_HOSTS
+            - WEBSNAP_PATH
+            - WEBSNAP_DESTINATION
+            - WEBSNAP_ACTIVATE
+            - WEBSNAP_NAME

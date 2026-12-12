@@ -1,0 +1,37 @@
+# WebSnap for Bitbucket Pipelines.
+#
+# Repository settings:
+#   Pipelines > SSH keys: add the deploy key and the server's host key. The
+#     key and known_hosts are then mounted into every step.
+#   Repository variables (secured): WEBSNAP_SIGNING_KEY, the signing key line.
+
+image: node:22
+
+definitions:
+  caches:
+    websnap: .websnap-store
+
+pipelines:
+  branches:
+    main:
+      - step:
+          name: Build
+          caches: [node]
+          script:
+            - npm ci
+            - npm run build
+          artifacts: [dist/**]
+      - step:
+          name: Deploy
+          deployment: production
+          image: ghcr.io/mgshuheb/websnap:0.1.0
+          caches: [websnap]
+          script:
+            - export WEBSNAP_PATH=dist
+            - export WEBSNAP_STORE="$BITBUCKET_CLONE_DIR/.websnap-store"
+            - export WEBSNAP_NAME="$BITBUCKET_BRANCH"
+            - export WEBSNAP_DESTINATION=ssh://deploy@web1.example.com/srv/app
+            - export WEBSNAP_ACTIVATE=true
+            - export WEBSNAP_SSH_PRIVATE_KEY=/opt/atlassian/pipelines/agent/ssh/id_rsa
+            - export WEBSNAP_SSH_KNOWN_HOSTS=/opt/atlassian/pipelines/agent/ssh/known_hosts
+            - websnap-ci

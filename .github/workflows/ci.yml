@@ -114,3 +114,15 @@ jobs:
           [[ "$SNAPSHOT" == b3:* ]]
           node -e 'const r = JSON.parse(process.env.PUSH); if (!r.activated) process.exit(1)'
           test -f "$RUNNER_TEMP/site/current/index.html"
+
+  container:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: shellcheck ci/websnap-ci e2e/container.sh action/*.sh
+      - name: Build the image
+        run: docker build -t websnap:ci .
+      - name: Signed pushes over SSH between containers
+        run: IMAGE=websnap:ci e2e/container.sh

@@ -1,0 +1,45 @@
+// WebSnap for Jenkins (declarative pipeline, Docker Pipeline plugin).
+//
+// Credentials:
+//   websnap-signing-key  Secret file with the signing key
+//   websnap-deploy-ssh   SSH Username with private key (the deploy key)
+//   websnap-known-hosts  Secret text with the server's known_hosts line
+pipeline {
+  agent none
+  options { disableConcurrentBuilds() }
+  stages {
+    stage('Build') {
+      agent { docker { image 'node:22' } }
+      steps {
+        sh 'npm ci && npm run build'
+        stash name: 'dist', includes: 'dist/**'
+      }
+    }
+    stage('Deploy') {
+      when { branch 'main' }
+      agent {
+        docker {
+          image 'ghcr.io/mgshuheb/websnap:0.1.0'
+        }
+      }
+      environment {
+        WEBSNAP_PATH = 'dist'
+        // The workspace stays on the agent, so the store is reused by later builds.
+        WEBSNAP_STORE = "${env.WORKSPACE}/.websnap-store"
+        WEBSNAP_DESTINATION = 'ssh://deploy@web1.example.com/srv/app'
+        WEBSNAP_ACTIVATE = 'true'
+      }
+      steps {
+        unstash 'dist'
+        withCredentials([
+          file(credentialsId: 'websnap-signing-key', variable: 'WEBSNAP_SIGNING_KEY'),
+          sshUserPrivateKey(credentialsId: 'websnap-deploy-ssh', keyFileVariable: 'WEBSNAP_SSH_PRIVATE_KEY'),
+          string(credentialsId: 'websnap-known-hosts', variable: 'WEBSNAP_SSH_KNOWN_HOSTS'),
+        ]) {
+          // Single quotes: the shell, not Groovy, expands the variables.
+          sh 'WEBSNAP_NAME="$BRANCH_NAME" websnap-ci'
+        }
+      }
+    }
+  }
+}

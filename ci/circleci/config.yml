@@ -1,0 +1,55 @@
+# WebSnap for CircleCI.
+#
+# Project settings:
+#   SSH Keys: add the deploy key (additional SSH keys) and put its
+#     fingerprint below; add_ssh_keys installs it for ssh.
+#   Environment variables: WEBSNAP_SIGNING_KEY (the signing key line) and
+#     WEBSNAP_SSH_KNOWN_HOSTS (the server's known_hosts line).
+version: 2.1
+
+jobs:
+  build:
+    docker:
+      - image: cimg/node:22.12
+    steps:
+      - checkout
+      - run: npm ci && npm run build
+      - persist_to_workspace:
+          root: .
+          paths: [dist]
+
+  deploy:
+    docker:
+      - image: ghcr.io/mgshuheb/websnap:0.1.0
+    environment:
+      WEBSNAP_PATH: dist
+      WEBSNAP_STORE: /root/.websnap-store
+      WEBSNAP_DESTINATION: ssh://deploy@web1.example.com/srv/app
+      WEBSNAP_ACTIVATE: "true"
+    steps:
+      - attach_workspace:
+          at: .
+      - add_ssh_keys:
+          fingerprints:
+            - "SHA256:replace-with-your-deploy-key-fingerprint"
+      - restore_cache:
+          keys:
+            - websnap-store-{{ .Branch }}-
+            - websnap-store-
+      - run:
+          name: Snapshot and push
+          command: WEBSNAP_NAME="$CIRCLE_BRANCH" websnap-ci
+      # A new key each run, so the newest store is saved every time.
+      - save_cache:
+          key: websnap-store-{{ .Branch }}-{{ .BuildNum }}
+          paths: [/root/.websnap-store]
+
+workflows:
+  build-and-deploy:
+    jobs:
+      - build
+      - deploy:
+          requires: [build]
+          filters:
+            branches:
+              only: main

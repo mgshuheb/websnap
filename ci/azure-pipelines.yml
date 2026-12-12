@@ -1,0 +1,57 @@
+# WebSnap for Azure Pipelines.
+#
+# Pipelines > Library:
+#   Secure files: websnap-signing.key (signing key), websnap-deploy (deploy key)
+#   Variable group "websnap": WEBSNAP_SSH_KNOWN_HOSTS (the server's known_hosts line)
+trigger:
+  branches:
+    include: [main]
+
+variables:
+  - group: websnap
+
+stages:
+  - stage: build
+    jobs:
+      - job: build
+        pool: { vmImage: ubuntu-24.04 }
+        steps:
+          - script: npm ci && npm run build
+          - publish: dist
+            artifact: dist
+
+  - stage: deploy
+    dependsOn: build
+    jobs:
+      - deployment: deploy
+        environment: production
+        pool: { vmImage: ubuntu-24.04 }
+        container: ghcr.io/mgshuheb/websnap:0.1.0
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: dist
+                - task: DownloadSecureFile@1
+                  name: signingKey
+                  inputs: { secureFile: websnap-signing.key }
+                - task: DownloadSecureFile@1
+                  name: deployKey
+                  inputs: { secureFile: websnap-deploy }
+                - task: Cache@2
+                  inputs:
+                    key: websnap-store | "$(Agent.OS)" | "$(Build.BuildId)"
+                    restoreKeys: websnap-store | "$(Agent.OS)"
+                    path: $(Pipeline.Workspace)/.websnap-store
+                - script: websnap-ci
+                  env:
+                    WEBSNAP_PATH: $(Pipeline.Workspace)/dist
+                    WEBSNAP_STORE: $(Pipeline.Workspace)/.websnap-store
+                    WEBSNAP_NAME: $(Build.SourceBranchName)
+                    WEBSNAP_DESTINATION: ssh://deploy@web1.example.com/srv/app
+                    WEBSNAP_ACTIVATE: "true"
+                    WEBSNAP_SIGNING_KEY: $(signingKey.secureFilePath)
+                    WEBSNAP_SSH_PRIVATE_KEY: $(deployKey.secureFilePath)
+                    # Secret variables are only visible to steps that map them.
+                    WEBSNAP_SSH_KNOWN_HOSTS: $(WEBSNAP_SSH_KNOWN_HOSTS)
