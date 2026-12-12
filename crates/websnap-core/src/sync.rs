@@ -49,6 +49,9 @@ pub struct SyncReport {
     pub protocol_bytes: u64,
     pub up_to_date: bool,
     pub activated: bool,
+    /// With activation, the release that was current before it: equal to
+    /// `snapshot` when the destination already served it.
+    pub previous: Option<ObjectId>,
     pub elapsed_ms: u64,
 }
 
@@ -369,8 +372,9 @@ fn base_manifests(store: &Store) -> Vec<ObjectId> {
 
 fn finish_sender<R: Read, W: Write>(conn: &mut Conn<R, W>, mut report: SyncReport) -> Result<SyncReport> {
     match conn.recv()? {
-        Message::Result { ok: true, activated, .. } => {
+        Message::Result { ok: true, activated, previous, .. } => {
             report.activated = activated;
+            report.previous = previous;
             Ok(report)
         }
         Message::Result { ok: false, message, .. } => Err(Error::Protocol(format!("receiver failed: {message}"))),
@@ -668,13 +672,18 @@ fn finish_receiver<R: Read, W: Write>(
         store.set_ref(n, &desc.snapshot)?;
     }
     if let Some((root, act, written)) = staged {
-        root.complete(store, act, written)?;
+        report.previous = root.complete(store, act, written)?.previous;
         report.activated = true;
     } else if activate {
-        release_root(opts).activate(store, &desc.snapshot, true)?;
+        report.previous = release_root(opts).activate(store, &desc.snapshot, true)?.previous;
         report.activated = true;
     }
-    conn.send(&Message::Result { ok: true, message: String::new(), activated: report.activated })?;
+    conn.send(&Message::Result {
+        ok: true,
+        message: String::new(),
+        activated: report.activated,
+        previous: report.previous,
+    })?;
     Ok(report)
 }
 

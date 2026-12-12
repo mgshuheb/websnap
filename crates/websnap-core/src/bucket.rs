@@ -334,6 +334,24 @@ pub struct ReleaseUpdate {
     pub activated: Option<ActivateReport>,
 }
 
+/// Reports the snapshot a bucket descriptor names and whether
+/// [`update_release`] would change the release root, after applying `check`
+/// to the descriptor. Fetches only the descriptor and writes nothing.
+pub fn check_release(
+    root: &ReleaseRoot,
+    bucket: &dyn Bucket,
+    descriptor: &str,
+    expected: Option<&str>,
+    check: impl Fn(&Descriptor) -> Result<()>,
+) -> Result<ReleaseUpdate> {
+    let desc = get_descriptor(bucket, descriptor)?
+        .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
+    check_expected(&desc, descriptor, expected)?;
+    check(&desc)?;
+    let changed = root.current()? != Some(desc.snapshot);
+    Ok(ReleaseUpdate { snapshot: desc.snapshot, changed, fetched: None, activated: None })
+}
+
 /// Brings a release root up to the snapshot a bucket descriptor names: when
 /// it differs from the current release, fetches only the objects the release
 /// root's store lacks and activates it atomically. `check` runs on every

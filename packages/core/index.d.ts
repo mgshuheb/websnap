@@ -169,6 +169,8 @@ export interface TransferResult {
   protocolBytes: number
   upToDate: boolean
   activated: boolean
+  /** With activation, the release that was current before it (equal to `snapshot` when nothing changed). */
+  previous: Id | null
   elapsedMs: number
 }
 

@@ -225,6 +225,10 @@ fn update_release_follows_a_reference() {
     bucket::publish(&publisher, &b, &m1.snapshot_id(), Some("main")).unwrap();
 
     let rr = ReleaseRoot::new(t.join("site"));
+    // A dry run reads the descriptor and writes nothing.
+    let would = bucket::check_release(&rr, &b, "refs/main.snap.json", None, no_check).unwrap();
+    assert!(would.changed && would.snapshot == m1.snapshot_id());
+    assert!(!t.join("site").exists());
     let open = || rr.open_store(Access::Shared, StoreOptions::default()).unwrap();
     let u1 = bucket::update_release(&rr, &open(), &b, "refs/main.snap.json", None, Some("main"), no_check).unwrap();
     assert!(u1.changed);
@@ -236,6 +240,7 @@ fn update_release_follows_a_reference() {
     let history = store.history().unwrap().len();
     let same = bucket::update_release(&rr, &store, &b, "refs/main.snap.json", None, Some("main"), no_check).unwrap();
     assert!(!same.changed && same.fetched.is_none() && same.activated.is_none());
+    assert!(!bucket::check_release(&rr, &b, "refs/main.snap.json", None, no_check).unwrap().changed);
     assert_eq!(store.history().unwrap().len(), history);
     drop(store);
 

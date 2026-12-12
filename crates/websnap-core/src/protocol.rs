@@ -101,6 +101,8 @@ pub enum Message {
         ok: bool,
         message: String,
         activated: bool,
+        /// With activation, the release that was current before it.
+        previous: Option<ObjectId>,
     },
     Error {
         kind: String,
@@ -214,8 +216,13 @@ impl Message {
                 (2, Value::Bytes(payload.clone())),
             ]),
             Message::Done => Value::Map(vec![]),
-            Message::Result { ok, message, activated } => {
-                Value::Map(vec![(0, Value::Bool(*ok)), (1, Value::Text(message.clone())), (2, Value::Bool(*activated))])
+            Message::Result { ok, message, activated, previous } => {
+                let mut m =
+                    vec![(0, Value::Bool(*ok)), (1, Value::Text(message.clone())), (2, Value::Bool(*activated))];
+                if let Some(p) = previous {
+                    m.push((3, bytes(p)));
+                }
+                Value::Map(m)
             }
             Message::Error { kind, message } => {
                 Value::Map(vec![(0, Value::Text(kind.clone())), (1, Value::Text(message.clone()))])
@@ -308,6 +315,7 @@ impl Message {
                 ok: m.required(0)?.as_bool()?,
                 message: m.required(1)?.into_text()?,
                 activated: m.required(2)?.as_bool()?,
+                previous: m.optional(3).map(id).transpose()?,
             },
             FrameType::Error => {
                 Message::Error { kind: m.required(0)?.into_text()?, message: m.required(1)?.into_text()? }
@@ -492,7 +500,13 @@ mod tests {
             base: Some(ObjectId::blob(b"b")),
         });
         round_trip(Message::Done);
-        round_trip(Message::Result { ok: true, message: String::new(), activated: false });
+        round_trip(Message::Result { ok: true, message: String::new(), activated: false, previous: None });
+        round_trip(Message::Result {
+            ok: true,
+            message: String::new(),
+            activated: true,
+            previous: Some(ObjectId::from_slice(&[7; 32]).unwrap()),
+        });
     }
 
     #[test]

@@ -187,8 +187,11 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         root: PathBuf,
         /// Keep following the reference, checking at this interval (for example 30s or 5m)
-        #[arg(long, value_name = "INTERVAL", value_parser = parse_interval)]
+        #[arg(long, value_name = "INTERVAL", value_parser = parse_interval, conflicts_with = "dry_run")]
         every: Option<Duration>,
+        /// Report whether the release root would change, fetching only the descriptor
+        #[arg(long)]
+        dry_run: bool,
         /// Release directories to keep, the current one included
         #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
         keep_releases: usize,
@@ -798,8 +801,13 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 ]
             });
         }
-        Command::Sync { source, snapshot, root, every, keep_releases, trust, allow_http } => {
-            run_sync(g, out, &source, snapshot, &root, every, keep_releases, &trust, allow_http)?;
+        Command::Sync { source, snapshot, root, every, dry_run, keep_releases, trust, allow_http } => {
+            let mode = match (every, dry_run) {
+                (_, true) => SyncMode::DryRun,
+                (Some(i), _) => SyncMode::Every(i),
+                (None, false) => SyncMode::Once,
+            };
+            run_sync(g, out, &source, snapshot, &root, mode, keep_releases, &trust, allow_http)?;
         }
         Command::Serve { root, trust, keep_releases } => {
             std::fs::create_dir_all(&root).map_err(|e| Error::Io {
@@ -928,6 +936,12 @@ fn parse_interval(s: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
+enum SyncMode {
+    Once,
+    Every(Duration),
+    DryRun,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sync(
     g: &Global,
@@ -935,7 +949,7 @@ fn run_sync(
     source: &str,
     snapshot: Option<String>,
     root: &Path,
-    every: Option<Duration>,
+    mode: SyncMode,
     keep: usize,
     trust: &TrustArgs,
     allow_http: bool,
@@ -959,6 +973,22 @@ fn run_sync(
         ));
     };
     policy(trust)?;
+    let check = |d: &Descriptor| check_trust(d, trust).map(|_| ());
+    if let SyncMode::DryRun = mode {
+        let rr = ReleaseRoot::new(root);
+        let u = with_retries(out, || bucket::check_release(&rr, target.as_ref(), &key, expected.as_deref(), check))?;
+        out.emit(json!({"snapshot": u.snapshot, "changed": u.changed, "dry_run": true}), || {
+            vec![
+                ("Reference names", u.snapshot.to_string()),
+                ("Would change", if u.changed { "yes".into() } else { "no (already current)".into() }),
+            ]
+        });
+        return Ok(());
+    }
+    let every = match mode {
+        SyncMode::Every(i) => Some(i),
+        _ => None,
+    };
     std::fs::create_dir_all(root).map_err(|e| Error::Io { op: "create directory", path: root.into(), source: e })?;
     let rr = ReleaseRoot::new(root).with_keep_releases(keep);
     let opts = store_opts(g, true);
@@ -973,9 +1003,7 @@ fn run_sync(
     let step = || -> Result<bucket::ReleaseUpdate, Error> {
         let store = rr.open_store(Access::Shared, opts.clone())?;
         let u =
-            bucket::update_release(&rr, &store, target.as_ref(), &key, expected.as_deref(), name.as_deref(), |d| {
-                check_trust(d, trust).map(|_| ())
-            })?;
+            bucket::update_release(&rr, &store, target.as_ref(), &key, expected.as_deref(), name.as_deref(), check)?;
         drop(store);
         if u.changed {
             // Keep the content of the retained releases, for rollback.

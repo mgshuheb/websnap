@@ -76,6 +76,10 @@ First release.
   verifies the release before the server starts and a sidecar switches pods
   to new releases without restarts. Signatures are required by default; pods
   run unprivileged with read-only root filesystems.
+- `websnap sync --dry-run` reports whether the release root would change,
+  reading only the descriptor.
+- After a push with `--activate`, results report the release that was
+  current before (`previous`, protocol `Result` key 3).
 - Container image (`linux/amd64`, `linux/arm64`) with the `websnap-ci`
   helper, and recipes for GitLab CI, Bitbucket Pipelines, CircleCI, Jenkins,
   Azure Pipelines and Buildkite.

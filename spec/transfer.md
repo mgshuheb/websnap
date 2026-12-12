@@ -22,7 +22,7 @@ payload          canonical CBOR map (spec/snapshot.md §2)
 | 6    | Want     | 0 concatenated 32-byte blob identities, 1 last (bool)           |
 | 7    | Objects  | 0 array of [id, codec, raw length, payload]                     |
 | 8    | Done     | (empty map)                                                     |
-| 9    | Result   | 0 ok, 1 message, 2 activated                                    |
+| 9    | Result   | 0 ok, 1 message, 2 activated, 3 previous (optional)             |
 | 10   | Error    | 0 error kind, 1 message                                         |
 | 11   | Packed   | 0 codec, 1 raw length, 2 payload (an encoded `Objects` payload) |
 
@@ -94,6 +94,9 @@ payload is sent. This is the zero-payload path for identical snapshots.
   the release while objects arrive (the reference implementation writes each
   file once every object it needs is verified and stored), but activates it
   only after the snapshot is complete.
+- With activation, `Result` carries `previous`: the release that was current
+  before it, equal to the new snapshot when the destination already served
+  it. It is absent when nothing was activated or no release was current.
 
 ### Sender obligations
 
