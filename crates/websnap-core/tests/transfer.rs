@@ -185,7 +185,8 @@ fn signature_policy_is_enforced_by_receiver() {
     let key = websnap_core::sign::SecretKey::generate().unwrap();
     let opts = ReceiveOptions { trusted_keys: vec![key.public()], ..Default::default() };
     let err = sync::push_local(&src, &dst, &m.snapshot_id(), &opts, false).unwrap_err();
-    assert!(matches!(err, Error::Signature(_)), "{err}");
+    assert_eq!(err.kind(), websnap_core::ErrorKind::Authentication, "{err}");
+    assert!(err.to_string().contains("not signed by a trusted key"), "{err}");
     let mut d = src.get_descriptor(&m.snapshot_id()).unwrap();
     d.signatures.push(key.sign(&m.snapshot_id()));
     src.put_descriptor(&d).unwrap();

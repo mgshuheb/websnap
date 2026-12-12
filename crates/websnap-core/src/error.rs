@@ -33,6 +33,10 @@ pub enum Error {
     Unsupported(String),
     #[error("signature verification failed: {0}")]
     Signature(String),
+    /// A transport or peer refused access: an SSH login or host key, an HTTP
+    /// 401 or 403, or an authentication error reported by the peer.
+    #[error("authentication failed: {0}")]
+    Authentication(String),
     #[error("invalid snapshot bundle: {0}")]
     InvalidBundle(String),
     #[error("protocol error: {0}")]
@@ -94,7 +98,7 @@ impl Error {
             Error::CorruptObject { .. } => ErrorKind::Integrity,
             Error::LimitExceeded(_) => ErrorKind::Limit,
             Error::Unsupported(_) => ErrorKind::Unsupported,
-            Error::Signature(_) => ErrorKind::Authentication,
+            Error::Signature(_) | Error::Authentication(_) => ErrorKind::Authentication,
             Error::Protocol(_) => ErrorKind::Protocol,
             Error::Transport(_) => ErrorKind::Transport,
             Error::Conflict(_) => ErrorKind::Conflict,

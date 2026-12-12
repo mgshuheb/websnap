@@ -441,7 +441,7 @@ fn remote_error(kind: &str, message: String) -> Error {
     match kind {
         "not_found" => Error::SnapshotNotFound(message),
         "integrity" => Error::Protocol(message),
-        "authentication" => Error::Signature(message),
+        "authentication" => Error::Authentication(message),
         "conflict" => Error::Conflict(message),
         "unsupported" => Error::Unsupported(message),
         "limit" => Error::LimitExceeded(message),

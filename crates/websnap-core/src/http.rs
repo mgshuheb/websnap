@@ -89,7 +89,7 @@ impl HttpSource {
             206 => {}
             200 => {}
             401 | 403 => {
-                return Err(Error::Signature(format!("{}: access denied (HTTP {status})", self.display)));
+                return Err(Error::Authentication(format!("{}: access denied (HTTP {status})", self.display)));
             }
             404 | 410 => return Err(Error::SnapshotNotFound(format!("{} (HTTP {status})", self.display))),
             416 => {

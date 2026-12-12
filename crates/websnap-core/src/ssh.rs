@@ -182,7 +182,7 @@ fn classify(code: Option<i32>, stderr: &str) -> Error {
             "websnap is not installed or not on PATH on the remote host (set WEBSNAP_REMOTE_COMMAND){detail}"
         )),
         Some(255) if stderr.contains("Permission denied") || stderr.contains("Host key verification failed") => {
-            Error::Signature(format!("SSH authentication failed{detail}"))
+            Error::Authentication(format!("SSH refused the login or the host key{detail}"))
         }
         Some(255) => Error::Transport(format!("SSH connection failed{detail}")),
         c => Error::Transport(format!(
@@ -200,6 +200,21 @@ fn last_lines(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ErrorKind;
+
+    #[test]
+    fn classifies_ssh_failures() {
+        let e = classify(Some(255), "deploy@shop: Permission denied (publickey).");
+        assert_eq!(e.kind(), ErrorKind::Authentication);
+        assert_eq!(
+            e.to_string(),
+            "authentication failed: SSH refused the login or the host key: deploy@shop: Permission denied (publickey)."
+        );
+        let e = classify(Some(255), "Host key verification failed.");
+        assert_eq!(e.kind(), ErrorKind::Authentication);
+        assert_eq!(classify(Some(255), "Connection refused").kind(), ErrorKind::Transport);
+        assert_eq!(classify(Some(127), "").kind(), ErrorKind::Unsupported);
+    }
 
     #[test]
     fn parses_destinations() {
