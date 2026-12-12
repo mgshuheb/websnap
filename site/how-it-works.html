@@ -126,16 +126,17 @@
       <span class="label">Activate</span>
       <h2 class="h1" style="margin-top:12px">Built aside, switched in one rename.</h2>
       <p>With <code>--activate</code>, the destination is a release root: a store, a directory per release and a <code>current</code> symbolic link. The receiver builds the new release in a staging directory while objects arrive, writing each file as soon as every object it needs is verified and stored.</p>
-      <p>A release root keeps its three most recent releases. Activation recycles the oldest of them: it hashes every file again, since timestamps and sizes prove nothing, rewrites only the files that differ and flushes only those. When the release is complete, one atomic rename points <code>current</code> at it.</p>
+      <p>A release root keeps its three most recent releases. Activation recycles the oldest of them: it hashes every file again, since timestamps and sizes prove nothing, rewrites only the files that differ and flushes only those. When the release is complete, one atomic rename points <code>current</code> at it, just after <code>previous</code> is pointed at the release it replaces. A web server can serve files from <code>previous</code> that pages loaded before the switch still request.</p>
       <p>Store objects are never hard-linked into a release, so editing a file on the server cannot alter history. <code>websnap rollback --root /srv/app</code> switches back to the previous release the same way.</p>
     </div>
 <pre class="tree" aria-label="Release root layout">/srv/app/
 ├── store/
 ├── releases/
 │   ├── 3f9a…e1c0/     <span class="muted">recycled next</span>
-│   ├── c3dd…ae3a/     <span class="muted">previous, for rollback</span>
+│   ├── c3dd…ae3a/     <span class="muted">replaced, for rollback</span>
 │   └── cf7a…8cff/
-└── <span class="hl">current → releases/cf7a…8cff</span></pre>
+├── <span class="hl">current → releases/cf7a…8cff</span>
+└── previous → releases/c3dd…ae3a</pre>
   </div>
 </section>
 

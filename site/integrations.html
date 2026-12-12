@@ -207,16 +207,17 @@ jobs:
     <div class="grid g2" style="align-items:start">
       <div class="prose">
         <h3 class="h2">2. websnap: delivery to the server</h3>
-        <p>The server needs <code>websnap</code> on the deploy user's <code>PATH</code>. Under <code>/srv/shop</code> it keeps every piece it has received once, the last three releases complete, and a <code>current</code> link to the live one.</p>
+        <p>The server needs <code>websnap</code> on the deploy user's <code>PATH</code>. Under <code>/srv/shop</code> it keeps every piece it has received once, the last three releases complete, a <code>current</code> link to the live one and a <code>previous</code> link to the one it replaced.</p>
         <p>If the new price is wrong, run <code>websnap rollback --root /srv/shop</code> on the server.</p>
       </div>
 <pre class="tree" aria-label="Release root on the server">/srv/shop/
 ├── store/            <span class="muted">every piece received, once</span>
 ├── releases/
 │   ├── 3f9a…e1c0/
-│   ├── c3dd…ae3a/    <span class="muted">previous, for rollback</span>
+│   ├── c3dd…ae3a/
 │   └── cf7a…8cff/
-└── <span class="hl">current → releases/cf7a…8cff</span></pre>
+├── <span class="hl">current → releases/cf7a…8cff</span>
+└── previous → releases/c3dd…ae3a</pre>
     </div>
 
     <div class="grid g2" style="align-items:start">
@@ -224,7 +225,7 @@ jobs:
         <h3 class="h2">3. Docker: the web server that stays up</h3>
         <p>nginx runs in a container and serves whatever <code>current</code> points at. Its image is rebuilt only when the server software changes, such as an nginx upgrade; everyday content changes never touch it.</p>
         <p>Mount the whole <code>/srv/shop</code> directory, not <code>current</code> alone. Docker resolves a mounted link once, when the container starts, so a mount of <code>current</code> stays on that one release directory. When websnap later recycles that directory for a newer release, the container's files change underneath it. Mounting the parent lets nginx follow the link to each new release.</p>
-        <p>The <code>/assets/</code> rule matters too. A visitor whose page loaded just before a switch may then ask for a bundle that only the previous release has. Without the rule, nginx answers with <code>index.html</code>, which the browser refuses to run as a script; with it, the request fails plainly with a 404 and a reload fixes it.</p>
+        <p>The <code>/assets/</code> rule covers the moment of a switch. A visitor whose page loaded just before it may then ask for a bundle that only the replaced release has. websnap keeps a <code>previous</code> link to that release, so nginx looks in <code>current</code> first and then in <code>previous</code>. Without the rule, nginx would answer with <code>index.html</code>, which the browser refuses to run as a script.</p>
       </div>
       <div class="grid" style="gap:12px">
         <div class="code"><span class="cap">docker-compose.yml</span><pre>services:
@@ -242,7 +243,8 @@ jobs:
     try_files $uri /index.html;
   }
   location /assets/ {
-    try_files $uri =404;
+    root /srv/shop;
+    try_files /current$uri /previous$uri =404;
   }
 }</pre></div>
       </div>
@@ -264,7 +266,7 @@ jobs:
 
     <div class="card" style="gap:8px">
       <span class="badge ok">✓ Tested end to end</span>
-      <p>We ran this example on 2026-12-12 with Docker 29.9 and <code>nginx:1.27</code>, running the action's own scripts as a separate runner user and pushing over SSH to a <code>deploy</code> account. Each one-line price change sent about 620 bytes; the unchanged 2 MiB image was never sent again. The container was never restarted, and rollback switched the site back in 5 ms. While releases switched, a client loaded the page and its bundle continuously: across 17 switches, 5 of 2,725 bundle requests asked for a bundle from the release just replaced, the case the <code>/assets/</code> rule above makes fail cleanly, and every other request got the right bundle.</p>
+      <p>We ran this example on 2026-12-12 with Docker 29.9 and <code>nginx:1.27</code>, running the action's own scripts as a separate runner user and pushing over SSH to a <code>deploy</code> account. Each one-line price change sent about 620 bytes; the unchanged 2 MiB image was never sent again. The container was never restarted, and rollback switched the site back in 5 ms. While releases switched, a client loaded the page and its bundle continuously. With this configuration, all 2,643 bundle requests across 17 switches returned the right JavaScript; without the <code>previous</code> fallback, 5 of 2,725 had asked for a bundle the new release no longer contained.</p>
     </div>
 
     <div class="grid g2">
