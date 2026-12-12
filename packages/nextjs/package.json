@@ -1,0 +1,16 @@
+{
+  "name": "@websnap/nextjs",
+  "version": "0.1.0",
+  "description": "Snapshot and distribute Next.js standalone builds with WebSnap.",
+  "license": "Apache-2.0",
+  "author": "Mo Shuheb",
+  "repository": { "type": "git", "url": "git+https://github.com/mgshuheb/websnap.git", "directory": "packages/nextjs" },
+  "keywords": ["nextjs", "deploy", "standalone", "snapshot", "websnap"],
+  "type": "commonjs",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "bin": { "websnap-next": "bin/websnap-next.js" },
+  "files": ["index.js", "index.d.ts", "bin"],
+  "engines": { "node": ">=18" },
+  "dependencies": { "@websnap/core": "0.1.0" }
+}
