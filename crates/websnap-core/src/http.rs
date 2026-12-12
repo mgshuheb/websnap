@@ -69,11 +69,36 @@ impl HttpSource {
             )
             .proxy(ureq::Proxy::try_from_env())
             .http_status_as_error(false)
+            // Redirects must stay on https unless plain http was opted into.
+            .https_only(!opts.allow_insecure)
+            .max_redirects(5)
+            .timeout_resolve(Some(Duration::from_secs(20)))
             .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_body(Some(Duration::from_secs(60)))
+            .timeout_send_request(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(Some(Duration::from_secs(120)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
             .build()
             .new_agent();
         Ok(HttpSource { agent, url: url.to_string(), display, auth: opts.authorization.clone(), size: OnceLock::new() })
+    }
+
+    /// Maps a failed request to an error class. Only failures that a retry
+    /// can fix are transport errors; TLS and policy failures are permanent.
+    fn call_error(&self, e: ureq::Error) -> Error {
+        let msg = format!("{}: {}", self.display, redact(&e.to_string()));
+        let tls = |io: &std::io::Error| io.get_ref().is_some_and(|inner| inner.is::<rustls::Error>());
+        match &e {
+            ureq::Error::RequireHttpsOnly(_) | ureq::Error::TlsRequired => Error::InvalidArgument(format!(
+                "{msg} (a redirect left https; plain http needs an explicit insecure opt-in)"
+            )),
+            ureq::Error::Tls(_) | ureq::Error::Rustls(_) => Error::Authentication(format!("{msg} (TLS)")),
+            ureq::Error::Io(io) if tls(io) => Error::Authentication(format!("{msg} (TLS)")),
+            ureq::Error::BadUri(_) | ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => {
+                Error::Protocol(msg)
+            }
+            _ => Error::Transport(msg),
+        }
     }
 
     fn get_range(&self, start: u64, end_inclusive: u64) -> Result<(u16, Option<String>, Vec<u8>)> {
@@ -81,8 +106,7 @@ impl HttpSource {
         if let Some(a) = &self.auth {
             req = req.header("Authorization", a);
         }
-        let mut resp =
-            req.call().map_err(|e| Error::Transport(format!("{}: {}", self.display, redact(&e.to_string()))))?;
+        let mut resp = req.call().map_err(|e| self.call_error(e))?;
         let status = resp.status().as_u16();
         let range = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).map(String::from);
         match status {
