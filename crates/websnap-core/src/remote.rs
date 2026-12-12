@@ -34,10 +34,17 @@ pub fn default_store_dir() -> PathBuf {
 }
 
 /// Whether a location names an SSH release root (`ssh://host/path` or the
-/// scp-like `host:path`) rather than a local directory.
+/// scp-like `host:path`) rather than a local directory. As with scp, a colon
+/// counts only before the first slash, and a path that exists locally is
+/// local (write `./a:b` for a new local directory with a colon).
 pub fn is_ssh(dest: &str) -> bool {
-    dest.starts_with("ssh://")
-        || (!cfg!(windows) && !Path::new(dest).exists() && dest.contains(':') && !dest.contains("://"))
+    if dest.starts_with("ssh://") {
+        return true;
+    }
+    !cfg!(windows)
+        && !dest.contains("://")
+        && !Path::new(dest).exists()
+        && dest.split_once(':').is_some_and(|(host, _)| host.len() >= 2 && !host.contains('/'))
 }
 
 /// Sends a snapshot to a release root, optionally activating and naming it.
@@ -154,4 +161,19 @@ pub fn pull_http(
         elapsed_ms: start.elapsed().as_millis() as u64,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tells_ssh_destinations_from_local_paths() {
+        assert!(super::is_ssh("ssh://host/srv/app"));
+        if !cfg!(windows) {
+            assert!(super::is_ssh("deploy@host:/srv/app"));
+            assert!(super::is_ssh("host:app"));
+            for local in ["./new:dir", "dist/a:b", "/tmp/x:y", "c:dir"] {
+                assert!(!super::is_ssh(local), "{local}");
+            }
+        }
+    }
 }

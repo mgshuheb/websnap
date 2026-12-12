@@ -39,13 +39,22 @@ impl SshTarget {
             None => (None, authority),
         };
         let (host, port) = if s.starts_with("ssh://") {
-            match hostport.rsplit_once(':') {
-                Some((h, p)) if !h.ends_with(']') || hostport.starts_with('[') => {
-                    let port = p.parse::<u16>().map_err(|_| bad("invalid port"))?;
-                    (h.trim_start_matches('[').trim_end_matches(']').to_string(), Some(port))
+            // [v6-address] or [v6-address]:port, otherwise host or host:port.
+            let (h, p) = match hostport.strip_prefix('[') {
+                Some(r) => {
+                    let (h, after) = r.split_once(']').ok_or_else(|| bad("unterminated [ in host"))?;
+                    match after {
+                        "" => (h, None),
+                        _ => (h, Some(after.strip_prefix(':').ok_or_else(|| bad("invalid port"))?)),
+                    }
                 }
-                _ => (hostport.trim_start_matches('[').trim_end_matches(']').to_string(), None),
-            }
+                None => match hostport.split_once(':') {
+                    Some((h, p)) => (h, Some(p)),
+                    None => (hostport, None),
+                },
+            };
+            let port = p.map(|p| p.parse::<u16>().map_err(|_| bad("invalid port"))).transpose()?;
+            (h.to_string(), port)
         } else {
             (hostport.to_string(), None)
         };
@@ -227,6 +236,15 @@ mod tests {
         assert_eq!(t.path, "~/app");
         let t = SshTarget::parse("host:releases/app").unwrap();
         assert_eq!((t.host.as_str(), t.path.as_str()), ("host", "releases/app"));
+        for (s, host, port) in
+            [("ssh://[::1]/srv/app", "::1", None), ("ssh://deploy@[fe80::1]:2200/srv/app", "fe80::1", Some(2200))]
+        {
+            let t = SshTarget::parse(s).unwrap();
+            assert_eq!((t.host.as_str(), t.port, t.path.as_str()), (host, port, "/srv/app"), "{s}");
+        }
+        for s in ["ssh://[::1/srv", "ssh://[::1]x/srv", "ssh://host:x/srv"] {
+            assert!(SshTarget::parse(s).is_err(), "{s}");
+        }
     }
 
     #[test]
