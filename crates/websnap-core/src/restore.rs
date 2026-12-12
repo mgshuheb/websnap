@@ -21,7 +21,21 @@ pub struct RestoreOptions {
     /// Replace an existing output directory. The previous directory is moved
     /// aside, the new one renamed into place, and the old one deleted.
     pub replace: bool,
+    /// A previously materialized artifact to copy unchanged files from.
+    pub reuse: Option<ReuseSource>,
 }
+
+/// An existing directory believed to match `manifest`, such as the active
+/// release. Files are copied from it with the operating system's copy
+/// facility (which clones extents on filesystems that support it) and then
+/// verified, so a modified source is detected and the store is used instead.
+#[derive(Debug, Clone)]
+pub struct ReuseSource {
+    pub dir: PathBuf,
+    pub manifest: Manifest,
+}
+
+type ReuseIndex<'a> = std::collections::HashMap<ObjectId, &'a [u8]>;
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RestoreReport {
@@ -36,13 +50,10 @@ pub fn restore(store: &Store, manifest: &Manifest, output: &Path, opts: &Restore
     let start = Instant::now();
     let exists = output.symlink_metadata().is_ok();
     if exists && !opts.replace {
-        return Err(Error::Conflict(format!(
-            "{} already exists; pass replace to overwrite it",
-            output.display()
-        )));
+        return Err(Error::Conflict(format!("{} already exists; pass replace to overwrite it", output.display())));
     }
     let staging = staging_path(output)?;
-    let result = materialize(store, manifest, &staging);
+    let result = materialize_with(store, manifest, &staging, opts.reuse.as_ref());
     if let Err(e) = result {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);
@@ -88,10 +99,7 @@ fn staging_path(output: &Path) -> Result<PathBuf> {
         _ => PathBuf::from("."),
     };
     if !parent.is_dir() {
-        return Err(Error::InvalidArgument(format!(
-            "parent directory of {} does not exist",
-            output.display()
-        )));
+        return Err(Error::InvalidArgument(format!("parent directory of {} does not exist", output.display())));
     }
     unique_sibling(output, "staging")
 }
@@ -113,6 +121,23 @@ fn unique_sibling(path: &Path, what: &str) -> Result<PathBuf> {
 
 /// Builds the complete tree in `dest`, which must not exist.
 pub fn materialize(store: &Store, manifest: &Manifest, dest: &Path) -> Result<()> {
+    materialize_with(store, manifest, dest, None)
+}
+
+fn materialize_with(store: &Store, manifest: &Manifest, dest: &Path, reuse: Option<&ReuseSource>) -> Result<()> {
+    let index: ReuseIndex = reuse
+        .map(|r| {
+            r.manifest
+                .entries
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntryKind::File { content, .. } => Some((*content, &e.path[..])),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let reuse = reuse.map(|r| (r.dir.as_path(), &index));
     fs::create_dir(dest).map_err(Error::io("create directory", dest))?;
     for e in &manifest.entries {
         if matches!(e.kind, EntryKind::Dir) {
@@ -128,7 +153,7 @@ pub fn materialize(store: &Store, manifest: &Manifest, dest: &Path) -> Result<()
         .entries
         .par_iter()
         .filter(|e| matches!(e.kind, EntryKind::File { .. }))
-        .try_for_each(|e| write_file(store, e, dest, per_file_sync))?;
+        .try_for_each(|e| write_file(store, e, dest, per_file_sync, reuse))?;
     for e in &manifest.entries {
         if let EntryKind::Symlink { target } = &e.kind {
             make_symlink(target, &join(dest, e)?, e)?;
@@ -159,30 +184,25 @@ fn collision(e: &Entry, err: std::io::Error) -> std::result::Result<Error, std::
     }
 }
 
-fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool) -> Result<()> {
-    let EntryKind::File {
-        executable,
-        size,
-        content,
-        chunks,
-    } = &e.kind
-    else {
-        unreachable!()
-    };
+fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool, reuse: Option<(&Path, &ReuseIndex)>) -> Result<()> {
+    let EntryKind::File { executable, size, content, chunks } = &e.kind else { unreachable!() };
     let path = join(dest, e)?;
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .read(true)
         .open(&path)
         .map_err(|err| collision(e, err).unwrap_or_else(|err| Error::io("create", &path)(err)))?;
-    if chunks.is_empty() {
+    let reused = match reuse.and_then(|(dir, idx)| idx.get(content).map(|rel| (dir, *rel))) {
+        Some((dir, rel)) if *size > 0 => copy_verified(dir, rel, &mut f, *content, *size)?,
+        _ => false,
+    };
+    if reused {
+    } else if chunks.is_empty() {
         // The blob identity is the content identity, and get_blob verifies it.
         let data = store.get_blob(content)?;
         if data.len() as u64 != *size {
-            return Err(Error::CorruptObject {
-                id: *content,
-                reason: "size differs from manifest".into(),
-            });
+            return Err(Error::CorruptObject { id: *content, reason: "size differs from manifest".into() });
         }
         f.write_all(&data).map_err(Error::io("write", &path))?;
     } else {
@@ -190,10 +210,7 @@ fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool) -> Result<()> {
         for c in chunks {
             let data = store.get_blob(&c.id)?;
             if data.len() != c.len as usize {
-                return Err(Error::CorruptObject {
-                    id: c.id,
-                    reason: "length differs from manifest".into(),
-                });
+                return Err(Error::CorruptObject { id: c.id, reason: "length differs from manifest".into() });
             }
             hasher.update(&data);
             f.write_all(&data).map_err(Error::io("write", &path))?;
@@ -212,12 +229,64 @@ fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool) -> Result<()> {
     Ok(())
 }
 
+/// Copies `rel` from `dir` into `f` and verifies the copy. Returns false,
+/// leaving `f` empty, when the source is missing or does not match.
+fn copy_verified(dir: &Path, rel: &[u8], f: &mut File, content: ObjectId, size: u64) -> Result<bool> {
+    use std::io::{Read, Seek};
+    let mut src_path = dir.to_path_buf();
+    for c in rel.split(|&b| b == b'/') {
+        src_path.push(bytes_to_os(c));
+    }
+    // Never follow a symlink planted in place of a file in the source.
+    let Ok(meta) = fs::symlink_metadata(&src_path) else { return Ok(false) };
+    if !meta.is_file() || meta.len() != size {
+        return Ok(false);
+    }
+    let Ok(mut src) = File::open(&src_path) else { return Ok(false) };
+    // std::io::copy between files uses copy_file_range on Linux, which can
+    // share extents (reflink) on filesystems such as Btrfs and XFS.
+    if std::io::copy(&mut src, f).is_err() {
+        return reset(f).map(|_| false);
+    }
+    f.rewind().map_err(|e| Error::io("seek", &src_path)(e))?;
+    let mut hasher = ObjectId::blob_hasher();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| Error::io("read", &src_path)(e))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    if total == size && ObjectId(*hasher.finalize().as_bytes()) == content {
+        return Ok(true);
+    }
+    reset(f).map(|_| false)
+}
+
+fn reset(f: &mut File) -> Result<()> {
+    use std::io::Seek;
+    f.set_len(0).and_then(|_| f.rewind().map(|_| ())).map_err(|e| Error::io("truncate", Path::new("staging file"))(e))
+}
+
+#[cfg(unix)]
+fn bytes_to_os(c: &[u8]) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(c).to_os_string()
+}
+
+#[cfg(not(unix))]
+fn bytes_to_os(c: &[u8]) -> std::ffi::OsString {
+    String::from_utf8_lossy(c).into_owned().into()
+}
+
 #[cfg(unix)]
 fn set_mode(f: &File, executable: bool, path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = if executable { 0o755 } else { 0o644 };
-    f.set_permissions(fs::Permissions::from_mode(mode))
-        .map_err(Error::io("set permissions", path))
+    f.set_permissions(fs::Permissions::from_mode(mode)).map_err(Error::io("set permissions", path))
 }
 
 #[cfg(not(unix))]
@@ -264,14 +333,9 @@ fn component(c: &[u8], _: &Entry) -> Result<std::ffi::OsString> {
 
 #[cfg(not(unix))]
 fn component(c: &[u8], e: &Entry) -> Result<std::ffi::OsString> {
-    let bad = |reason: &str| Error::InvalidPath {
-        path: e.path_lossy(),
-        reason: reason.into(),
-    };
+    let bad = |reason: &str| Error::InvalidPath { path: e.path_lossy(), reason: reason.into() };
     let s = std::str::from_utf8(c).map_err(|_| bad("name is not valid Unicode"))?;
-    if s.chars()
-        .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*') || (ch as u32) < 32)
-    {
+    if s.chars().any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*') || (ch as u32) < 32) {
         return Err(bad("name contains a character Windows does not allow"));
     }
     if s.ends_with('.') || s.ends_with(' ') {

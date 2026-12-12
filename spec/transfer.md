@@ -17,8 +17,8 @@ payload          canonical CBOR map (spec/snapshot.md §2)
 | 1    | Hello    | 0 version, 1 max frame bytes, 2 codec ids, 3 agent string       |
 | 2    | Offer    | 0 descriptor JSON, 1 activate (bool)                            |
 | 3    | Request  | 0 snapshot reference (text)                                     |
-| 4    | Status   | 0: 0 complete, 1 need manifest, 2 have manifest                 |
-| 5    | Manifest | 0 codec, 1 raw length, 2 payload                                |
+| 4    | Status   | 0: 0 complete, 1 need manifest, 2 have manifest; 1 base manifests |
+| 5    | Manifest | 0 codec, 1 raw length, 2 payload, ? 3 base manifest             |
 | 6    | Want     | 0 concatenated 32-byte blob identities, 1 last (bool)           |
 | 7    | Objects  | 0 array of [id, codec, raw length, payload]                     |
 | 8    | Done     | (empty map)                                                     |
@@ -48,6 +48,16 @@ Objects … Objects           ───────────▶
 Done                        ───────────▶
                             ◀─────────── Result
 ```
+
+With *need manifest*, the receiver lists up to 16 manifest identities it
+holds (the reference implementation offers those of its 8 most recently
+used snapshots). The sender MAY send the manifest as a zstd frame that uses
+the raw bytes of one of those manifests as a reference prefix (key 3 names
+it; codec is zstd). The decoder window is bounded by the sum of base and
+manifest size and both are limited to 64 MiB. Consecutive releases share
+most entries, so this delta is typically a small fraction of the compressed
+manifest. The decoded manifest is verified against the offered identity
+either way.
 
 If Status is *complete* (the receiver retains the snapshot and holds all its
 blobs) the sender skips straight to waiting for `Result`; no manifest or

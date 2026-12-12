@@ -53,9 +53,9 @@ impl Entry {
     /// Blobs needed to reconstruct this entry, with their lengths.
     pub fn blobs(&self) -> impl Iterator<Item = (ObjectId, u64)> + '_ {
         let (single, chunks) = match &self.kind {
-            EntryKind::File {
-                content, chunks, size, ..
-            } if chunks.is_empty() => (Some((*content, *size)), &chunks[..]),
+            EntryKind::File { content, chunks, size, .. } if chunks.is_empty() => {
+                (Some((*content, *size)), &chunks[..])
+            }
             EntryKind::File { chunks, .. } => (None, &chunks[..]),
             _ => (None, &[][..]),
         };
@@ -134,11 +134,8 @@ impl Manifest {
                 limits.max_entries
             )));
         }
-        let entries = items
-            .into_iter()
-            .map(decode_entry)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(invalid)?;
+        let entries =
+            items.into_iter().map(decode_entry).collect::<std::result::Result<Vec<_>, _>>().map_err(invalid)?;
         let manifest = Manifest { profile, entries };
         manifest.validate(limits)?;
         Ok(manifest)
@@ -153,10 +150,7 @@ impl Manifest {
         let mut prev: Option<&[u8]> = None;
         let mut total: u64 = 0;
         for e in &self.entries {
-            let bad = |reason: &str| Error::InvalidPath {
-                path: e.path_lossy(),
-                reason: reason.to_string(),
-            };
+            let bad = |reason: &str| Error::InvalidPath { path: e.path_lossy(), reason: reason.to_string() };
             validate_path(&e.path, limits).map_err(bad)?;
             if prev.is_some_and(|p| p >= &e.path[..]) {
                 return Err(Error::InvalidManifest(format!(
@@ -177,9 +171,7 @@ impl Manifest {
                 EntryKind::Symlink { target } => {
                     validate_symlink(&e.path, target).map_err(bad)?;
                 }
-                EntryKind::File {
-                    size, content, chunks, ..
-                } => {
+                EntryKind::File { size, content, chunks, .. } => {
                     total = total
                         .checked_add(*size)
                         .ok_or_else(|| Error::LimitExceeded("total artifact size overflows".into()))?;
@@ -227,10 +219,7 @@ impl Manifest {
             }
         }
         if total > limits.max_total_size {
-            return Err(Error::LimitExceeded(format!(
-                "artifact is {total} bytes; limit is {}",
-                limits.max_total_size
-            )));
+            return Err(Error::LimitExceeded(format!("artifact is {total} bytes; limit is {}", limits.max_total_size)));
         }
         Ok(())
     }
@@ -270,12 +259,7 @@ fn entry_value(e: &Entry, layout: bool) -> Value {
     let mut map = vec![(0, Value::Bytes(e.path.clone()))];
     match &e.kind {
         EntryKind::Dir => map.push((1, Value::Uint(0))),
-        EntryKind::File {
-            executable,
-            size,
-            content,
-            chunks,
-        } => {
+        EntryKind::File { executable, size, content, chunks } => {
             map.push((1, Value::Uint(1)));
             if *executable {
                 map.push((2, Value::Bool(true)));
@@ -328,16 +312,9 @@ fn decode_entry(v: Value) -> std::result::Result<Entry, cbor::DecodeError> {
                     })
                     .collect::<std::result::Result<_, _>>()?,
             };
-            EntryKind::File {
-                executable,
-                size,
-                content,
-                chunks,
-            }
+            EntryKind::File { executable, size, content, chunks }
         }
-        2 => EntryKind::Symlink {
-            target: m.required(5)?.into_bytes()?,
-        },
+        2 => EntryKind::Symlink { target: m.required(5)?.into_bytes()? },
         _ => return Err(E("unknown entry type")),
     };
     m.finish()?;
@@ -423,17 +400,11 @@ mod tests {
     }
 
     fn dir(path: &str) -> Entry {
-        Entry {
-            path: path.as_bytes().to_vec(),
-            kind: EntryKind::Dir,
-        }
+        Entry { path: path.as_bytes().to_vec(), kind: EntryKind::Dir }
     }
 
     fn sample() -> Manifest {
-        Manifest {
-            profile: 1,
-            entries: vec![dir("a"), file("a/b.js", b"x"), file("c", b"")],
-        }
+        Manifest { profile: 1, entries: vec![dir("a"), file("a/b.js", b"x"), file("c", b"")] }
     }
 
     #[test]
@@ -458,20 +429,11 @@ mod tests {
     #[test]
     fn rejects_unsorted_and_orphans() {
         let l = Limits::default();
-        let m = Manifest {
-            profile: 1,
-            entries: vec![file("b", b""), file("a", b"")],
-        };
+        let m = Manifest { profile: 1, entries: vec![file("b", b""), file("a", b"")] };
         assert!(m.validate(&l).is_err());
-        let m = Manifest {
-            profile: 1,
-            entries: vec![file("a/b", b"")],
-        };
+        let m = Manifest { profile: 1, entries: vec![file("a/b", b"")] };
         assert!(m.validate(&l).is_err());
-        let m = Manifest {
-            profile: 1,
-            entries: vec![file("a", b""), file("a/b", b"")],
-        };
+        let m = Manifest { profile: 1, entries: vec![file("a", b""), file("a/b", b"")] };
         assert!(m.validate(&l).is_err(), "file cannot be a parent");
     }
 
@@ -506,11 +468,7 @@ mod tests {
             (3, Value::Uint(0)),
             (4, Value::Bytes(ObjectId::blob(b"").0.to_vec())),
         ]);
-        let doc = Value::Map(vec![
-            (0, Value::Uint(1)),
-            (1, Value::Uint(1)),
-            (2, Value::Array(vec![entry])),
-        ]);
+        let doc = Value::Map(vec![(0, Value::Uint(1)), (1, Value::Uint(1)), (2, Value::Array(vec![entry]))]);
         assert!(Manifest::decode(&cbor::encode(&doc), &Limits::default()).is_err());
     }
 }

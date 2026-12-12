@@ -146,3 +146,69 @@ mod tests {
         assert!(entropy(&noise) > 7.9);
     }
 }
+
+/// Largest reference (base) accepted for differential encoding. Bounds the
+/// decoder's window memory.
+pub const MAX_DELTA_BASE: usize = 64 << 20;
+
+fn window_log(total: usize) -> u32 {
+    let bits = usize::BITS - total.max(1 << 10).saturating_sub(1).leading_zeros();
+    bits.clamp(10, 27)
+}
+
+/// Encodes `target` as a zstd frame that references `base` (zstd
+/// `--patch-from`). Decoding requires the same base bytes.
+pub fn delta_encode(base: &[u8], target: &[u8]) -> Option<Vec<u8>> {
+    use zstd::zstd_safe::{CCtx, CParameter};
+    if base.len() > MAX_DELTA_BASE || target.len() > MAX_DELTA_BASE {
+        return None;
+    }
+    let mut cctx = CCtx::create();
+    cctx.set_parameter(CParameter::CompressionLevel(ZSTD_LEVEL)).ok()?;
+    cctx.set_parameter(CParameter::WindowLog(window_log(base.len() + target.len()))).ok()?;
+    cctx.set_parameter(CParameter::EnableLongDistanceMatching(true)).ok()?;
+    cctx.ref_prefix(base).ok()?;
+    let mut out = Vec::with_capacity(zstd::zstd_safe::compress_bound(target.len()));
+    cctx.compress2(&mut out, target).ok()?;
+    Some(out)
+}
+
+/// Decodes a frame produced by [`delta_encode`] into exactly `raw_len`
+/// bytes. `raw_len` must already be bounded by the caller.
+pub fn delta_decode(base: &[u8], payload: &[u8], raw_len: usize, id: ObjectId) -> Result<Vec<u8>> {
+    use zstd::zstd_safe::{DCtx, DParameter};
+    let corrupt = |reason: String| Error::CorruptObject { id, reason };
+    if base.len() > MAX_DELTA_BASE || raw_len > MAX_DELTA_BASE {
+        return Err(corrupt("delta base or target exceeds the size limit".into()));
+    }
+    let mut dctx = DCtx::create();
+    dctx.set_parameter(DParameter::WindowLogMax(window_log(base.len() + raw_len)))
+        .map_err(|_| corrupt("zstd window".into()))?;
+    dctx.ref_prefix(base).map_err(|_| corrupt("zstd prefix".into()))?;
+    let mut out = Vec::with_capacity(raw_len);
+    dctx.decompress(&mut out, payload)
+        .map_err(|c| corrupt(format!("zstd delta: {}", zstd::zstd_safe::get_error_name(c))))?;
+    if out.len() != raw_len {
+        return Err(corrupt(format!("delta decoded {} bytes, expected {raw_len}", out.len())));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::*;
+
+    #[test]
+    fn delta_round_trip_is_small_for_similar_inputs() {
+        let base: Vec<u8> = (0..2_000_000u32).flat_map(|i| (i.wrapping_mul(2654435761) >> 8).to_le_bytes()).collect();
+        let mut target = base.clone();
+        target.splice(1_000_000..1_000_000, *b"inserted");
+        target[1_500_000] ^= 1;
+        let d = delta_encode(&base, &target).unwrap();
+        assert!(d.len() < 16 * 1024, "{}", d.len()); // 8 MB target: well under 1%
+        let id = ObjectId::blob(&target);
+        assert_eq!(delta_decode(&base, &d, target.len(), id).unwrap(), target);
+        assert!(delta_decode(&base[1..], &d, target.len(), id).map(|v| v != target).unwrap_or(true));
+        assert!(delta_decode(&base, &d, target.len() - 1, id).is_err());
+    }
+}

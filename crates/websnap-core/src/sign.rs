@@ -100,10 +100,7 @@ impl SecretKey {
     }
 
     pub fn sign(&self, snapshot: &ObjectId) -> Signature {
-        Signature {
-            key: self.public().to_string(),
-            sig: hex(&self.0.sign(&message(snapshot)).to_bytes()),
-        }
+        Signature { key: self.public().to_string(), sig: hex(&self.0.sign(&message(snapshot)).to_bytes()) }
     }
 
     /// Serialized form. Treat as secret.
@@ -146,9 +143,7 @@ impl SecretKey {
             opts.mode(0o600);
         }
         let mut f = opts.open(path).map_err(Error::io("create", path))?;
-        f.write_all(self.to_secret_string().as_bytes())
-            .and_then(|_| f.sync_all())
-            .map_err(Error::io("write", path))
+        f.write_all(self.to_secret_string().as_bytes()).and_then(|_| f.sync_all()).map_err(Error::io("write", path))
     }
 }
 
@@ -167,11 +162,7 @@ pub enum Authenticity {
 /// Checks signatures. Every present signature must be cryptographically valid;
 /// a malformed or invalid signature is an error even when untrusted.
 pub fn check(snapshot: &ObjectId, sigs: &[Signature], trusted: &[PublicKey]) -> Result<Authenticity> {
-    let mut result = if sigs.is_empty() {
-        Authenticity::Unsigned
-    } else {
-        Authenticity::SignedUntrusted
-    };
+    let mut result = if sigs.is_empty() { Authenticity::Unsigned } else { Authenticity::SignedUntrusted };
     for s in sigs {
         let key = PublicKey::parse(&s.key).map_err(|_| Error::Signature("malformed signer key".into()))?;
         key.verify(snapshot, s)?;
@@ -195,18 +186,12 @@ mod tests {
         assert!(k.public().verify(&ObjectId::blob(b"other"), &sig).is_err());
         assert_eq!(
             check(&id, std::slice::from_ref(&sig), &[k.public()]).unwrap(),
-            Authenticity::Trusted {
-                key: k.public().to_string()
-            }
+            Authenticity::Trusted { key: k.public().to_string() }
         );
         let other = SecretKey::generate().unwrap();
-        assert_eq!(
-            check(&id, std::slice::from_ref(&sig), &[other.public()]).unwrap(),
-            Authenticity::SignedUntrusted
-        );
+        assert_eq!(check(&id, std::slice::from_ref(&sig), &[other.public()]).unwrap(), Authenticity::SignedUntrusted);
         let mut bad = sig;
-        bad.sig
-            .replace_range(0..2, if &bad.sig[0..2] == "00" { "01" } else { "00" });
+        bad.sig.replace_range(0..2, if &bad.sig[0..2] == "00" { "01" } else { "00" });
         assert!(check(&id, &[bad], &[]).is_err());
     }
 

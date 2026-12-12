@@ -28,10 +28,7 @@ impl SshTarget {
         let (authority, path) = if let Some(rest) = s.strip_prefix("ssh://") {
             let slash = rest.find('/').ok_or_else(|| bad("missing path"))?;
             let path = &rest[slash..];
-            let path = path
-                .strip_prefix("/~/")
-                .map(|p| format!("~/{p}"))
-                .unwrap_or_else(|| path.to_string());
+            let path = path.strip_prefix("/~/").map(|p| format!("~/{p}")).unwrap_or_else(|| path.to_string());
             (&rest[..slash], path)
         } else {
             let colon = s.find(':').ok_or_else(|| bad("expected [user@]host:path"))?;
@@ -54,18 +51,14 @@ impl SshTarget {
         };
         let ok_host = !host.is_empty()
             && !host.starts_with('-')
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'));
+            && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'));
         if !ok_host {
             return Err(bad("host contains unsupported characters"));
         }
         if let Some(u) = &user
             && (u.is_empty()
                 || u.starts_with('-')
-                || !u
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+                || !u.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
         {
             return Err(bad("user contains unsupported characters"));
         }
@@ -94,9 +87,7 @@ fn validate_remote_word(s: &str) -> Result<()> {
     if ok {
         Ok(())
     } else {
-        Err(Error::InvalidArgument(format!(
-            "{s:?} contains characters not allowed in a remote command"
-        )))
+        Err(Error::InvalidArgument(format!("{s:?} contains characters not allowed in a remote command")))
     }
 }
 
@@ -137,24 +128,16 @@ impl SshSession {
         for a in &opts.serve_args {
             validate_remote_word(a)?;
         }
-        let mut remote = vec![
-            opts.remote_command.clone(),
-            "serve".into(),
-            "--root".into(),
-            target.path.clone(),
-        ];
+        let mut remote = vec![opts.remote_command.clone(), "serve".into(), "--root".into(), target.path.clone()];
         remote.extend(opts.serve_args.iter().cloned());
         let mut cmd = Command::new(&opts.ssh[0]);
-        cmd.args(&opts.ssh[1..])
-            .args(["-o", "BatchMode=yes", "-T", "-e", "none"]);
+        cmd.args(&opts.ssh[1..]).args(["-o", "BatchMode=yes", "-T", "-e", "none"]);
         if let Some(p) = target.port {
             cmd.args(["-p", &p.to_string()]);
         }
         cmd.arg(target.destination()).arg(remote.join(" "));
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| Error::Transport(format!("starting {}: {e}", opts.ssh[0])))?;
+        let mut child = cmd.spawn().map_err(|e| Error::Transport(format!("starting {}: {e}", opts.ssh[0])))?;
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let mut err_pipe = child.stderr.take().expect("piped");
@@ -172,10 +155,7 @@ impl SshSession {
                 }
             }
         });
-        let conn = Conn::new(
-            BufReader::with_capacity(1 << 20, stdout),
-            BufWriter::with_capacity(1 << 20, stdin),
-        );
+        let conn = Conn::new(BufReader::with_capacity(1 << 20, stdout), BufWriter::with_capacity(1 << 20, stdin));
         Ok((SshSession { child, stderr }, conn))
     }
 
@@ -183,10 +163,7 @@ impl SshSession {
     /// error. Call after the protocol exchange, with its result.
     pub fn finish<T>(mut self, conn: SshConn, result: Result<T>) -> Result<T> {
         drop(conn);
-        let status = self
-            .child
-            .wait()
-            .map_err(|e| Error::Transport(format!("waiting for ssh: {e}")))?;
+        let status = self.child.wait().map_err(|e| Error::Transport(format!("waiting for ssh: {e}")))?;
         // Give the stderr reader a moment to drain after the process exits.
         std::thread::sleep(std::time::Duration::from_millis(20));
         let stderr = String::from_utf8_lossy(&self.stderr.lock().unwrap()).trim().to_string();
@@ -199,11 +176,7 @@ impl SshSession {
 }
 
 fn classify(code: Option<i32>, stderr: &str) -> Error {
-    let detail = if stderr.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", last_lines(stderr))
-    };
+    let detail = if stderr.is_empty() { String::new() } else { format!(": {}", last_lines(stderr)) };
     match code {
         Some(127) => Error::Unsupported(format!(
             "websnap is not installed or not on PATH on the remote host (set WEBSNAP_REMOTE_COMMAND){detail}"

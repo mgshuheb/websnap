@@ -234,10 +234,7 @@ enum KeyCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let out = Out {
-        json: cli.global.json,
-        quiet: cli.global.quiet,
-    };
+    let out = Out { json: cli.global.json, quiet: cli.global.quiet };
     match run(cli, &out) {
         Ok(code) => code,
         Err(e) => {
@@ -286,11 +283,7 @@ fn store_dir(g: &Global) -> PathBuf {
 }
 
 fn store_opts(g: &Global, wait: bool) -> StoreOptions {
-    StoreOptions {
-        durable: !g.no_fsync,
-        wait,
-        ..Default::default()
-    }
+    StoreOptions { durable: !g.no_fsync, wait, ..Default::default() }
 }
 
 fn open_store(g: &Global, access: Access, wait: bool) -> Result<Store, Error> {
@@ -309,11 +302,7 @@ fn input(store: &Store, spec: &str) -> Result<Input, Error> {
     let path = Path::new(spec);
     if path.is_file() {
         if spec.ends_with(".snap.json") || spec.ends_with(".json") {
-            let bytes = std::fs::read(path).map_err(|e| Error::Io {
-                op: "read",
-                path: path.into(),
-                source: e,
-            })?;
+            let bytes = std::fs::read(path).map_err(|e| Error::Io { op: "read", path: path.into(), source: e })?;
             return Ok(Input::Descriptor(Descriptor::from_json(&bytes)?));
         }
         return Ok(Input::Bundle(path.to_path_buf()));
@@ -351,13 +340,7 @@ fn load(store: &Store, spec: &str, out: &Out) -> Result<(Descriptor, Manifest), 
 fn trusted_keys(t: &TrustArgs) -> Result<Vec<PublicKey>, Error> {
     t.trusted_key
         .iter()
-        .map(|k| {
-            if Path::new(k).is_file() {
-                PublicKey::load(Path::new(k))
-            } else {
-                PublicKey::parse(k)
-            }
-        })
+        .map(|k| if Path::new(k).is_file() { PublicKey::load(Path::new(k)) } else { PublicKey::parse(k) })
         .collect()
 }
 
@@ -389,10 +372,7 @@ fn verify_content(store: &Store, m: &Manifest) -> Result<u64, Error> {
     blobs.par_iter().try_for_each(|(id, len)| {
         let data = store.get_blob(id)?;
         if data.len() as u64 != *len {
-            return Err(Error::CorruptObject {
-                id: *id,
-                reason: "length differs from manifest".into(),
-            });
+            return Err(Error::CorruptObject { id: *id, reason: "length differs from manifest".into() });
         }
         Ok(())
     })?;
@@ -440,19 +420,10 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             out.emit(json!(report), || {
                 vec![
                     ("Snapshot", snapshot.to_string()),
-                    (
-                        "Files",
-                        format!(
-                            "{} ({} directories, {} symlinks)",
-                            report.files, report.dirs, report.symlinks
-                        ),
-                    ),
+                    ("Files", format!("{} ({} directories, {} symlinks)", report.files, report.dirs, report.symlinks)),
                     ("Artifact size", bytes(report.bytes)),
                     ("Content reused", bytes(report.reused_bytes)),
-                    (
-                        "Stored",
-                        format!("{} in {} new objects", bytes(report.stored_bytes), report.new_blobs),
-                    ),
+                    ("Stored", format!("{} in {} new objects", bytes(report.stored_bytes), report.new_blobs)),
                     ("Elapsed", format!("{} ms", report.elapsed_ms)),
                 ]
             });
@@ -466,30 +437,23 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 load(&store, &snapshot, out)?
             };
             let s = m.stats();
-            let entries: Vec<_> = if files {
-                m.entries.iter().map(entry_json).collect()
-            } else {
-                Vec::new()
-            };
-            out.emit(
-                json!({"descriptor": d, "stats": s, "profile": m.profile, "entries": entries}),
-                || {
-                    let mut rows = vec![
-                        ("Snapshot", d.snapshot.to_string()),
-                        ("Manifest", d.manifest.to_string()),
-                        ("Files", s.files.to_string()),
-                        ("Directories", s.dirs.to_string()),
-                        ("Symlinks", s.symlinks.to_string()),
-                        ("Artifact size", bytes(s.bytes)),
-                        ("Chunking profile", m.profile.to_string()),
-                        ("Signatures", d.signatures.len().to_string()),
-                    ];
-                    if !d.requires.is_empty() {
-                        rows.push(("Requires", d.requires.join(", ")));
-                    }
-                    rows
-                },
-            );
+            let entries: Vec<_> = if files { m.entries.iter().map(entry_json).collect() } else { Vec::new() };
+            out.emit(json!({"descriptor": d, "stats": s, "profile": m.profile, "entries": entries}), || {
+                let mut rows = vec![
+                    ("Snapshot", d.snapshot.to_string()),
+                    ("Manifest", d.manifest.to_string()),
+                    ("Files", s.files.to_string()),
+                    ("Directories", s.dirs.to_string()),
+                    ("Symlinks", s.symlinks.to_string()),
+                    ("Artifact size", bytes(s.bytes)),
+                    ("Chunking profile", m.profile.to_string()),
+                    ("Signatures", d.signatures.len().to_string()),
+                ];
+                if !d.requires.is_empty() {
+                    rows.push(("Requires", d.requires.join(", ")));
+                }
+                rows
+            });
             if files && !out.json && !out.quiet {
                 for e in &m.entries {
                     println!("{}", entry_line(e));
@@ -530,27 +494,19 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                     });
                 }
             }
-            out.emit(
-                json!({"snapshot": d.snapshot, "integrity": "passed", "authenticity": auth}),
-                || {
-                    vec![
-                        ("Snapshot", d.snapshot.to_string()),
-                        ("Integrity", "passed".into()),
-                        ("Authenticity", auth_label(&auth)),
-                    ]
-                },
-            );
+            out.emit(json!({"snapshot": d.snapshot, "integrity": "passed", "authenticity": auth}), || {
+                vec![
+                    ("Snapshot", d.snapshot.to_string()),
+                    ("Integrity", "passed".into()),
+                    ("Authenticity", auth_label(&auth)),
+                ]
+            });
         }
-        Command::Restore {
-            snapshot,
-            output,
-            replace,
-            trust,
-        } => {
+        Command::Restore { snapshot, output, replace, trust } => {
             let store = open_store(g, Access::Shared, true)?;
             let (d, m) = load(&store, &snapshot, out)?;
             let auth = check_trust(&d, &trust)?;
-            let r = websnap_core::restore(&store, &m, &output, &RestoreOptions { replace })?;
+            let r = websnap_core::restore(&store, &m, &output, &RestoreOptions { replace, reuse: None })?;
             store.record_history(&d.snapshot, "restore")?;
             out.emit(json!({"report": r, "authenticity": auth}), || {
                 vec![
@@ -598,18 +554,8 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 vec![
                     ("Snapshot", id.to_string()),
                     ("Output", output.display().to_string()),
-                    (
-                        "Kind",
-                        if r.complete {
-                            "portable".into()
-                        } else {
-                            "incremental".to_string()
-                        },
-                    ),
-                    (
-                        "Objects",
-                        format!("{} included, {} omitted", r.objects, r.omitted_objects),
-                    ),
+                    ("Kind", if r.complete { "portable".into() } else { "incremental".to_string() }),
+                    ("Objects", format!("{} included, {} omitted", r.objects, r.omitted_objects)),
                     ("Size", bytes(r.bytes)),
                 ]
             });
@@ -633,26 +579,15 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 out.emit(json!({"history": h, "refs": refs.iter().map(|(n, i)| json!({"name": n, "snapshot": i})).collect::<Vec<_>>()}), Vec::new);
             } else if !out.quiet {
                 for e in &h {
-                    let names: Vec<&str> = refs
-                        .iter()
-                        .filter(|(_, i)| *i == e.snapshot)
-                        .map(|(n, _)| n.as_str())
-                        .collect();
-                    let retained = if store.has_snapshot(&e.snapshot) {
-                        ""
-                    } else {
-                        " (removed)"
-                    };
+                    let names: Vec<&str> =
+                        refs.iter().filter(|(_, i)| *i == e.snapshot).map(|(n, _)| n.as_str()).collect();
+                    let retained = if store.has_snapshot(&e.snapshot) { "" } else { " (removed)" };
                     println!(
                         "{}  {:<8} {}{}{}",
                         e.time,
                         e.event,
                         e.snapshot.short(),
-                        if names.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" [{}]", names.join(", "))
-                        },
+                        if names.is_empty() { String::new() } else { format!(" [{}]", names.join(", ")) },
                         retained
                     );
                 }
@@ -690,29 +625,15 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             store.set_ref(&name, &id)?;
             out.note(&format!("{name} -> {id}"));
         }
-        Command::Gc {
-            dry_run,
-            keep_last,
-            wait,
-        } => {
+        Command::Gc { dry_run, keep_last, wait } => {
             let store = open_store(g, Access::Exclusive, wait)?;
             let r = store.gc(GcOptions { dry_run, keep_last })?;
             out.emit(json!(r), || {
                 vec![
                     ("Snapshots removed", r.snapshots_removed.to_string()),
-                    (
-                        "Objects removed",
-                        format!("{} ({})", r.objects_removed, bytes(r.bytes_removed)),
-                    ),
+                    ("Objects removed", format!("{} ({})", r.objects_removed, bytes(r.bytes_removed))),
                     ("Objects retained", r.objects_retained.to_string()),
-                    (
-                        "Mode",
-                        if dry_run {
-                            "dry run".into()
-                        } else {
-                            "applied".to_string()
-                        },
-                    ),
+                    ("Mode", if dry_run { "dry run".into() } else { "applied".to_string() }),
                 ]
             });
         }
@@ -745,38 +666,23 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
         Command::Key(KeyCommand::Generate { output }) => {
             let k = SecretKey::generate()?;
             k.save(&output)?;
-            out.emit(
-                json!({"public_key": k.public().to_string(), "secret_key_file": output}),
-                || {
-                    vec![
-                        ("Public key", k.public().to_string()),
-                        ("Secret key", output.display().to_string()),
-                    ]
-                },
-            );
+            out.emit(json!({"public_key": k.public().to_string(), "secret_key_file": output}), || {
+                vec![("Public key", k.public().to_string()), ("Secret key", output.display().to_string())]
+            });
         }
         Command::Key(KeyCommand::Public { key }) => {
             let k = SecretKey::load(&key)?;
-            out.emit(json!({"public_key": k.public().to_string()}), || {
-                vec![("Public key", k.public().to_string())]
-            });
+            out.emit(json!({"public_key": k.public().to_string()}), || vec![("Public key", k.public().to_string())]);
         }
-        Command::Push {
-            snapshot,
-            destination,
-            activate,
-        } => {
+        Command::Push { snapshot, destination, activate } => {
             let store = open_store(g, Access::Shared, true)?;
             let id = store.resolve(&snapshot)?;
             let r = with_retries(out, || transfer_push(g, &store, &id, &destination, activate))?;
             emit_sync(out, &r);
         }
-        Command::Pull {
-            source,
-            snapshot,
-            trust,
-            allow_http,
-        } if source.starts_with("http://") || source.starts_with("https://") => {
+        Command::Pull { source, snapshot, trust, allow_http }
+            if source.starts_with("http://") || source.starts_with("https://") =>
+        {
             let store = open_store(g, Access::Shared, true)?;
             let start = std::time::Instant::now();
             let http = websnap_core::http::HttpOptions::from_env(allow_http);
@@ -787,10 +693,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 if let Some(s) = &snapshot {
                     let hex = s.trim_start_matches("b3:");
                     if hex.len() < 8 || !desc.snapshot.to_hex().starts_with(hex) {
-                        return Err(Error::InvalidArgument(format!(
-                            "bundle contains {}, not {s}",
-                            desc.snapshot
-                        )));
+                        return Err(Error::InvalidArgument(format!("bundle contains {}, not {s}", desc.snapshot)));
                     }
                 }
                 check_trust(&desc, &trust)?;
@@ -810,12 +713,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             };
             emit_sync(out, &report);
         }
-        Command::Pull {
-            source,
-            snapshot,
-            trust,
-            ..
-        } => {
+        Command::Pull { source, snapshot, trust, .. } => {
             let snapshot = snapshot.ok_or_else(|| {
                 Error::InvalidArgument("pulling from a release root needs a snapshot argument".into())
             })?;
@@ -841,17 +739,10 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             out.emit(json!(r), || {
                 vec![
                     ("Active", r.snapshot.to_string()),
-                    (
-                        "Previous",
-                        r.previous.map(|p| p.to_string()).unwrap_or_else(|| "none".into()),
-                    ),
+                    ("Previous", r.previous.map(|p| p.to_string()).unwrap_or_else(|| "none".into())),
                     (
                         "Reconstructed",
-                        if r.materialized {
-                            "yes".into()
-                        } else {
-                            "no (existing release reused)".to_string()
-                        },
+                        if r.materialized { "yes".into() } else { "no (existing release reused)".to_string() },
                     ),
                     ("Elapsed", format!("{} ms", r.elapsed_ms)),
                 ]
@@ -886,9 +777,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 d.signatures.push(sig.clone());
             }
             store.put_descriptor(&d)?;
-            out.emit(json!(sig), || {
-                vec![("Snapshot", id.to_string()), ("Signed by", sig.key.clone())]
-            });
+            out.emit(json!(sig), || vec![("Snapshot", id.to_string()), ("Signed by", sig.key.clone())]);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -919,23 +808,14 @@ fn verify_bundle(r: &BundleReader<bundle::FileSource>, m: &Manifest, store: &Sto
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<(), Error> {
-    std::fs::write(path, data).map_err(|e| Error::Io {
-        op: "write",
-        path: path.into(),
-        source: e,
-    })
+    std::fs::write(path, data).map_err(|e| Error::Io { op: "write", path: path.into(), source: e })
 }
 
 fn entry_json(e: &websnap_core::manifest::Entry) -> serde_json::Value {
     use websnap_core::manifest::EntryKind;
     match &e.kind {
         EntryKind::Dir => json!({"path": e.path_lossy(), "type": "dir"}),
-        EntryKind::File {
-            executable,
-            size,
-            content,
-            chunks,
-        } => json!({
+        EntryKind::File { executable, size, content, chunks } => json!({
             "path": e.path_lossy(), "type": "file", "size": size, "executable": executable,
             "content": content, "chunks": chunks.len().max(1)
         }),
@@ -950,12 +830,7 @@ fn entry_line(e: &websnap_core::manifest::Entry) -> String {
     match &e.kind {
         EntryKind::Dir => format!("d          {}/", e.path_lossy()),
         EntryKind::File { executable, size, .. } => {
-            format!(
-                "{} {:>9} {}",
-                if *executable { "x" } else { "f" },
-                bytes(*size),
-                e.path_lossy()
-            )
+            format!("{} {:>9} {}", if *executable { "x" } else { "f" }, bytes(*size), e.path_lossy())
         }
         EntryKind::Symlink { target } => {
             format!("l          {} -> {}", e.path_lossy(), String::from_utf8_lossy(target))
@@ -983,10 +858,7 @@ fn transfer_push(g: &Global, store: &Store, id: &ObjectId, dest: &str, activate:
         })?;
         let rr = ReleaseRoot::new(root);
         let dst = rr.open_store(Access::Shared, store_opts(g, true))?;
-        let opts = ReceiveOptions {
-            release_root: Some(root.to_path_buf()),
-            ..Default::default()
-        };
+        let opts = ReceiveOptions { release_root: Some(root.to_path_buf()), ..Default::default() };
         sync::push_local(store, &dst, id, &opts, activate)
     }
 }
@@ -1022,11 +894,7 @@ fn with_retries<T>(out: &Out, mut f: impl FnMut() -> Result<T, Error>) -> Result
                 let mut j = [0u8; 1];
                 let _ = getrandom::fill(&mut j);
                 let delay = std::time::Duration::from_millis((500u64 << attempt) + j[0] as u64 * 2);
-                out.warn(&format!(
-                    "{e}; retrying in {} ms (attempt {}/{ATTEMPTS})",
-                    delay.as_millis(),
-                    attempt + 1
-                ));
+                out.warn(&format!("{e}; retrying in {} ms (attempt {}/{ATTEMPTS})", delay.as_millis(), attempt + 1));
                 std::thread::sleep(delay);
                 attempt += 1;
             }
@@ -1041,10 +909,7 @@ fn emit_sync(out: &Out, r: &SyncReport) {
             ("Snapshot", r.snapshot.to_string()),
             ("Artifact size", bytes(r.artifact_bytes)),
             ("Content reused", bytes(r.reused_bytes)),
-            (
-                "Payload sent",
-                format!("{} in {} objects", bytes(r.payload_bytes), r.objects_sent),
-            ),
+            ("Payload sent", format!("{} in {} objects", bytes(r.payload_bytes), r.objects_sent)),
             ("Protocol total", bytes(r.protocol_bytes)),
             ("Activated", if r.activated { "yes".into() } else { "no".to_string() }),
             ("Elapsed", format!("{} ms", r.elapsed_ms)),

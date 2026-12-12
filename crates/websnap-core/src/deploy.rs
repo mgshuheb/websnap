@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::pack::{PackOptions, scan};
-use crate::restore::{RestoreOptions, restore};
+use crate::restore::{RestoreOptions, ReuseSource, restore};
 use crate::store::{Access, Store, StoreOptions, sync_dir};
 use crate::{Error, ObjectId, Result};
 
@@ -70,10 +70,7 @@ impl ReleaseRoot {
         fs::create_dir_all(&releases).map_err(Error::io("create directory", &releases))?;
         let materialized = if dir.is_dir() {
             if !trust_existing {
-                let opts = PackOptions {
-                    default_excludes: false,
-                    ..Default::default()
-                };
+                let opts = PackOptions { default_excludes: false, ..Default::default() };
                 let (m, _) = scan(&dir, &opts)?;
                 if m.snapshot_id() != *snapshot {
                     return Err(Error::CorruptObject {
@@ -85,7 +82,12 @@ impl ReleaseRoot {
             false
         } else {
             let manifest = store.get_manifest(&desc.manifest)?;
-            restore(store, &manifest, &dir, &RestoreOptions::default())?;
+            // Unchanged files come from the active release when there is one.
+            let reuse = self.current()?.and_then(|cur| {
+                let d = store.get_descriptor(&cur).ok()?;
+                Some(ReuseSource { dir: self.release_dir(&cur), manifest: store.get_manifest(&d.manifest).ok()? })
+            });
+            restore(store, &manifest, &dir, &RestoreOptions { replace: false, reuse })?;
             true
         };
         let previous = self.current()?;
@@ -115,10 +117,7 @@ impl ReleaseRoot {
     fn switch(&self, snapshot: &ObjectId) -> Result<()> {
         let mut rnd = [0u8; 6];
         getrandom::fill(&mut rnd).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
-        let tmp = self.root.join(format!(
-            ".current-{}",
-            rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        ));
+        let tmp = self.root.join(format!(".current-{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         let target = Path::new("releases").join(snapshot.to_hex());
         std::os::unix::fs::symlink(&target, &tmp).map_err(Error::io("create symlink", &tmp))?;
         let current = self.root.join("current");

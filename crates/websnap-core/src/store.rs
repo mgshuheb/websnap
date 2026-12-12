@@ -63,11 +63,7 @@ pub struct StoreOptions {
 
 impl Default for StoreOptions {
     fn default() -> Self {
-        StoreOptions {
-            durable: true,
-            wait: true,
-            limits: Limits::default(),
-        }
+        StoreOptions { durable: true, wait: true, limits: Limits::default() }
     }
 }
 
@@ -158,16 +154,7 @@ impl Store {
 
     pub fn open_with(root: impl Into<PathBuf>, access: Access, opts: StoreOptions) -> Result<Store> {
         let root = root.into();
-        for d in [
-            "objects",
-            "manifests",
-            "snapshots",
-            "refs",
-            "pins",
-            "transfers",
-            "tmp",
-            "sessions",
-        ] {
+        for d in ["objects", "manifests", "snapshots", "refs", "pins", "transfers", "tmp", "sessions"] {
             let p = root.join(d);
             fs::create_dir_all(&p).map_err(Error::io("create directory", &p))?;
         }
@@ -185,13 +172,7 @@ impl Store {
             (Access::Shared, false) => lock.try_lock_shared().map_err(|_| busy())?,
             (Access::Exclusive, false) => lock.try_lock().map_err(|_| busy())?,
         }
-        let store = Store {
-            root,
-            opts,
-            _lock: lock,
-            access,
-            session: std::sync::Mutex::new(None),
-        };
+        let store = Store { root, opts, _lock: lock, access, session: std::sync::Mutex::new(None) };
         store.recover_sessions()?;
         Ok(store)
     }
@@ -244,19 +225,12 @@ impl Store {
         if s.is_none() {
             let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let marker = self.root.join("sessions").join(format!("{}-{n}", std::process::id()));
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&marker)
-                .map_err(Error::io("create", &marker))?;
+            let file =
+                OpenOptions::new().write(true).create_new(true).open(&marker).map_err(Error::io("create", &marker))?;
             file.lock().map_err(Error::io("lock", &marker))?;
             file.sync_all().map_err(Error::io("sync", &marker))?;
             sync_dir(&self.root.join("sessions"))?;
-            *s = Some(Session {
-                marker,
-                _file: file,
-                pending: Vec::new(),
-            });
+            *s = Some(Session { marker, _file: file, pending: Vec::new() });
         }
         #[cfg(not(target_os = "linux"))]
         s.as_mut().unwrap().pending.push(path.to_path_buf());
@@ -274,11 +248,8 @@ impl Store {
                 .pending
                 .par_iter()
                 .try_for_each(|p| File::open(p).and_then(|f| f.sync_all()).map_err(Error::io("sync", p)))?;
-            let dirs: HashSet<PathBuf> = session
-                .pending
-                .iter()
-                .filter_map(|p| p.parent().map(Path::to_path_buf))
-                .collect();
+            let dirs: HashSet<PathBuf> =
+                session.pending.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
             dirs.par_iter().try_for_each(|d| sync_dir(d))?;
         }
         drop(session._file);
@@ -306,17 +277,11 @@ impl Store {
     pub fn locate_blob(&self, id: &ObjectId) -> Option<StoredBlob> {
         let raw = self.blob_base(id);
         if raw.is_file() {
-            return Some(StoredBlob {
-                path: raw,
-                codec: Codec::Raw,
-            });
+            return Some(StoredBlob { path: raw, codec: Codec::Raw });
         }
         let zst = raw.with_extension("zst");
         if zst.is_file() {
-            return Some(StoredBlob {
-                path: zst,
-                codec: Codec::Zstd,
-            });
+            return Some(StoredBlob { path: zst, codec: Codec::Zstd });
         }
         None
     }
@@ -348,10 +313,7 @@ impl Store {
     /// Verifies and stores bytes received from an untrusted source.
     pub fn put_blob_untrusted(&self, id: &ObjectId, data: &[u8], compression: Compression) -> Result<u64> {
         if ObjectId::blob(data) != *id {
-            return Err(Error::CorruptObject {
-                id: *id,
-                reason: "content does not match its identity".into(),
-            });
+            return Err(Error::CorruptObject { id: *id, reason: "content does not match its identity".into() });
         }
         self.put_blob(id, data, compression)
     }
@@ -367,10 +329,7 @@ impl Store {
         }
         let raw = codec::decode(codec, payload, raw_len as usize, *id)?;
         if ObjectId::blob(&raw) != *id {
-            return Err(Error::CorruptObject {
-                id: *id,
-                reason: "content does not match its identity".into(),
-            });
+            return Err(Error::CorruptObject { id: *id, reason: "content does not match its identity".into() });
         }
         if self.has_blob(id) {
             return Ok(0);
@@ -405,10 +364,7 @@ impl Store {
             }
         };
         if ObjectId::blob(&data) != *id {
-            return Err(Error::CorruptObject {
-                id: *id,
-                reason: "stored content does not match its identity".into(),
-            });
+            return Err(Error::CorruptObject { id: *id, reason: "stored content does not match its identity".into() });
         }
         Ok(data)
     }
@@ -423,14 +379,9 @@ impl Store {
         let f = File::open(path).map_err(Error::io("open", path))?;
         let limit = self.opts.limits.max_object_size + 1024;
         let mut buf = Vec::new();
-        f.take(limit + 1)
-            .read_to_end(&mut buf)
-            .map_err(Error::io("read", path))?;
+        f.take(limit + 1).read_to_end(&mut buf).map_err(Error::io("read", path))?;
         if buf.len() as u64 > limit {
-            return Err(Error::LimitExceeded(format!(
-                "{} exceeds the object size limit",
-                path.display()
-            )));
+            return Err(Error::LimitExceeded(format!("{} exceeds the object size limit", path.display())));
         }
         Ok(buf)
     }
@@ -461,10 +412,7 @@ impl Store {
     /// Stores canonical manifest bytes after validating them.
     pub fn put_manifest_bytes(&self, id: &ObjectId, bytes: &[u8]) -> Result<Manifest> {
         if ObjectId::hash(crate::id::domain::MANIFEST, bytes) != *id {
-            return Err(Error::CorruptObject {
-                id: *id,
-                reason: "manifest does not match its identity".into(),
-            });
+            return Err(Error::CorruptObject { id: *id, reason: "manifest does not match its identity".into() });
         }
         let manifest = Manifest::decode(bytes, &self.opts.limits)?;
         let path = self.manifest_path(id);
@@ -483,16 +431,10 @@ impl Store {
         };
         let size = codec::zstd_content_size(&payload)
             .filter(|&s| s <= self.opts.limits.max_manifest_bytes)
-            .ok_or_else(|| Error::CorruptObject {
-                id: *id,
-                reason: "invalid stored manifest frame".into(),
-            })?;
+            .ok_or_else(|| Error::CorruptObject { id: *id, reason: "invalid stored manifest frame".into() })?;
         let bytes = codec::decode(Codec::Zstd, &payload, size as usize, *id)?;
         if ObjectId::hash(crate::id::domain::MANIFEST, &bytes) != *id {
-            return Err(Error::CorruptObject {
-                id: *id,
-                reason: "stored manifest does not match its identity".into(),
-            });
+            return Err(Error::CorruptObject { id: *id, reason: "stored manifest does not match its identity".into() });
         }
         Ok(bytes)
     }
@@ -502,9 +444,7 @@ impl Store {
     }
 
     fn descriptor_path(&self, snapshot: &ObjectId) -> PathBuf {
-        self.root
-            .join("snapshots")
-            .join(format!("{}.snap.json", snapshot.to_hex()))
+        self.root.join("snapshots").join(format!("{}.snap.json", snapshot.to_hex()))
     }
 
     /// Retains a snapshot. The manifest must already be stored.
@@ -532,11 +472,8 @@ impl Store {
         let mut out = Vec::new();
         for e in fs::read_dir(&dir).map_err(Error::io("read directory", &dir))? {
             let e = e.map_err(Error::io("read directory", &dir))?;
-            if let Some(id) = e
-                .file_name()
-                .to_str()
-                .and_then(|n| n.strip_suffix(".snap.json"))
-                .and_then(ObjectId::from_hex)
+            if let Some(id) =
+                e.file_name().to_str().and_then(|n| n.strip_suffix(".snap.json")).and_then(ObjectId::from_hex)
             {
                 out.push(id);
             }
@@ -549,9 +486,7 @@ impl Store {
     /// garbage collection unless another snapshot references it.
     pub fn remove_snapshot(&self, snapshot: &ObjectId) -> Result<()> {
         if self.is_pinned(snapshot) {
-            return Err(Error::Conflict(format!(
-                "snapshot {snapshot} is pinned; unpin it first"
-            )));
+            return Err(Error::Conflict(format!("snapshot {snapshot} is pinned; unpin it first")));
         }
         let path = self.descriptor_path(snapshot);
         fs::remove_file(&path).map_err(Error::io("remove", &path))
@@ -568,11 +503,8 @@ impl Store {
         }
         let prefix = spec.strip_prefix("b3:").unwrap_or(spec);
         if prefix.len() >= 8 && prefix.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
-            let matches: Vec<_> = self
-                .list_snapshots()?
-                .into_iter()
-                .filter(|id| id.to_hex().starts_with(prefix))
-                .collect();
+            let matches: Vec<_> =
+                self.list_snapshots()?.into_iter().filter(|id| id.to_hex().starts_with(prefix)).collect();
             match matches.len() {
                 1 => return Ok(matches[0]),
                 0 => {}
@@ -593,11 +525,9 @@ impl Store {
         }
         let path = self.root.join("refs").join(name);
         match fs::read_to_string(&path) {
-            Ok(s) => s
-                .trim()
-                .parse()
-                .map(Some)
-                .map_err(|_| Error::InvalidArgument(format!("reference {name} is malformed"))),
+            Ok(s) => {
+                s.trim().parse().map(Some).map_err(|_| Error::InvalidArgument(format!("reference {name} is malformed")))
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(Error::io("read", &path)(e)),
         }
@@ -662,19 +592,11 @@ impl Store {
     }
 
     pub fn record_history(&self, snapshot: &ObjectId, event: &str) -> Result<()> {
-        let entry = HistoryEntry {
-            time: now_secs(),
-            snapshot: *snapshot,
-            event: event.to_string(),
-        };
+        let entry = HistoryEntry { time: now_secs(), snapshot: *snapshot, event: event.to_string() };
         let mut line = serde_json::to_string(&entry).expect("history entry serializes");
         line.push('\n');
         let path = self.root.join("history.jsonl");
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(Error::io("open", &path))?;
+        let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(Error::io("open", &path))?;
         f.write_all(line.as_bytes()).map_err(Error::io("write", &path))
     }
 
@@ -727,22 +649,10 @@ impl Store {
 
     fn write_temp(&self, data: &[u8], sync: bool) -> Result<PathBuf> {
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let tmp = self
-            .root
-            .join("tmp")
-            .join(format!("{}-{n}-{nanos}", std::process::id()));
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(Error::io("create", &tmp))?;
-        let res = f
-            .write_all(data)
-            .and_then(|_| if sync { f.sync_data() } else { Ok(()) });
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let tmp = self.root.join("tmp").join(format!("{}-{n}-{nanos}", std::process::id()));
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(Error::io("create", &tmp))?;
+        let res = f.write_all(data).and_then(|_| if sync { f.sync_data() } else { Ok(()) });
         if let Err(e) = res {
             drop(f);
             let _ = fs::remove_file(&tmp);
@@ -752,10 +662,7 @@ impl Store {
     }
 
     pub fn stats(&self) -> Result<StoreStats> {
-        let mut s = StoreStats {
-            snapshots: self.list_snapshots()?.len() as u64,
-            ..Default::default()
-        };
+        let mut s = StoreStats { snapshots: self.list_snapshots()?.len() as u64, ..Default::default() };
         self.for_each_object(|_, _, size| {
             s.objects += 1;
             s.stored_bytes += size;
@@ -792,10 +699,8 @@ impl Store {
     pub fn verify_all(&self, repair: bool) -> Result<VerifyReport> {
         let mut ids = Vec::new();
         self.for_each_object(|id, _, size| ids.push((id, size)))?;
-        let results: Vec<(ObjectId, u64, bool)> = ids
-            .par_iter()
-            .map(|(id, size)| (*id, *size, self.get_blob(id).is_ok()))
-            .collect();
+        let results: Vec<(ObjectId, u64, bool)> =
+            ids.par_iter().map(|(id, size)| (*id, *size, self.get_blob(id).is_ok())).collect();
         let mut report = VerifyReport::default();
         for (id, size, ok) in results {
             report.objects_checked += 1;
@@ -830,9 +735,7 @@ impl Store {
     /// race with packing, transfers or restores using the same store.
     pub fn gc(&self, opts: GcOptions) -> Result<GcReport> {
         if self.access != Access::Exclusive {
-            return Err(Error::InvalidArgument(
-                "garbage collection requires exclusive store access".into(),
-            ));
+            return Err(Error::InvalidArgument("garbage collection requires exclusive store access".into()));
         }
         let mut report = GcReport::default();
         let pinned = self.pinned()?;
@@ -844,11 +747,8 @@ impl Store {
             for (i, h) in self.history()?.into_iter().enumerate() {
                 last_seen.insert(h.snapshot, i as u64 + 1);
             }
-            let mut candidates: Vec<ObjectId> = snapshots
-                .iter()
-                .copied()
-                .filter(|s| !pinned.contains(s) && !referenced.contains(s))
-                .collect();
+            let mut candidates: Vec<ObjectId> =
+                snapshots.iter().copied().filter(|s| !pinned.contains(s) && !referenced.contains(s)).collect();
             candidates.sort_by_key(|s| std::cmp::Reverse(last_seen.get(s).copied().unwrap_or(0)));
             for s in candidates.into_iter().skip(keep) {
                 if !opts.dry_run {
@@ -919,9 +819,7 @@ pub fn validate_ref_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 128
         && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     if ok {
         Ok(())
     } else {
@@ -939,12 +837,7 @@ fn list_hex_dir_suffix(dir: &Path, suffix: &str) -> Result<Vec<ObjectId>> {
     let mut out = Vec::new();
     for e in fs::read_dir(dir).map_err(Error::io("read directory", dir))? {
         let e = e.map_err(Error::io("read directory", dir))?;
-        if let Some(id) = e
-            .file_name()
-            .to_str()
-            .and_then(|n| n.strip_suffix(suffix))
-            .and_then(ObjectId::from_hex)
-        {
+        if let Some(id) = e.file_name().to_str().and_then(|n| n.strip_suffix(suffix)).and_then(ObjectId::from_hex) {
             out.push(id);
         }
     }
@@ -954,9 +847,7 @@ fn list_hex_dir_suffix(dir: &Path, suffix: &str) -> Result<Vec<ObjectId>> {
 pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        File::open(dir)
-            .and_then(|f| f.sync_all())
-            .map_err(Error::io("sync directory", dir))
+        File::open(dir).and_then(|f| f.sync_all()).map_err(Error::io("sync directory", dir))
     }
     #[cfg(not(unix))]
     {
@@ -985,8 +876,5 @@ pub(crate) fn sync_filesystem(path: &Path) -> Result<bool> {
 }
 
 pub(crate) fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

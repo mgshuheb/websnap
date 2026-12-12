@@ -39,28 +39,15 @@ fn xorshift_bytes(len: usize, seed: u64) -> Vec<u8> {
 fn small_manifest() -> Manifest {
     let f = |path: &str, data: &[u8], executable: bool| Entry {
         path: path.as_bytes().to_vec(),
-        kind: EntryKind::File {
-            executable,
-            size: data.len() as u64,
-            content: ObjectId::blob(data),
-            chunks: vec![],
-        },
+        kind: EntryKind::File { executable, size: data.len() as u64, content: ObjectId::blob(data), chunks: vec![] },
     };
     Manifest {
         profile: 1,
         entries: vec![
-            Entry {
-                path: b"a".to_vec(),
-                kind: EntryKind::Dir,
-            },
+            Entry { path: b"a".to_vec(), kind: EntryKind::Dir },
             f("a/b.txt", b"hello\n", true),
             f("c", b"", false),
-            Entry {
-                path: b"l".to_vec(),
-                kind: EntryKind::Symlink {
-                    target: b"a/b.txt".to_vec(),
-                },
-            },
+            Entry { path: b"l".to_vec(), kind: EntryKind::Symlink { target: b"a/b.txt".to_vec() } },
         ],
     }
 }

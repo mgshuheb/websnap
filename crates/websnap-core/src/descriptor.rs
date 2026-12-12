@@ -39,11 +39,7 @@ impl Descriptor {
         if stats.symlinks > 0 {
             requires.push("symlinks".to_string());
         }
-        if manifest
-            .entries
-            .iter()
-            .any(|e| matches!(e.kind, EntryKind::File { executable: true, .. }))
-        {
+        if manifest.entries.iter().any(|e| matches!(e.kind, EntryKind::File { executable: true, .. })) {
             requires.push("executables".to_string());
         }
         Descriptor {

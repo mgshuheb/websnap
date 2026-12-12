@@ -71,10 +71,7 @@ impl Index {
         cbor::encode(&Value::Map(vec![
             (0, Value::Text(self.descriptor.to_json())),
             (1, Value::Bool(self.complete)),
-            (
-                2,
-                Value::Array(self.bases.iter().map(|b| Value::Bytes(b.0.to_vec())).collect()),
-            ),
+            (2, Value::Array(self.bases.iter().map(|b| Value::Bytes(b.0.to_vec())).collect())),
             (3, Value::Array(objects)),
         ]))
     }
@@ -88,13 +85,8 @@ impl Index {
             ObjectId::from_slice(&v.into_bytes().map_err(bad)?)
                 .ok_or_else(|| Error::InvalidBundle("identity must be 32 bytes".into()))
         };
-        let bases = m
-            .required(2)
-            .and_then(Value::into_array)
-            .map_err(bad)?
-            .into_iter()
-            .map(id)
-            .collect::<Result<Vec<_>>>()?;
+        let bases =
+            m.required(2).and_then(Value::into_array).map_err(bad)?.into_iter().map(id).collect::<Result<Vec<_>>>()?;
         let mut entries = Vec::new();
         for item in m.required(3).and_then(Value::into_array).map_err(bad)? {
             let f = item.into_array().map_err(bad)?;
@@ -120,27 +112,13 @@ impl Index {
                 ObjectKind::Manifest => limits.max_manifest_bytes,
             };
             if raw_len > max || len > max + 1024 {
-                return Err(Error::LimitExceeded(format!(
-                    "bundle object {oid} exceeds the size limit"
-                )));
+                return Err(Error::LimitExceeded(format!("bundle object {oid} exceeds the size limit")));
             }
             if offset < HEADER_LEN || offset.checked_add(len).is_none_or(|end| end > data_end) {
-                return Err(Error::InvalidBundle(format!(
-                    "object {oid} lies outside the data section"
-                )));
+                return Err(Error::InvalidBundle(format!("object {oid} lies outside the data section")));
             }
-            let e = IndexEntry {
-                kind,
-                id: oid,
-                codec,
-                offset,
-                len,
-                raw_len,
-            };
-            if entries
-                .last()
-                .is_some_and(|p: &IndexEntry| (p.kind, p.id) >= (e.kind, e.id))
-            {
+            let e = IndexEntry { kind, id: oid, codec, offset, len, raw_len };
+            if entries.last().is_some_and(|p: &IndexEntry| (p.kind, p.id) >= (e.kind, e.id)) {
                 return Err(Error::InvalidBundle("index entries are not sorted and unique".into()));
             }
             entries.push(e);
@@ -149,25 +127,14 @@ impl Index {
         if entries.len() as u64 > limits.max_entries * 2 + 16 {
             return Err(Error::LimitExceeded("bundle index has too many objects".into()));
         }
-        if !entries
-            .iter()
-            .any(|e| e.kind == ObjectKind::Manifest && e.id == descriptor.manifest)
-        {
+        if !entries.iter().any(|e| e.kind == ObjectKind::Manifest && e.id == descriptor.manifest) {
             return Err(Error::InvalidBundle("bundle does not contain its manifest".into()));
         }
-        Ok(Index {
-            descriptor,
-            bases,
-            complete,
-            entries,
-        })
+        Ok(Index { descriptor, bases, complete, entries })
     }
 
     pub fn find(&self, kind: ObjectKind, id: &ObjectId) -> Option<&IndexEntry> {
-        self.entries
-            .binary_search_by(|e| (e.kind, e.id).cmp(&(kind, *id)))
-            .ok()
-            .map(|i| &self.entries[i])
+        self.entries.binary_search_by(|e| (e.kind, e.id).cmp(&(kind, *id))).ok().map(|i| &self.entries[i])
     }
 }
 
@@ -200,9 +167,7 @@ impl FileSource {
 impl RangeSource for FileSource {
     fn size(&self) -> Result<u64> {
         let f = self.file.lock().unwrap();
-        f.metadata()
-            .map(|m| m.len())
-            .map_err(Error::io("read metadata", &self.path))
+        f.metadata().map(|m| m.len()).map_err(Error::io("read metadata", &self.path))
     }
     fn read_at(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
         let mut f = self.file.lock().unwrap();
@@ -251,9 +216,7 @@ impl<S: RangeSource> BundleReader<S> {
         }
         let trailer = source.read_at(total - TRAILER_LEN, TRAILER_LEN)?;
         if trailer[48..] != END_MAGIC {
-            return Err(Error::InvalidBundle(
-                "bundle is truncated or damaged (bad trailer)".into(),
-            ));
+            return Err(Error::InvalidBundle("bundle is truncated or damaged (bad trailer)".into()));
         }
         let index_off = u64::from_le_bytes(trailer[0..8].try_into().unwrap());
         let index_len = u64::from_le_bytes(trailer[8..16].try_into().unwrap());
@@ -269,15 +232,9 @@ impl<S: RangeSource> BundleReader<S> {
         }
         let index = Index::decode(&index_bytes, index_off, limits)?;
         if index.complete != (flags & FLAG_COMPLETE != 0) {
-            return Err(Error::InvalidBundle(
-                "header and index disagree about completeness".into(),
-            ));
+            return Err(Error::InvalidBundle("header and index disagree about completeness".into()));
         }
-        Ok(BundleReader {
-            source,
-            index,
-            limits: limits.clone(),
-        })
+        Ok(BundleReader { source, index, limits: limits.clone() })
     }
 
     pub fn source(&self) -> &S {
@@ -291,10 +248,7 @@ impl<S: RangeSource> BundleReader<S> {
         let payload = self.source.read_at(e.offset, e.len)?;
         let raw = codec::decode(e.codec, &payload, e.raw_len as usize, id)?;
         if ObjectId::hash(domain::MANIFEST, &raw) != id {
-            return Err(Error::CorruptObject {
-                id,
-                reason: "bundled manifest does not match its identity".into(),
-            });
+            return Err(Error::CorruptObject { id, reason: "bundled manifest does not match its identity".into() });
         }
         Ok(raw)
     }
@@ -313,10 +267,7 @@ impl<S: RangeSource> BundleReader<S> {
         let manifest_bytes = self.manifest_bytes()?;
         let manifest = store.put_manifest_bytes(&self.index.descriptor.manifest, &manifest_bytes)?;
         self.index.descriptor.check_manifest(&manifest)?;
-        let mut report = ImportReport {
-            snapshot: self.index.descriptor.snapshot,
-            ..Default::default()
-        };
+        let mut report = ImportReport { snapshot: self.index.descriptor.snapshot, ..Default::default() };
         let wanted: Vec<IndexEntry> = self
             .index
             .entries
@@ -344,12 +295,7 @@ impl<S: RangeSource> BundleReader<S> {
                         let p = &data[(e.offset - start) as usize..(e.offset - start + e.len) as usize];
                         stored += store.put_encoded_untrusted(&e.id, e.codec, p, e.raw_len)?;
                     }
-                    Ok((
-                        batch.len() as u64,
-                        stored,
-                        end - start,
-                        batch.iter().map(|e| e.raw_len).sum::<u64>(),
-                    ))
+                    Ok((batch.len() as u64, stored, end - start, batch.iter().map(|e| e.raw_len).sum::<u64>()))
                 })
                 .collect()
         });
@@ -360,12 +306,8 @@ impl<S: RangeSource> BundleReader<S> {
             report.stored_bytes += stored;
             report.fetched_bytes += fetched;
         }
-        let missing: Vec<ObjectId> = manifest
-            .unique_blobs()
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| !store.has_blob(id))
-            .collect();
+        let missing: Vec<ObjectId> =
+            manifest.unique_blobs().into_iter().map(|(id, _)| id).filter(|id| !store.has_blob(id)).collect();
         if let Some(first) = missing.first() {
             return Err(Error::MissingObject(*first));
         }
@@ -427,30 +369,15 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
     let mut omit: HashSet<ObjectId> = HashSet::new();
     for b in bases {
         let bd = store.get_descriptor(b)?;
-        omit.extend(
-            store
-                .get_manifest(&bd.manifest)?
-                .unique_blobs()
-                .into_iter()
-                .map(|(id, _)| id),
-        );
+        omit.extend(store.get_manifest(&bd.manifest)?.unique_blobs().into_iter().map(|(id, _)| id));
     }
     let blobs: Vec<(ObjectId, u64)> = manifest.unique_blobs();
-    let mut report = ExportReport {
-        snapshot: Some(*snapshot),
-        complete: bases.is_empty(),
-        ..Default::default()
-    };
+    let mut report = ExportReport { snapshot: Some(*snapshot), complete: bases.is_empty(), ..Default::default() };
 
-    let parent = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let tmp = parent.join(format!(
         ".{}.websnap-tmp-{}",
-        out.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         std::process::id()
     ));
     let result = (|| -> Result<()> {
@@ -494,13 +421,8 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
             report.objects += 1;
         }
         entries.sort_by_key(|e| (e.kind, e.id));
-        let index = Index {
-            descriptor: desc.clone(),
-            bases: bases.to_vec(),
-            complete: report.complete,
-            entries,
-        }
-        .encode();
+        let index =
+            Index { descriptor: desc.clone(), bases: bases.to_vec(), complete: report.complete, entries }.encode();
         wr(&mut w, &index)?;
         wr(&mut w, &offset.to_le_bytes())?;
         wr(&mut w, &(index.len() as u64).to_le_bytes())?;

@@ -19,13 +19,8 @@ pub struct Profile {
 
 /// Profile 1: FastCDC 2020 (gear seed 0, normalization level 1) with
 /// 16/64/256 KiB bounds; files up to 64 KiB are stored whole.
-pub const PROFILE_1: Profile = Profile {
-    id: 1,
-    whole_file_threshold: 64 * 1024,
-    min_size: 16 * 1024,
-    avg_size: 64 * 1024,
-    max_size: 256 * 1024,
-};
+pub const PROFILE_1: Profile =
+    Profile { id: 1, whole_file_threshold: 64 * 1024, min_size: 16 * 1024, avg_size: 64 * 1024, max_size: 256 * 1024 };
 
 impl Profile {
     pub fn from_id(id: u64) -> Option<Profile> {

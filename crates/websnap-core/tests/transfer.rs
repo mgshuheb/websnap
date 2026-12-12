@@ -9,9 +9,7 @@ use websnap_core::sync::{self, ReceiveOptions};
 use websnap_core::{Error, ObjectId, PackOptions, Store, create_snapshot};
 
 fn retained_manifest(store: &Store, snapshot: &ObjectId) -> websnap_core::Manifest {
-    store
-        .get_manifest(&store.get_descriptor(snapshot).unwrap().manifest)
-        .unwrap()
+    store.get_manifest(&store.get_descriptor(snapshot).unwrap().manifest).unwrap()
 }
 
 #[test]
@@ -39,13 +37,7 @@ fn incremental_and_identical_transfers() {
     assert!(same.protocol_bytes > 0 && same.protocol_bytes < 4096, "{same:?}");
 
     let out = t.join("out");
-    websnap_core::restore(
-        &dst,
-        &retained_manifest(&dst, &m2.snapshot_id()),
-        &out,
-        &Default::default(),
-    )
-    .unwrap();
+    websnap_core::restore(&dst, &retained_manifest(&dst, &m2.snapshot_id()), &out, &Default::default()).unwrap();
     assert_eq!(scan_id(&out), m2.snapshot_id());
 }
 
@@ -57,13 +49,8 @@ fn transfer_reuses_content_from_any_retained_version() {
     for v in 1..=4 {
         sample_app(&t.join(&format!("v{v}")), v);
     }
-    let ids: Vec<_> = (1..=4)
-        .map(|v| {
-            create_snapshot(&src, &t.join(&format!("v{v}")), &PackOptions::default())
-                .unwrap()
-                .0
-        })
-        .collect();
+    let ids: Vec<_> =
+        (1..=4).map(|v| create_snapshot(&src, &t.join(&format!("v{v}")), &PackOptions::default()).unwrap().0).collect();
     // Destination only ever received v1; v4 must still be incremental.
     sync::push_local(&src, &dst, &ids[0].snapshot_id(), &ReceiveOptions::default(), false).unwrap();
     let r = sync::push_local(&src, &dst, &ids[3].snapshot_id(), &ReceiveOptions::default(), false).unwrap();
@@ -109,22 +96,13 @@ fn interrupted_transfer_resumes_without_resending() {
             let mut c = Conn::new(r1, w2);
             sync::serve(&mut c, &dst, &ReceiveOptions::default())
         });
-        let mut c = Conn::new(
-            r2,
-            Cut {
-                inner: w1,
-                budget: total * 3 / 4,
-            },
-        );
+        let mut c = Conn::new(r2, Cut { inner: w1, budget: total * 3 / 4 });
         let r = sync::push(&mut c, &src, &m.snapshot_id(), false);
         drop(c);
         (r, server.join().unwrap())
     });
     assert!(first.0.is_err() && first.1.is_err());
-    assert!(
-        !dst.has_snapshot(&m.snapshot_id()),
-        "incomplete snapshots are never published"
-    );
+    assert!(!dst.has_snapshot(&m.snapshot_id()), "incomplete snapshots are never published");
     let stored_after_cut = m.unique_blobs().iter().filter(|(id, _)| dst.has_blob(id)).count();
     assert!(stored_after_cut > 0);
 
@@ -159,16 +137,13 @@ fn receiver_rejects_malicious_sender() {
             }))
             .unwrap();
             let _ = c.recv();
-            c.send(&Message::Offer {
-                descriptor: desc.to_json(),
-                activate: false,
-            })
-            .unwrap();
+            c.send(&Message::Offer { descriptor: desc.to_json(), activate: false }).unwrap();
             let _ = c.recv(); // status
             c.send(&Message::Manifest {
                 codec: websnap_core::codec::Codec::Raw,
                 raw_len: manifest_bytes.len() as u64,
                 payload: manifest_bytes.clone(),
+                base: None,
             })
             .unwrap();
             let _ = c.recv(); // want
@@ -206,10 +181,7 @@ fn signature_policy_is_enforced_by_receiver() {
     write(&t.join("app"), "a.txt", b"x");
     let (m, _) = create_snapshot(&src, &t.join("app"), &PackOptions::default()).unwrap();
     let key = websnap_core::sign::SecretKey::generate().unwrap();
-    let opts = ReceiveOptions {
-        trusted_keys: vec![key.public()],
-        ..Default::default()
-    };
+    let opts = ReceiveOptions { trusted_keys: vec![key.public()], ..Default::default() };
     let err = sync::push_local(&src, &dst, &m.snapshot_id(), &opts, false).unwrap_err();
     assert!(matches!(err, Error::Signature(_)), "{err}");
     let mut d = src.get_descriptor(&m.snapshot_id()).unwrap();
@@ -228,20 +200,14 @@ fn activation_and_rollback() {
     let dst = root
         .open_store(
             websnap_core::store::Access::Shared,
-            websnap_core::StoreOptions {
-                durable: false,
-                ..Default::default()
-            },
+            websnap_core::StoreOptions { durable: false, ..Default::default() },
         )
         .unwrap();
     sample_app(&t.join("v1"), 1);
     sample_app(&t.join("v2"), 2);
     let (m1, _) = create_snapshot(&src, &t.join("v1"), &PackOptions::default()).unwrap();
     let (m2, _) = create_snapshot(&src, &t.join("v2"), &PackOptions::default()).unwrap();
-    let opts = ReceiveOptions {
-        release_root: Some(root.root().to_path_buf()),
-        ..Default::default()
-    };
+    let opts = ReceiveOptions { release_root: Some(root.root().to_path_buf()), ..Default::default() };
     let r = sync::push_local(&src, &dst, &m1.snapshot_id(), &opts, true).unwrap();
     assert!(r.activated);
     assert_eq!(root.current().unwrap(), Some(m1.snapshot_id()));
@@ -258,4 +224,22 @@ fn activation_and_rollback() {
     std::fs::write(root.release_dir(&m2.snapshot_id()).join("index.html"), b"defaced").unwrap();
     assert!(root.activate(&dst, &m2.snapshot_id(), false).is_err());
     assert_eq!(root.current().unwrap(), Some(m1.snapshot_id()));
+}
+
+#[test]
+fn manifest_is_sent_as_delta_against_a_held_release() {
+    let t = TempDir::new("sync-mdelta");
+    let src = store_at(&t.join("src"));
+    let dst = store_at(&t.join("dst"));
+    let dir = t.join("app");
+    for i in 0..3000 {
+        write(&dir, &format!("pages/p{i:04}.html"), format!("<p>{i}</p>").as_bytes());
+    }
+    let (m1, _) = create_snapshot(&src, &dir, &PackOptions::default()).unwrap();
+    write(&dir, "pages/p0042.html", b"<p>changed</p>");
+    let (m2, _) = create_snapshot(&src, &dir, &PackOptions::default()).unwrap();
+    let first = sync::push_local(&src, &dst, &m1.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    let second = sync::push_local(&src, &dst, &m2.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    assert!(second.manifest_bytes * 20 < first.manifest_bytes, "{} vs {}", second.manifest_bytes, first.manifest_bytes);
+    assert_eq!(dst.get_manifest(&dst.get_descriptor(&m2.snapshot_id()).unwrap().manifest).unwrap(), m2);
 }

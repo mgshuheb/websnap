@@ -43,25 +43,16 @@ pub fn compare(old: &Manifest, new: &Manifest) -> DiffReport {
             Some(prev) => classify(prev, kind),
         };
         if let Some(change) = change {
-            changes.push(PathChange {
-                path: String::from_utf8_lossy(path).into_owned(),
-                change,
-            });
+            changes.push(PathChange { path: String::from_utf8_lossy(path).into_owned(), change });
         }
     }
     for path in a.keys().filter(|p| !b.contains_key(*p)) {
-        changes.push(PathChange {
-            path: String::from_utf8_lossy(path).into_owned(),
-            change: Change::Removed,
-        });
+        changes.push(PathChange { path: String::from_utf8_lossy(path).into_owned(), change: Change::Removed });
     }
     changes.sort_by(|x, y| x.path.cmp(&y.path));
 
     let old_blobs: HashSet<_> = old.unique_blobs().into_iter().map(|(id, _)| id).collect();
-    let mut report = DiffReport {
-        changes,
-        ..Default::default()
-    };
+    let mut report = DiffReport { changes, ..Default::default() };
     for (id, len) in new.unique_blobs() {
         if old_blobs.contains(&id) {
             report.shared_bytes += len;
@@ -76,18 +67,7 @@ pub fn compare(old: &Manifest, new: &Manifest) -> DiffReport {
 fn classify(a: &EntryKind, b: &EntryKind) -> Option<Change> {
     match (a, b) {
         (EntryKind::Dir, EntryKind::Dir) => None,
-        (
-            EntryKind::File {
-                content: c1,
-                executable: x1,
-                ..
-            },
-            EntryKind::File {
-                content: c2,
-                executable: x2,
-                ..
-            },
-        ) => {
+        (EntryKind::File { content: c1, executable: x1, .. }, EntryKind::File { content: c2, executable: x2, .. }) => {
             if c1 != c2 {
                 Some(Change::Modified)
             } else if x1 != x2 {

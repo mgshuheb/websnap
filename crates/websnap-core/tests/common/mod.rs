@@ -12,10 +12,8 @@ impl TempDir {
     pub fn new(name: &str) -> TempDir {
         let mut rnd = [0u8; 8];
         getrandom::fill(&mut rnd).unwrap();
-        let p = std::env::temp_dir().join(format!(
-            "websnap-test-{name}-{}",
-            rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        ));
+        let p = std::env::temp_dir()
+            .join(format!("websnap-test-{name}-{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         fs::create_dir_all(&p).unwrap();
         TempDir(p)
     }
@@ -34,28 +32,11 @@ impl Drop for TempDir {
 }
 
 pub fn store_at(p: &Path) -> Store {
-    Store::open_with(
-        p,
-        Access::Shared,
-        StoreOptions {
-            durable: false,
-            ..Default::default()
-        },
-    )
-    .unwrap()
+    Store::open_with(p, Access::Shared, StoreOptions { durable: false, ..Default::default() }).unwrap()
 }
 
 pub fn exclusive_store_at(p: &Path) -> Store {
-    Store::open_with(
-        p,
-        Access::Exclusive,
-        StoreOptions {
-            durable: false,
-            wait: false,
-            ..Default::default()
-        },
-    )
-    .unwrap()
+    Store::open_with(p, Access::Exclusive, StoreOptions { durable: false, wait: false, ..Default::default() }).unwrap()
 }
 
 pub fn write(root: &Path, rel: &str, data: &[u8]) {
@@ -86,31 +67,18 @@ pub fn sample_app(root: &Path, version: u32) {
     );
     let mut js = String::new();
     for i in 0..40_000 {
-        js.push_str(&format!(
-            "function f{i}(a){{return a*{i}+{}}}\n",
-            if i == 20_000 { version } else { 1 }
-        ));
+        js.push_str(&format!("function f{i}(a){{return a*{i}+{}}}\n", if i == 20_000 { version } else { 1 }));
     }
     write(root, "assets/app.js", js.as_bytes());
-    write(
-        root,
-        "assets/vendor.js",
-        &"export const vendor=1;\n".repeat(20_000).into_bytes(),
-    );
+    write(root, "assets/vendor.js", &"export const vendor=1;\n".repeat(20_000).into_bytes());
     write(root, "assets/logo.png", &noise(300_000, 42));
     write(root, "assets/empty.txt", b"");
     fs::create_dir_all(root.join("assets/emptydir")).unwrap();
 }
 
 pub fn scan_id(dir: &Path) -> websnap_core::ObjectId {
-    websnap_core::pack::scan(
-        dir,
-        &PackOptions {
-            default_excludes: false,
-            ..Default::default()
-        },
-    )
-    .unwrap()
-    .0
-    .snapshot_id()
+    websnap_core::pack::scan(dir, &PackOptions { default_excludes: false, ..Default::default() })
+        .unwrap()
+        .0
+        .snapshot_id()
 }

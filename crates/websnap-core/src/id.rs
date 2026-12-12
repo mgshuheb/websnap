@@ -157,10 +157,7 @@ mod tests {
 
     #[test]
     fn domains_are_separated() {
-        assert_ne!(
-            ObjectId::hash(domain::BLOB, b"x"),
-            ObjectId::hash(domain::MANIFEST, b"x")
-        );
+        assert_ne!(ObjectId::hash(domain::BLOB, b"x"), ObjectId::hash(domain::MANIFEST, b"x"));
     }
 
     #[test]

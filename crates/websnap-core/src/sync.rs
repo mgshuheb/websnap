@@ -123,9 +123,7 @@ pub fn pull<R: Read, W: Write>(
 ) -> Result<SyncReport> {
     let start = Instant::now();
     handshake(conn)?;
-    conn.send(&Message::Request {
-        snapshot: snapshot.to_string(),
-    })?;
+    conn.send(&Message::Request { snapshot: snapshot.to_string() })?;
     let first = conn.recv()?;
     let mut report = run_receiver(conn, store, first, opts)?;
     report.finish(&conn.stats, start);
@@ -153,10 +151,7 @@ pub fn serve<R: Read, W: Write>(conn: &mut Conn<R, W>, store: &Store, opts: &Rec
             Ok(r)
         }
         Err(e) => {
-            let _ = conn.send(&Message::Error {
-                kind: e.kind().as_str().into(),
-                message: e.to_string(),
-            });
+            let _ = conn.send(&Message::Error { kind: e.kind().as_str().into(), message: e.to_string() });
             Err(e)
         }
     }
@@ -172,32 +167,23 @@ fn run_sender<R: Read, W: Write>(
     let manifest_bytes = store.get_manifest_bytes(&desc.manifest)?;
     let manifest = Manifest::decode(&manifest_bytes, store.limits())?;
     let blobs: std::collections::HashMap<ObjectId, u64> = manifest.unique_blobs().into_iter().collect();
-    let mut report = SyncReport {
-        snapshot: *snapshot,
-        artifact_bytes: manifest.stats().bytes,
-        ..Default::default()
-    };
+    let mut report = SyncReport { snapshot: *snapshot, artifact_bytes: manifest.stats().bytes, ..Default::default() };
 
-    conn.send(&Message::Offer {
-        descriptor: desc.to_json(),
-        activate,
-    })?;
+    conn.send(&Message::Offer { descriptor: desc.to_json(), activate })?;
     match conn.recv()? {
-        Message::Status(Status::Complete) => {
+        Message::Status { status: Status::Complete, .. } => {
             report.up_to_date = true;
             report.reused_bytes = report.artifact_bytes;
             return finish_sender(conn, report);
         }
-        Message::Status(Status::NeedManifest) => {
-            let payload = codec::encode(Codec::Zstd, &manifest_bytes);
-            report.manifest_bytes = payload.len() as u64;
-            conn.send(&Message::Manifest {
-                codec: Codec::Zstd,
-                raw_len: manifest_bytes.len() as u64,
-                payload,
-            })?;
+        Message::Status { status: Status::NeedManifest, bases } => {
+            let msg = encode_manifest(store, &manifest_bytes, &bases);
+            if let Message::Manifest { payload, .. } = &msg {
+                report.manifest_bytes = payload.len() as u64;
+            }
+            conn.send(&msg)?;
         }
-        Message::Status(Status::HaveManifest) => {}
+        Message::Status { status: Status::HaveManifest, .. } => {}
         other => return Err(unexpected("Status", &other)),
     }
 
@@ -214,9 +200,7 @@ fn run_sender<R: Read, W: Write>(
                     wanted.push(id);
                 }
                 if wanted.len() > blobs.len() {
-                    return Err(Error::Protocol(
-                        "peer requested more objects than the snapshot has".into(),
-                    ));
+                    return Err(Error::Protocol("peer requested more objects than the snapshot has".into()));
                 }
                 if last {
                     break;
@@ -248,12 +232,7 @@ fn run_sender<R: Read, W: Write>(
                     .par_iter()
                     .map(|id| {
                         let (codec, payload) = store.read_stored(id)?;
-                        Ok(WireObject {
-                            id: *id,
-                            codec,
-                            raw_len: blobs[id],
-                            payload,
-                        })
+                        Ok(WireObject { id: *id, codec, raw_len: blobs[id], payload })
                     })
                     .collect::<Result<Vec<_>>>();
                 let failed = objs.is_err();
@@ -271,11 +250,46 @@ fn run_sender<R: Read, W: Write>(
     finish_sender(conn, report)
 }
 
+/// Encodes a manifest, as a delta against the first base manifest both
+/// sides hold when that is smaller. Consecutive releases share most
+/// manifest entries, so the delta is usually a small fraction of the
+/// compressed manifest.
+fn encode_manifest(store: &Store, bytes: &[u8], bases: &[ObjectId]) -> Message {
+    let plain = codec::encode(Codec::Zstd, bytes);
+    let raw_len = bytes.len() as u64;
+    for base in bases.iter().filter(|b| store.has_manifest(b)) {
+        let Ok(base_bytes) = store.get_manifest_bytes(base) else { continue };
+        if let Some(delta) = codec::delta_encode(&base_bytes, bytes)
+            && delta.len() < plain.len()
+        {
+            return Message::Manifest { codec: Codec::Zstd, raw_len, payload: delta, base: Some(*base) };
+        }
+        break;
+    }
+    Message::Manifest { codec: Codec::Zstd, raw_len, payload: plain, base: None }
+}
+
+/// Manifests of recently retained snapshots, newest first, offered to the
+/// sender as delta bases.
+fn base_manifests(store: &Store) -> Vec<ObjectId> {
+    let mut out = Vec::new();
+    for h in store.history().unwrap_or_default().into_iter().rev() {
+        if out.len() == 8 {
+            break;
+        }
+        if let Ok(d) = store.get_descriptor(&h.snapshot)
+            && !out.contains(&d.manifest)
+            && store.has_manifest(&d.manifest)
+        {
+            out.push(d.manifest);
+        }
+    }
+    out
+}
+
 fn finish_sender<R: Read, W: Write>(conn: &mut Conn<R, W>, mut report: SyncReport) -> Result<SyncReport> {
     match conn.recv()? {
-        Message::Result {
-            ok: true, activated, ..
-        } => {
+        Message::Result { ok: true, activated, .. } => {
             report.activated = activated;
             Ok(report)
         }
@@ -296,30 +310,18 @@ fn run_receiver<R: Read, W: Write>(
     let desc = Descriptor::from_json(descriptor.as_bytes())?;
     let auth = sign::check(&desc.snapshot, &desc.signatures, &opts.trusted_keys)?;
     if (opts.require_signature || !opts.trusted_keys.is_empty()) && !matches!(auth, Authenticity::Trusted { .. }) {
-        return Err(Error::Signature(
-            "offered snapshot is not signed by a trusted key".into(),
-        ));
+        return Err(Error::Signature("offered snapshot is not signed by a trusted key".into()));
     }
     if activate && opts.release_root.is_none() {
-        return Err(Error::Unsupported(
-            "this receiver is not configured with a release root".into(),
-        ));
+        return Err(Error::Unsupported("this receiver is not configured with a release root".into()));
     }
-    let mut report = SyncReport {
-        snapshot: desc.snapshot,
-        artifact_bytes: desc.size,
-        ..Default::default()
-    };
+    let mut report = SyncReport { snapshot: desc.snapshot, artifact_bytes: desc.size, ..Default::default() };
 
     let complete = store.has_snapshot(&desc.snapshot)
-        && store
-            .get_descriptor(&desc.snapshot)
-            .is_ok_and(|d| d.manifest == desc.manifest)
-        && store
-            .get_manifest(&desc.manifest)
-            .is_ok_and(|m| m.unique_blobs().iter().all(|(id, _)| store.has_blob(id)));
+        && store.get_descriptor(&desc.snapshot).is_ok_and(|d| d.manifest == desc.manifest)
+        && store.get_manifest(&desc.manifest).is_ok_and(|m| m.unique_blobs().iter().all(|(id, _)| store.has_blob(id)));
     if complete {
-        conn.send(&Message::Status(Status::Complete))?;
+        conn.send(&Message::Status { status: Status::Complete, bases: Vec::new() })?;
         report.up_to_date = true;
         report.reused_bytes = desc.size;
         merge_signatures(store, &desc)?;
@@ -327,21 +329,24 @@ fn run_receiver<R: Read, W: Write>(
     }
 
     let manifest = if store.has_manifest(&desc.manifest) {
-        conn.send(&Message::Status(Status::HaveManifest))?;
+        conn.send(&Message::Status { status: Status::HaveManifest, bases: Vec::new() })?;
         store.get_manifest(&desc.manifest)?
     } else {
-        conn.send(&Message::Status(Status::NeedManifest))?;
+        let bases = base_manifests(store);
+        conn.send(&Message::Status { status: Status::NeedManifest, bases: bases.clone() })?;
         match conn.recv()? {
-            Message::Manifest {
-                codec,
-                raw_len,
-                payload,
-            } => {
+            Message::Manifest { codec, raw_len, payload, base } => {
                 if raw_len > store.limits().max_manifest_bytes {
                     return Err(Error::LimitExceeded("offered manifest exceeds the size limit".into()));
                 }
                 report.manifest_bytes = payload.len() as u64;
-                let bytes = codec::decode(codec, &payload, raw_len as usize, desc.manifest)?;
+                let bytes = match base {
+                    Some(b) if bases.contains(&b) && codec == Codec::Zstd => {
+                        codec::delta_decode(&store.get_manifest_bytes(&b)?, &payload, raw_len as usize, desc.manifest)?
+                    }
+                    Some(b) => return Err(Error::Protocol(format!("peer used unknown delta base {b}"))),
+                    None => codec::decode(codec, &payload, raw_len as usize, desc.manifest)?,
+                };
                 if ObjectId::hash(domain::MANIFEST, &bytes) != desc.manifest {
                     return Err(Error::CorruptObject {
                         id: desc.manifest,
@@ -357,27 +362,17 @@ fn run_receiver<R: Read, W: Write>(
     store.begin_transfer(&desc.manifest)?;
 
     let blobs = manifest.unique_blobs();
-    let missing: Vec<(ObjectId, u64)> = blobs
-        .par_iter()
-        .filter(|(id, _)| !store.has_blob(id))
-        .copied()
-        .collect();
+    let missing: Vec<(ObjectId, u64)> = blobs.par_iter().filter(|(id, _)| !store.has_blob(id)).copied().collect();
     report.missing_bytes = missing.iter().map(|(_, l)| l).sum();
     report.reused_bytes = desc.size.saturating_sub(report.missing_bytes);
     report.objects_sent = missing.len() as u64;
     let ids: Vec<ObjectId> = missing.iter().map(|(id, _)| *id).collect();
     if ids.is_empty() {
-        conn.send(&Message::Want {
-            ids: Vec::new(),
-            last: true,
-        })?;
+        conn.send(&Message::Want { ids: Vec::new(), last: true })?;
     }
     let frames = ids.chunks(WANT_IDS_PER_FRAME).count();
     for (i, chunk) in ids.chunks(WANT_IDS_PER_FRAME).enumerate() {
-        conn.send(&Message::Want {
-            ids: chunk.to_vec(),
-            last: i + 1 == frames,
-        })?;
+        conn.send(&Message::Want { ids: chunk.to_vec(), last: i + 1 == frames })?;
     }
 
     let mut pending: HashSet<ObjectId> = ids.into_iter().collect();
@@ -387,11 +382,9 @@ fn run_receiver<R: Read, W: Write>(
     std::thread::scope(|s| -> Result<()> {
         let worker = s.spawn(move || -> Result<()> {
             for batch in rx {
-                batch.par_iter().try_for_each(|o| {
-                    store
-                        .put_encoded_untrusted(&o.id, o.codec, &o.payload, o.raw_len)
-                        .map(|_| ())
-                })?;
+                batch
+                    .par_iter()
+                    .try_for_each(|o| store.put_encoded_untrusted(&o.id, o.codec, &o.payload, o.raw_len).map(|_| ()))?;
             }
             Ok(())
         });
@@ -423,9 +416,7 @@ fn run_receiver<R: Read, W: Write>(
             }
         })();
         drop(tx);
-        let worker_res = worker
-            .join()
-            .map_err(|_| Error::Protocol("object writer panicked".into()))?;
+        let worker_res = worker.join().map_err(|_| Error::Protocol("object writer panicked".into()))?;
         worker_res.and(res)
     })?;
     if let Some(id) = pending.iter().next() {
@@ -466,11 +457,7 @@ fn finish_receiver<R: Read, W: Write>(
         root.activate(store, &desc.snapshot, true)?;
         report.activated = true;
     }
-    conn.send(&Message::Result {
-        ok: true,
-        message: String::new(),
-        activated: report.activated,
-    })?;
+    conn.send(&Message::Result { ok: true, message: String::new(), activated: report.activated })?;
     Ok(report)
 }
 

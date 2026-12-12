@@ -64,12 +64,19 @@ pub enum Message {
     Request {
         snapshot: String,
     },
-    /// Receiver's answer to an offer.
-    Status(Status),
+    /// Receiver's answer to an offer, listing manifests it holds that the
+    /// sender may use as a delta base for the new manifest.
+    Status {
+        status: Status,
+        bases: Vec<ObjectId>,
+    },
+    /// The manifest, either encoded with `codec` or, with `base`, as a zstd
+    /// frame referencing the raw bytes of that manifest.
     Manifest {
         codec: Codec,
         raw_len: u64,
         payload: Vec<u8>,
+        base: Option<ObjectId>,
     },
     /// Blobs the receiver needs. `last` marks the final want frame.
     Want {
@@ -119,7 +126,7 @@ impl Message {
             Message::Hello(_) => FrameType::Hello,
             Message::Offer { .. } => FrameType::Offer,
             Message::Request { .. } => FrameType::Request,
-            Message::Status(_) => FrameType::Status,
+            Message::Status { .. } => FrameType::Status,
             Message::Manifest { .. } => FrameType::Manifest,
             Message::Want { .. } => FrameType::Want,
             Message::Objects(_) => FrameType::Objects,
@@ -135,26 +142,27 @@ impl Message {
             Message::Hello(h) => Value::Map(vec![
                 (0, Value::Uint(h.version)),
                 (1, Value::Uint(h.max_frame as u64)),
-                (
-                    2,
-                    Value::Array(h.codecs.iter().map(|c| Value::Uint(*c as u64)).collect()),
-                ),
+                (2, Value::Array(h.codecs.iter().map(|c| Value::Uint(*c as u64)).collect())),
                 (3, Value::Text(h.agent.clone())),
             ]),
             Message::Offer { descriptor, activate } => {
                 Value::Map(vec![(0, Value::Text(descriptor.clone())), (1, Value::Bool(*activate))])
             }
             Message::Request { snapshot } => Value::Map(vec![(0, Value::Text(snapshot.clone()))]),
-            Message::Status(s) => Value::Map(vec![(0, Value::Uint(*s as u64))]),
-            Message::Manifest {
-                codec,
-                raw_len,
-                payload,
-            } => Value::Map(vec![
-                (0, Value::Uint(*codec as u64)),
-                (1, Value::Uint(*raw_len)),
-                (2, Value::Bytes(payload.clone())),
-            ]),
+            Message::Status { status, bases } => {
+                Value::Map(vec![(0, Value::Uint(*status as u64)), (1, Value::Array(bases.iter().map(bytes).collect()))])
+            }
+            Message::Manifest { codec, raw_len, payload, base } => {
+                let mut m = vec![
+                    (0, Value::Uint(*codec as u64)),
+                    (1, Value::Uint(*raw_len)),
+                    (2, Value::Bytes(payload.clone())),
+                ];
+                if let Some(b) = base {
+                    m.push((3, bytes(b)));
+                }
+                Value::Map(m)
+            }
             Message::Want { ids, last } => {
                 let mut flat = Vec::with_capacity(ids.len() * 32);
                 for id in ids {
@@ -178,11 +186,9 @@ impl Message {
                 ),
             )]),
             Message::Done => Value::Map(vec![]),
-            Message::Result { ok, message, activated } => Value::Map(vec![
-                (0, Value::Bool(*ok)),
-                (1, Value::Text(message.clone())),
-                (2, Value::Bool(*activated)),
-            ]),
+            Message::Result { ok, message, activated } => {
+                Value::Map(vec![(0, Value::Bool(*ok)), (1, Value::Text(message.clone())), (2, Value::Bool(*activated))])
+            }
             Message::Error { kind, message } => {
                 Value::Map(vec![(0, Value::Text(kind.clone())), (1, Value::Text(message.clone()))])
             }
@@ -193,41 +199,38 @@ impl Message {
         use cbor::DecodeError as E;
         let mut m = MapReader::new(v)?;
         let id = |v: Value| ObjectId::from_slice(&v.into_bytes()?).ok_or(E("identity must be 32 bytes"));
-        let codec = |v: &Value| {
-            u8::try_from(v.as_uint()?)
-                .ok()
-                .and_then(Codec::from_u8)
-                .ok_or(E("unknown codec"))
-        };
+        let codec = |v: &Value| u8::try_from(v.as_uint()?).ok().and_then(Codec::from_u8).ok_or(E("unknown codec"));
         let msg = match t {
             FrameType::Hello => Message::Hello(Hello {
                 version: m.required(0)?.as_uint()?,
                 max_frame: u32::try_from(m.required(1)?.as_uint()?).map_err(|_| E("max frame too large"))?,
-                codecs: m
-                    .required(2)?
-                    .into_array()?
-                    .iter()
-                    .filter_map(|c| codec(c).ok())
-                    .collect(),
+                codecs: m.required(2)?.into_array()?.iter().filter_map(|c| codec(c).ok()).collect(),
                 agent: m.required(3)?.into_text()?,
             }),
-            FrameType::Offer => Message::Offer {
-                descriptor: m.required(0)?.into_text()?,
-                activate: m.required(1)?.as_bool()?,
+            FrameType::Offer => {
+                Message::Offer { descriptor: m.required(0)?.into_text()?, activate: m.required(1)?.as_bool()? }
+            }
+            FrameType::Request => Message::Request { snapshot: m.required(0)?.into_text()? },
+            FrameType::Status => Message::Status {
+                status: match m.required(0)?.as_uint()? {
+                    0 => Status::Complete,
+                    1 => Status::NeedManifest,
+                    2 => Status::HaveManifest,
+                    _ => return Err(E("unknown status")),
+                },
+                bases: {
+                    let list = m.required(1)?.into_array()?;
+                    if list.len() > 16 {
+                        return Err(E("too many base manifests"));
+                    }
+                    list.into_iter().map(id).collect::<std::result::Result<_, _>>()?
+                },
             },
-            FrameType::Request => Message::Request {
-                snapshot: m.required(0)?.into_text()?,
-            },
-            FrameType::Status => Message::Status(match m.required(0)?.as_uint()? {
-                0 => Status::Complete,
-                1 => Status::NeedManifest,
-                2 => Status::HaveManifest,
-                _ => return Err(E("unknown status")),
-            }),
             FrameType::Manifest => Message::Manifest {
                 codec: codec(&m.required(0)?)?,
                 raw_len: m.required(1)?.as_uint()?,
                 payload: m.required(2)?.into_bytes()?,
+                base: m.optional(3).map(id).transpose()?,
             },
             FrameType::Want => {
                 let flat = m.required(0)?.into_bytes()?;
@@ -261,10 +264,9 @@ impl Message {
                 message: m.required(1)?.into_text()?,
                 activated: m.required(2)?.as_bool()?,
             },
-            FrameType::Error => Message::Error {
-                kind: m.required(0)?.into_text()?,
-                message: m.required(1)?.into_text()?,
-            },
+            FrameType::Error => {
+                Message::Error { kind: m.required(0)?.into_text()?, message: m.required(1)?.into_text()? }
+            }
         };
         m.finish()?;
         Ok(msg)
@@ -291,21 +293,13 @@ pub struct Conn<R: Read, W: Write> {
 
 impl<R: Read, W: Write> Conn<R, W> {
     pub fn new(reader: R, writer: W) -> Self {
-        Conn {
-            reader,
-            writer,
-            max_frame: DEFAULT_MAX_FRAME,
-            stats: WireStats::default(),
-        }
+        Conn { reader, writer, max_frame: DEFAULT_MAX_FRAME, stats: WireStats::default() }
     }
 
     pub fn send(&mut self, msg: &Message) -> Result<()> {
         let body = cbor::encode(&msg.to_value());
         if body.len() > self.max_frame as usize {
-            return Err(Error::Protocol(format!(
-                "outgoing frame of {} bytes exceeds the limit",
-                body.len()
-            )));
+            return Err(Error::Protocol(format!("outgoing frame of {} bytes exceeds the limit", body.len())));
         }
         let mut head = [0u8; 5];
         head[0] = msg.frame_type() as u8;
@@ -324,9 +318,7 @@ impl<R: Read, W: Write> Conn<R, W> {
     }
 
     pub fn flush(&mut self) -> Result<()> {
-        self.writer
-            .flush()
-            .map_err(|e| Error::Transport(format!("sending to peer: {e}")))
+        self.writer.flush().map_err(|e| Error::Transport(format!("sending to peer: {e}")))
     }
 
     pub fn recv(&mut self) -> Result<Message> {
@@ -348,9 +340,7 @@ impl<R: Read, W: Write> Conn<R, W> {
             )));
         }
         let mut body = vec![0u8; len as usize];
-        self.reader
-            .read_exact(&mut body)
-            .map_err(|e| Error::Transport(format!("receiving from peer: {e}")))?;
+        self.reader.read_exact(&mut body).map_err(|e| Error::Transport(format!("receiving from peer: {e}")))?;
         self.stats.frames_received += 1;
         self.stats.bytes_received += 5 + len as u64;
         let v = cbor::decode(&body).map_err(|e| Error::Protocol(format!("malformed {t:?} frame: {}", e.0)))?;
@@ -402,23 +392,22 @@ mod tests {
             codecs: vec![Codec::Raw, Codec::Zstd],
             agent: "t".into(),
         }));
-        round_trip(Message::Want {
-            ids: vec![ObjectId::blob(b"a"), ObjectId::blob(b"b")],
-            last: true,
-        });
+        round_trip(Message::Want { ids: vec![ObjectId::blob(b"a"), ObjectId::blob(b"b")], last: true });
         round_trip(Message::Objects(vec![WireObject {
             id: ObjectId::blob(b"a"),
             codec: Codec::Raw,
             raw_len: 1,
             payload: b"a".to_vec(),
         }]));
-        round_trip(Message::Status(Status::NeedManifest));
-        round_trip(Message::Done);
-        round_trip(Message::Result {
-            ok: true,
-            message: String::new(),
-            activated: false,
+        round_trip(Message::Status { status: Status::NeedManifest, bases: vec![ObjectId::blob(b"m")] });
+        round_trip(Message::Manifest {
+            codec: Codec::Zstd,
+            raw_len: 3,
+            payload: vec![1],
+            base: Some(ObjectId::blob(b"b")),
         });
+        round_trip(Message::Done);
+        round_trip(Message::Result { ok: true, message: String::new(), activated: false });
     }
 
     #[test]
@@ -436,15 +425,7 @@ mod tests {
     #[test]
     fn remote_errors_surface() {
         let mut buf = Vec::new();
-        Conn::new(&[][..], &mut buf)
-            .send(&Message::Error {
-                kind: "not_found".into(),
-                message: "x".into(),
-            })
-            .unwrap();
-        assert!(matches!(
-            Conn::new(&buf[..], Vec::new()).recv(),
-            Err(Error::SnapshotNotFound(_))
-        ));
+        Conn::new(&[][..], &mut buf).send(&Message::Error { kind: "not_found".into(), message: "x".into() }).unwrap();
+        assert!(matches!(Conn::new(&buf[..], Vec::new()).recv(), Err(Error::SnapshotNotFound(_))));
     }
 }

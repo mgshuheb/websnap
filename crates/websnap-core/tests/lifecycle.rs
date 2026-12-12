@@ -36,14 +36,8 @@ fn restore_of_pack_is_identity() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(out.join("bin/run")).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::read_link(out.join("assets/index-link")).unwrap().to_str(),
-            Some("../index.html")
-        );
+        assert_eq!(fs::metadata(out.join("bin/run")).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_link(out.join("assets/index-link")).unwrap().to_str(), Some("../index.html"));
     }
     assert!(out.join("assets/emptydir").is_dir());
     assert_eq!(fs::read(out.join("assets/empty.txt")).unwrap(), b"");
@@ -102,19 +96,15 @@ fn corruption_is_detected_and_repairable() {
     let err = restore(&store, &m, &t.join("out"), &RestoreOptions::default()).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Integrity, "{err}");
     assert!(!t.join("out").exists(), "no partial output may be published");
-    let staging_left = fs::read_dir(t.path())
-        .unwrap()
-        .any(|e| e.unwrap().file_name().to_string_lossy().contains("staging"));
+    let staging_left =
+        fs::read_dir(t.path()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("staging"));
     assert!(!staging_left);
 
     let report = store.verify_all(true).unwrap();
     assert_eq!(report.corrupt, vec![victim]);
     assert!(!store.has_blob(&victim));
     // Recover from an authorized source.
-    BundleReader::open(&portable, store.limits())
-        .unwrap()
-        .import(&store)
-        .unwrap();
+    BundleReader::open(&portable, store.limits()).unwrap().import(&store).unwrap();
     restore(&store, &m, &t.join("out"), &RestoreOptions::default()).unwrap();
     assert_eq!(scan_id(&t.join("out")), m.snapshot_id());
 }
@@ -134,7 +124,7 @@ fn failed_replace_keeps_previous_artifact() {
     let v1_blobs: std::collections::HashSet<_> = m1.unique_blobs().into_iter().collect();
     let (only_v2, _) = m2.unique_blobs().into_iter().find(|b| !v1_blobs.contains(b)).unwrap();
     store.remove_blob(&only_v2).unwrap();
-    let err = restore(&store, &m2, &out, &RestoreOptions { replace: true }).unwrap_err();
+    let err = restore(&store, &m2, &out, &RestoreOptions { replace: true, reuse: None }).unwrap_err();
     assert!(matches!(err, Error::MissingObject(id) if id == only_v2));
     assert_eq!(scan_id(&out), m1.snapshot_id());
     // Without replace, an existing output is never touched.
@@ -151,7 +141,7 @@ fn replace_publishes_new_version() {
     let (m2, _) = create_snapshot(&store, &t.join("v2"), &PackOptions::default()).unwrap();
     let out = t.join("site");
     restore(&store, &m1, &out, &RestoreOptions::default()).unwrap();
-    restore(&store, &m2, &out, &RestoreOptions { replace: true }).unwrap();
+    restore(&store, &m2, &out, &RestoreOptions { replace: true, reuse: None }).unwrap();
     assert_eq!(scan_id(&out), m2.snapshot_id());
     let leftovers: Vec<_> = fs::read_dir(t.path())
         .unwrap()
@@ -176,9 +166,7 @@ fn portable_bundle_restores_offline_into_empty_store() {
     let reader = BundleReader::open(&file, other.limits()).unwrap();
     assert_eq!(reader.index.descriptor.snapshot, m.snapshot_id());
     reader.import(&other).unwrap();
-    let dm = other
-        .get_manifest(&other.get_descriptor(&m.snapshot_id()).unwrap().manifest)
-        .unwrap();
+    let dm = other.get_manifest(&other.get_descriptor(&m.snapshot_id()).unwrap().manifest).unwrap();
     restore(&other, &dm, &t.join("out"), &RestoreOptions::default()).unwrap();
     assert_eq!(scan_id(&t.join("out")), m.snapshot_id());
 }
@@ -202,10 +190,7 @@ fn incremental_bundle_uses_content_from_several_releases() {
     let dst = store_at(&t.join("dst-store"));
     for (m, name) in [(&m1, "v1.snap"), (&m2, "v2.snap")] {
         bundle::export(&src, &m.snapshot_id(), &[], &t.join(name)).unwrap();
-        BundleReader::open(&t.join(name), dst.limits())
-            .unwrap()
-            .import(&dst)
-            .unwrap();
+        BundleReader::open(&t.join(name), dst.limits()).unwrap().import(&dst).unwrap();
     }
     let delta = t.join("v3.snap.delta");
     let full = t.join("v3.snap");
@@ -215,18 +200,13 @@ fn incremental_bundle_uses_content_from_several_releases() {
     assert_eq!(rd.objects, 1, "only index.html is new");
     assert!(rd.bytes * 10 < rf.bytes);
     BundleReader::open(&delta, dst.limits()).unwrap().import(&dst).unwrap();
-    let dm = dst
-        .get_manifest(&dst.get_descriptor(&m3.snapshot_id()).unwrap().manifest)
-        .unwrap();
+    let dm = dst.get_manifest(&dst.get_descriptor(&m3.snapshot_id()).unwrap().manifest).unwrap();
     restore(&dst, &dm, &t.join("out"), &RestoreOptions::default()).unwrap();
     assert_eq!(scan_id(&t.join("out")), m3.snapshot_id());
 
     // A destination lacking the bases cannot complete the import.
     let empty = store_at(&t.join("empty-store"));
-    let err = BundleReader::open(&delta, empty.limits())
-        .unwrap()
-        .import(&empty)
-        .unwrap_err();
+    let err = BundleReader::open(&delta, empty.limits()).unwrap().import(&empty).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::NotFound);
     assert!(!empty.has_snapshot(&m3.snapshot_id()));
 }
@@ -273,42 +253,23 @@ fn gc_keeps_retained_pinned_and_in_progress_content() {
         sample_app(&t.join("v1"), 1);
         sample_app(&t.join("v2"), 2);
         sample_app(&t.join("v3"), 3);
-        m1 = create_snapshot(&store, &t.join("v1"), &PackOptions::default())
-            .unwrap()
-            .0;
-        m2 = create_snapshot(&store, &t.join("v2"), &PackOptions::default())
-            .unwrap()
-            .0;
-        m3 = create_snapshot(&store, &t.join("v3"), &PackOptions::default())
-            .unwrap()
-            .0;
+        m1 = create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap().0;
+        m2 = create_snapshot(&store, &t.join("v2"), &PackOptions::default()).unwrap().0;
+        m3 = create_snapshot(&store, &t.join("v3"), &PackOptions::default()).unwrap().0;
         store.pin(&m1.snapshot_id()).unwrap();
         // While a shared handle is open, exclusive access is refused.
         let busy = websnap_core::Store::open_with(
             &root,
             websnap_core::store::Access::Exclusive,
-            websnap_core::StoreOptions {
-                wait: false,
-                ..Default::default()
-            },
+            websnap_core::StoreOptions { wait: false, ..Default::default() },
         );
         assert!(matches!(busy, Err(Error::Conflict(_))));
     }
     let store = exclusive_store_at(&root);
-    let dry = store
-        .gc(GcOptions {
-            dry_run: true,
-            keep_last: Some(0),
-        })
-        .unwrap();
+    let dry = store.gc(GcOptions { dry_run: true, keep_last: Some(0) }).unwrap();
     assert_eq!(dry.snapshots_removed, 2);
     assert!(store.has_snapshot(&m2.snapshot_id()));
-    store
-        .gc(GcOptions {
-            dry_run: false,
-            keep_last: Some(1),
-        })
-        .unwrap();
+    store.gc(GcOptions { dry_run: false, keep_last: Some(1) }).unwrap();
     assert!(store.has_snapshot(&m1.snapshot_id()), "pinned");
     assert!(!store.has_snapshot(&m2.snapshot_id()), "oldest unpinned dropped");
     assert!(store.has_snapshot(&m3.snapshot_id()), "most recent kept");
@@ -316,26 +277,11 @@ fn gc_keeps_retained_pinned_and_in_progress_content() {
         for (id, _) in m.unique_blobs() {
             assert!(store.has_blob(&id));
         }
-        restore(
-            &store,
-            m,
-            &t.join(&format!("out-{}", m.snapshot_id().to_hex())),
-            &RestoreOptions::default(),
-        )
-        .unwrap();
+        restore(&store, m, &t.join(&format!("out-{}", m.snapshot_id().to_hex())), &RestoreOptions::default()).unwrap();
     }
-    let v1v3: std::collections::HashSet<_> = m1
-        .unique_blobs()
-        .into_iter()
-        .chain(m3.unique_blobs())
-        .map(|b| b.0)
-        .collect();
-    let v2_only: Vec<_> = m2
-        .unique_blobs()
-        .into_iter()
-        .map(|b| b.0)
-        .filter(|b| !v1v3.contains(b))
-        .collect();
+    let v1v3: std::collections::HashSet<_> =
+        m1.unique_blobs().into_iter().chain(m3.unique_blobs()).map(|b| b.0).collect();
+    let v2_only: Vec<_> = m2.unique_blobs().into_iter().map(|b| b.0).filter(|b| !v1v3.contains(b)).collect();
     assert!(!v2_only.is_empty());
     assert!(v2_only.iter().all(|b| !store.has_blob(b)));
 }
@@ -347,28 +293,16 @@ fn gc_protects_incomplete_transfers() {
     sample_app(&t.join("v1"), 1);
     let m = {
         let store = store_at(&root);
-        let m = create_snapshot(&store, &t.join("v1"), &PackOptions::default())
-            .unwrap()
-            .0;
+        let m = create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap().0;
         store.begin_transfer(&m.id()).unwrap();
         store.remove_snapshot(&m.snapshot_id()).unwrap();
         m
     };
     let store = exclusive_store_at(&root);
-    let r = store
-        .gc(GcOptions {
-            dry_run: false,
-            keep_last: None,
-        })
-        .unwrap();
+    let r = store.gc(GcOptions { dry_run: false, keep_last: None }).unwrap();
     assert_eq!(r.objects_removed, 0);
     store.end_transfer(&m.id()).unwrap();
-    let r = store
-        .gc(GcOptions {
-            dry_run: false,
-            keep_last: None,
-        })
-        .unwrap();
+    let r = store.gc(GcOptions { dry_run: false, keep_last: None }).unwrap();
     assert_eq!(r.objects_retained, 0);
 }
 
@@ -416,11 +350,7 @@ fn interrupted_write_session_is_reverified_on_open() {
         let s = websnap_core::Store::open_with(&root, websnap_core::store::Access::Shared, Default::default()).unwrap();
         create_snapshot(&s, &t.join("src"), &PackOptions::default()).unwrap().0
     };
-    assert_eq!(
-        fs::read_dir(root.join("sessions")).unwrap().count(),
-        0,
-        "commit removes the marker"
-    );
+    assert_eq!(fs::read_dir(root.join("sessions")).unwrap().count(), 0, "commit removes the marker");
 
     // Simulate a crash: a marker left behind by a dead process, and an object
     // whose data never reached the disk.
@@ -432,12 +362,37 @@ fn interrupted_write_session_is_reverified_on_open() {
     fs::write(&path, b"").unwrap();
 
     let s = websnap_core::Store::open_with(&root, websnap_core::store::Access::Shared, Default::default()).unwrap();
-    assert!(
-        !s.has_blob(&victim),
-        "damaged object from the interrupted session must not be trusted"
-    );
+    assert!(!s.has_blob(&victim), "damaged object from the interrupted session must not be trusted");
     assert_eq!(fs::read_dir(root.join("sessions")).unwrap().count(), 0);
     // Repacking restores it.
     create_snapshot(&s, &t.join("src"), &PackOptions::default()).unwrap();
     assert!(s.get_blob(&victim).is_ok());
+}
+
+#[test]
+fn reuse_source_is_verified_not_trusted() {
+    let t = TempDir::new("reuse-src");
+    let store = store_at(&t.join("store"));
+    sample_app(&t.join("v1"), 1);
+    sample_app(&t.join("v2"), 2);
+    let (m1, _) = create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap();
+    let (m2, _) = create_snapshot(&store, &t.join("v2"), &PackOptions::default()).unwrap();
+    let prev = t.join("prev");
+    restore(&store, &m1, &prev, &RestoreOptions::default()).unwrap();
+    // Tamper with a file shared by both releases (same size, different bytes)
+    // and replace another with a symlink.
+    let vendor = fs::read(prev.join("assets/vendor.js")).unwrap();
+    let mut bad = vendor.clone();
+    bad[10] ^= 1;
+    fs::write(prev.join("assets/vendor.js"), bad).unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_file(prev.join("assets/logo.png")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", prev.join("assets/logo.png")).unwrap();
+    }
+    let reuse = websnap_core::restore::ReuseSource { dir: prev.clone(), manifest: m1.clone() };
+    let out = t.join("out");
+    restore(&store, &m2, &out, &RestoreOptions { replace: false, reuse: Some(reuse) }).unwrap();
+    assert_eq!(scan_id(&out), m2.snapshot_id());
+    assert_eq!(fs::read(out.join("assets/vendor.js")).unwrap(), vendor);
 }

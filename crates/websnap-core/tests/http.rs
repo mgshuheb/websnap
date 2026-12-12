@@ -52,11 +52,7 @@ fn serve(file: PathBuf, stats: Arc<(AtomicU64, AtomicU64)>) -> String {
                         body.len(),
                         data.len()
                     );
-                    if stream
-                        .write_all(head.as_bytes())
-                        .and_then(|_| stream.write_all(body))
-                        .is_err()
-                    {
+                    if stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body)).is_err() {
                         return;
                     }
                 }
@@ -83,19 +79,14 @@ fn pulls_only_missing_ranges_over_http() {
 
     let stats = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
     let url = serve(file, stats.clone());
-    let opts = HttpOptions {
-        allow_insecure: true,
-        authorization: None,
-    };
+    let opts = HttpOptions { allow_insecure: true, authorization: None };
     let reader = BundleReader::new(HttpSource::new(&url, &opts).unwrap(), dst.limits()).unwrap();
     let report = reader.import(&dst).unwrap();
     let body = stats.1.load(Ordering::Relaxed);
     assert!(body * 10 < full.bytes, "fetched {body} of {}", full.bytes);
     assert!(report.objects <= 3);
     let out = t.join("out");
-    let m = dst
-        .get_manifest(&dst.get_descriptor(&m2.snapshot_id()).unwrap().manifest)
-        .unwrap();
+    let m = dst.get_manifest(&dst.get_descriptor(&m2.snapshot_id()).unwrap().manifest).unwrap();
     websnap_core::restore(&dst, &m, &out, &Default::default()).unwrap();
     assert_eq!(scan_id(&out), m2.snapshot_id());
 

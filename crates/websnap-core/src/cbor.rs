@@ -259,17 +259,11 @@ pub struct MapReader {
 
 impl MapReader {
     pub fn new(value: Value) -> Result<Self, DecodeError> {
-        Ok(MapReader {
-            entries: value.into_map()?.into_iter().peekable(),
-        })
+        Ok(MapReader { entries: value.into_map()?.into_iter().peekable() })
     }
 
     pub fn optional(&mut self, key: u64) -> Option<Value> {
-        if self.entries.peek().is_some_and(|(k, _)| *k == key) {
-            self.entries.next().map(|(_, v)| v)
-        } else {
-            None
-        }
+        if self.entries.peek().is_some_and(|(k, _)| *k == key) { self.entries.next().map(|(_, v)| v) } else { None }
     }
 
     pub fn required(&mut self, key: u64) -> Result<Value, DecodeError> {

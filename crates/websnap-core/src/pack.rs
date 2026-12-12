@@ -126,11 +126,7 @@ fn build(store: Option<&Store>, dir: &Path, opts: &PackOptions) -> Result<(Manif
     walk(dir, Vec::new(), opts, &mut items, &mut report)?;
     items.sort_by(|a, b| a.rel.cmp(&b.rel));
     if items.len() as u64 > limits.max_entries {
-        return Err(Error::LimitExceeded(format!(
-            "{} entries; limit is {}",
-            items.len(),
-            limits.max_entries
-        )));
+        return Err(Error::LimitExceeded(format!("{} entries; limit is {}", items.len(), limits.max_entries)));
     }
 
     let results: Vec<Result<(Entry, FileStats)>> = items
@@ -141,24 +137,10 @@ fn build(store: Option<&Store>, dir: &Path, opts: &PackOptions) -> Result<(Manif
                 Source::Symlink(t) => (EntryKind::Symlink { target: t.clone() }, FileStats::default()),
                 Source::File { size, executable } => {
                     let (content, chunks, size, stats) = pack_file(store, &item.abs, *size, opts)?;
-                    (
-                        EntryKind::File {
-                            executable: *executable,
-                            size,
-                            content,
-                            chunks,
-                        },
-                        stats,
-                    )
+                    (EntryKind::File { executable: *executable, size, content, chunks }, stats)
                 }
             };
-            Ok((
-                Entry {
-                    path: item.rel.clone(),
-                    kind: kind.0,
-                },
-                kind.1,
-            ))
+            Ok((Entry { path: item.rel.clone(), kind: kind.0 }, kind.1))
         })
         .collect();
 
@@ -173,10 +155,7 @@ fn build(store: Option<&Store>, dir: &Path, opts: &PackOptions) -> Result<(Manif
         }
         entries.push(entry);
     }
-    let manifest = Manifest {
-        profile: opts.profile.id,
-        entries,
-    };
+    let manifest = Manifest { profile: opts.profile.id, entries };
     manifest.validate(&limits)?;
     let s = manifest.stats();
     report.files = s.files;
@@ -208,10 +187,7 @@ fn walk(dir: &Path, prefix: Vec<u8>, opts: &PackOptions, out: &mut Vec<Item>, re
         let source = if ft.is_dir() {
             Source::Dir
         } else if ft.is_file() {
-            Source::File {
-                size: meta.len(),
-                executable: is_executable(&meta),
-            }
+            Source::File { size: meta.len(), executable: is_executable(&meta) }
         } else if ft.is_symlink() {
             let target = fs::read_link(&abs).map_err(Error::io("read link", &abs))?;
             let target = name_bytes(target.as_os_str(), &abs)?;
@@ -227,11 +203,7 @@ fn walk(dir: &Path, prefix: Vec<u8>, opts: &PackOptions, out: &mut Vec<Item>, re
             )));
         };
         let is_dir = matches!(source, Source::Dir);
-        out.push(Item {
-            rel: rel.clone(),
-            abs: abs.clone(),
-            source,
-        });
+        out.push(Item { rel: rel.clone(), abs: abs.clone(), source });
         if is_dir {
             walk(&abs, rel, opts, out, report)?;
         }
@@ -278,10 +250,7 @@ fn pack_file(
     }
     let (content, chunks, size) = if expected <= STREAM_THRESHOLD {
         let mut data = Vec::with_capacity(expected as usize);
-        (&mut f)
-            .take(expected + 1)
-            .read_to_end(&mut data)
-            .map_err(Error::io("read", path))?;
+        (&mut f).take(expected + 1).read_to_end(&mut data).map_err(Error::io("read", path))?;
         if data.len() as u64 != expected {
             return Err(changed());
         }
@@ -331,10 +300,7 @@ fn pack_file(
             let id = ObjectId::blob(&chunk.data);
             put(store, &id, &chunk.data, opts, &mut stats)?;
             size += chunk.length as u64;
-            chunks.push(ChunkRef {
-                id,
-                len: chunk.length as u32,
-            });
+            chunks.push(ChunkRef { id, len: chunk.length as u32 });
         }
         if size != expected {
             return Err(changed());
@@ -438,10 +404,7 @@ mod tests {
         assert!(is_excluded(".git", &opts));
         assert!(is_excluded("sub/.env.production", &opts));
         assert!(!is_excluded("index.html", &opts));
-        let opts = PackOptions {
-            include: vec![".env".into()],
-            ..Default::default()
-        };
+        let opts = PackOptions { include: vec![".env".into()], ..Default::default() };
         assert!(!is_excluded(".env", &opts));
     }
 }
