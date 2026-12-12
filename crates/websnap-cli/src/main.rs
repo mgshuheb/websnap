@@ -4,8 +4,12 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 use websnap_core::bundle::{self, BundleReader, RangeSource};
+use websnap_core::deploy::ReleaseRoot;
+use websnap_core::protocol::Conn;
 use websnap_core::sign::{self, Authenticity, PublicKey, SecretKey};
+use websnap_core::ssh::{SshOptions, SshSession, SshTarget};
 use websnap_core::store::{Access, GcOptions, StoreOptions};
+use websnap_core::sync::{self, ReceiveOptions, SyncReport};
 use websnap_core::{Descriptor, Error, ErrorKind, Manifest, ObjectId, PackOptions, RestoreOptions, Store, diff};
 
 mod output;
@@ -125,6 +129,37 @@ enum Command {
     /// Manage signing keys
     #[command(subcommand)]
     Key(KeyCommand),
+    /// Send a snapshot to a release root (local directory or ssh://host/path)
+    Push {
+        snapshot: String,
+        destination: String,
+        /// Publish it as the destination's current release
+        #[arg(long)]
+        activate: bool,
+    },
+    /// Fetch a snapshot from a release root (local or ssh://) into the store
+    Pull {
+        source: String,
+        /// Reference, identity or prefix known to the source
+        snapshot: String,
+        #[command(flatten)]
+        trust: TrustArgs,
+    },
+    /// Make a retained snapshot the current release of a release root
+    Rollback {
+        /// Snapshot to activate (default: the previously active one)
+        snapshot: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        root: PathBuf,
+    },
+    /// Speak the transfer protocol on stdin/stdout (invoked by push and pull over SSH)
+    Serve {
+        /// Release root served (its store is <root>/store)
+        #[arg(long, value_name = "DIR")]
+        root: PathBuf,
+        #[command(flatten)]
+        trust: TrustArgs,
+    },
     /// Sign a snapshot
     Sign {
         snapshot: String,
@@ -246,13 +281,16 @@ fn store_dir(g: &Global) -> PathBuf {
     PathBuf::from(".websnap")
 }
 
-fn open_store(g: &Global, access: Access, wait: bool) -> Result<Store, Error> {
-    let opts = StoreOptions {
+fn store_opts(g: &Global, wait: bool) -> StoreOptions {
+    StoreOptions {
         durable: !g.no_fsync,
         wait,
         ..Default::default()
-    };
-    Store::open_with(store_dir(g), access, opts)
+    }
+}
+
+fn open_store(g: &Global, access: Access, wait: bool) -> Result<Store, Error> {
+    Store::open_with(store_dir(g), access, store_opts(g, wait))
 }
 
 /// A snapshot named on the command line: either retained in the store or
@@ -719,6 +757,78 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 vec![("Public key", k.public().to_string())]
             });
         }
+        Command::Push {
+            snapshot,
+            destination,
+            activate,
+        } => {
+            let store = open_store(g, Access::Shared, true)?;
+            let id = store.resolve(&snapshot)?;
+            let r = with_retries(out, || transfer_push(g, &store, &id, &destination, activate))?;
+            emit_sync(out, &r);
+        }
+        Command::Pull {
+            source,
+            snapshot,
+            trust,
+        } => {
+            let store = open_store(g, Access::Shared, true)?;
+            let opts = ReceiveOptions {
+                trusted_keys: trusted_keys(&trust)?,
+                require_signature: trust.require_signature,
+                ..Default::default()
+            };
+            let r = with_retries(out, || transfer_pull(g, &store, &source, &snapshot, &opts))?;
+            emit_sync(out, &r);
+        }
+        Command::Rollback { snapshot, root } => {
+            let rr = ReleaseRoot::new(&root);
+            let store = rr.open_store(Access::Shared, store_opts(g, true))?;
+            let id = match snapshot {
+                Some(s) => store.resolve(&s)?,
+                None => rr
+                    .previous(&store)?
+                    .ok_or_else(|| Error::SnapshotNotFound("no previously activated release".into()))?,
+            };
+            let r = rr.activate(&store, &id, false)?;
+            out.emit(json!(r), || {
+                vec![
+                    ("Active", r.snapshot.to_string()),
+                    (
+                        "Previous",
+                        r.previous.map(|p| p.to_string()).unwrap_or_else(|| "none".into()),
+                    ),
+                    (
+                        "Reconstructed",
+                        if r.materialized {
+                            "yes".into()
+                        } else {
+                            "no (existing release reused)".to_string()
+                        },
+                    ),
+                    ("Elapsed", format!("{} ms", r.elapsed_ms)),
+                ]
+            });
+        }
+        Command::Serve { root, trust } => {
+            std::fs::create_dir_all(&root).map_err(|e| Error::Io {
+                op: "create directory",
+                path: root.clone(),
+                source: e,
+            })?;
+            let rr = ReleaseRoot::new(&root);
+            let store = rr.open_store(Access::Shared, store_opts(g, true))?;
+            let opts = ReceiveOptions {
+                release_root: Some(root.clone()),
+                trusted_keys: trusted_keys(&trust)?,
+                require_signature: trust.require_signature,
+            };
+            let mut conn = Conn::new(
+                std::io::BufReader::with_capacity(1 << 20, std::io::stdin().lock()),
+                std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock()),
+            );
+            sync::serve(&mut conn, &store, &opts)?;
+        }
         Command::Sign { snapshot, key } => {
             let store = open_store(g, Access::Shared, true)?;
             let id = store.resolve(&snapshot)?;
@@ -804,4 +914,94 @@ fn entry_line(e: &websnap_core::manifest::Entry) -> String {
             format!("l          {} -> {}", e.path_lossy(), String::from_utf8_lossy(target))
         }
     }
+}
+
+fn is_ssh(dest: &str) -> bool {
+    dest.starts_with("ssh://")
+        || (!cfg!(windows) && !Path::new(dest).exists() && dest.contains(':') && !dest.contains("://"))
+}
+
+fn transfer_push(g: &Global, store: &Store, id: &ObjectId, dest: &str, activate: bool) -> Result<SyncReport, Error> {
+    if is_ssh(dest) {
+        let target = SshTarget::parse(dest)?;
+        let (session, mut conn) = SshSession::connect(&target, &SshOptions::default())?;
+        let res = sync::push(&mut conn, store, id, activate);
+        session.finish(conn, res)
+    } else {
+        let root = Path::new(dest);
+        std::fs::create_dir_all(root).map_err(|e| Error::Io {
+            op: "create directory",
+            path: root.into(),
+            source: e,
+        })?;
+        let rr = ReleaseRoot::new(root);
+        let dst = rr.open_store(Access::Shared, store_opts(g, true))?;
+        let opts = ReceiveOptions {
+            release_root: Some(root.to_path_buf()),
+            ..Default::default()
+        };
+        sync::push_local(store, &dst, id, &opts, activate)
+    }
+}
+
+fn transfer_pull(
+    g: &Global,
+    store: &Store,
+    source: &str,
+    spec: &str,
+    opts: &ReceiveOptions,
+) -> Result<SyncReport, Error> {
+    if is_ssh(source) {
+        let target = SshTarget::parse(source)?;
+        let (session, mut conn) = SshSession::connect(&target, &SshOptions::default())?;
+        let res = sync::pull(&mut conn, store, spec, opts);
+        session.finish(conn, res)
+    } else {
+        let rr = ReleaseRoot::new(source);
+        let src = rr.open_store(Access::Shared, store_opts(g, true))?;
+        let id = src.resolve(spec)?;
+        sync::push_local(&src, store, &id, opts, false)
+    }
+}
+
+/// Retries transient transport failures with bounded exponential backoff and
+/// jitter. Transfers resume, so a retry only sends what is still missing.
+fn with_retries<T>(out: &Out, mut f: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    const ATTEMPTS: u32 = 4;
+    let mut attempt = 1;
+    loop {
+        match f() {
+            Err(e) if e.is_transient() && attempt < ATTEMPTS => {
+                let mut j = [0u8; 1];
+                let _ = getrandom::fill(&mut j);
+                let delay = std::time::Duration::from_millis((500u64 << attempt) + j[0] as u64 * 2);
+                out.warn(&format!(
+                    "{e}; retrying in {} ms (attempt {}/{ATTEMPTS})",
+                    delay.as_millis(),
+                    attempt + 1
+                ));
+                std::thread::sleep(delay);
+                attempt += 1;
+            }
+            r => return r,
+        }
+    }
+}
+
+fn emit_sync(out: &Out, r: &SyncReport) {
+    out.emit(json!(r), || {
+        vec![
+            ("Snapshot", r.snapshot.to_string()),
+            ("Artifact size", bytes(r.artifact_bytes)),
+            ("Content reused", bytes(r.reused_bytes)),
+            (
+                "Payload sent",
+                format!("{} in {} objects", bytes(r.payload_bytes), r.objects_sent),
+            ),
+            ("Protocol total", bytes(r.protocol_bytes)),
+            ("Activated", if r.activated { "yes".into() } else { "no".to_string() }),
+            ("Elapsed", format!("{} ms", r.elapsed_ms)),
+            ("Verification", "passed".into()),
+        ]
+    });
 }

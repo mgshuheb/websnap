@@ -1,0 +1,504 @@
+//! Incremental snapshot transfer between stores over any byte stream:
+//! in-process pipes, SSH, or other transports.
+//!
+//! The receiver compares the offered manifest against its own store and asks
+//! for exactly the blobs it lacks, independent of which earlier versions it
+//! holds. Blobs are verified and stored as they arrive, so an interrupted
+//! transfer resumes without resending completed objects.
+
+use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::sync_channel;
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use crate::codec::{self, Codec};
+use crate::deploy::ReleaseRoot;
+use crate::descriptor::Descriptor;
+use crate::id::{ObjectId, domain};
+use crate::manifest::Manifest;
+use crate::protocol::{BATCH_BYTES, Conn, Hello, Message, PROTOCOL_VERSION, Status, WireObject, WireStats};
+use crate::sign::{self, Authenticity, PublicKey};
+use crate::store::Store;
+use crate::{Error, Result};
+
+const WANT_IDS_PER_FRAME: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct SyncReport {
+    pub snapshot: ObjectId,
+    /// Logical artifact size.
+    pub artifact_bytes: u64,
+    /// Logical bytes the destination already had.
+    pub reused_bytes: u64,
+    /// Logical bytes of blobs that were transferred.
+    pub missing_bytes: u64,
+    pub objects_sent: u64,
+    /// Encoded object payload bytes on the wire.
+    pub payload_bytes: u64,
+    /// Encoded manifest bytes on the wire (0 when the destination had it).
+    pub manifest_bytes: u64,
+    /// All protocol bytes in both directions, including payload.
+    pub protocol_bytes: u64,
+    pub up_to_date: bool,
+    pub activated: bool,
+    pub elapsed_ms: u64,
+}
+
+impl SyncReport {
+    fn finish(&mut self, wire: &WireStats, start: Instant) {
+        self.payload_bytes = wire.payload_bytes;
+        self.protocol_bytes = wire.bytes_sent + wire.bytes_received;
+        self.elapsed_ms = start.elapsed().as_millis() as u64;
+    }
+}
+
+/// Policy applied by a receiving store.
+#[derive(Debug, Clone, Default)]
+pub struct ReceiveOptions {
+    /// Release root for activation requests. Without it, activation
+    /// requests are refused.
+    pub release_root: Option<PathBuf>,
+    /// If non-empty, snapshots must be signed by one of these keys.
+    pub trusted_keys: Vec<PublicKey>,
+    pub require_signature: bool,
+}
+
+fn hello() -> Message {
+    Message::Hello(Hello {
+        version: PROTOCOL_VERSION,
+        max_frame: crate::protocol::DEFAULT_MAX_FRAME,
+        codecs: vec![Codec::Raw, Codec::Zstd, Codec::Lz4],
+        agent: format!("websnap/{}", env!("CARGO_PKG_VERSION")),
+    })
+}
+
+fn handshake<R: Read, W: Write>(conn: &mut Conn<R, W>) -> Result<Hello> {
+    conn.send(&hello())?;
+    match conn.recv()? {
+        Message::Hello(h) if h.version == PROTOCOL_VERSION => {
+            conn.max_frame = conn.max_frame.min(h.max_frame.max(1 << 20));
+            if !h.codecs.contains(&Codec::Zstd) || !h.codecs.contains(&Codec::Raw) {
+                return Err(Error::Unsupported("peer lacks the required raw and zstd codecs".into()));
+            }
+            Ok(h)
+        }
+        Message::Hello(h) => Err(Error::Unsupported(format!(
+            "peer speaks transfer protocol version {} ({}); this side speaks {PROTOCOL_VERSION}",
+            h.version, h.agent
+        ))),
+        other => Err(unexpected("Hello", &other)),
+    }
+}
+
+fn unexpected(expected: &str, got: &Message) -> Error {
+    let name = format!("{got:?}");
+    let name = name.split(['(', ' ', '{']).next().unwrap_or("?");
+    Error::Protocol(format!("expected {expected}, received {name}"))
+}
+
+/// Sends `snapshot` from `store` to a receiving peer.
+pub fn push<R: Read, W: Write>(
+    conn: &mut Conn<R, W>,
+    store: &Store,
+    snapshot: &ObjectId,
+    activate: bool,
+) -> Result<SyncReport> {
+    let start = Instant::now();
+    handshake(conn)?;
+    let mut report = run_sender(conn, store, snapshot, activate)?;
+    report.finish(&conn.stats, start);
+    Ok(report)
+}
+
+/// Asks the peer for `snapshot` (a reference, identity or prefix it can
+/// resolve) and receives it into `store`.
+pub fn pull<R: Read, W: Write>(
+    conn: &mut Conn<R, W>,
+    store: &Store,
+    snapshot: &str,
+    opts: &ReceiveOptions,
+) -> Result<SyncReport> {
+    let start = Instant::now();
+    handshake(conn)?;
+    conn.send(&Message::Request {
+        snapshot: snapshot.to_string(),
+    })?;
+    let first = conn.recv()?;
+    let mut report = run_receiver(conn, store, first, opts)?;
+    report.finish(&conn.stats, start);
+    Ok(report)
+}
+
+/// Serves one session as the responding side: receives an offered snapshot
+/// or sends a requested one.
+pub fn serve<R: Read, W: Write>(conn: &mut Conn<R, W>, store: &Store, opts: &ReceiveOptions) -> Result<SyncReport> {
+    let start = Instant::now();
+    let result = (|| {
+        handshake(conn)?;
+        match conn.recv()? {
+            Message::Request { snapshot } => {
+                let id = store.resolve(&snapshot)?;
+                run_sender(conn, store, &id, false)
+            }
+            first @ Message::Offer { .. } => run_receiver(conn, store, first, opts),
+            other => Err(unexpected("Offer or Request", &other)),
+        }
+    })();
+    match result {
+        Ok(mut r) => {
+            r.finish(&conn.stats, start);
+            Ok(r)
+        }
+        Err(e) => {
+            let _ = conn.send(&Message::Error {
+                kind: e.kind().as_str().into(),
+                message: e.to_string(),
+            });
+            Err(e)
+        }
+    }
+}
+
+fn run_sender<R: Read, W: Write>(
+    conn: &mut Conn<R, W>,
+    store: &Store,
+    snapshot: &ObjectId,
+    activate: bool,
+) -> Result<SyncReport> {
+    let desc = store.get_descriptor(snapshot)?;
+    let manifest_bytes = store.get_manifest_bytes(&desc.manifest)?;
+    let manifest = Manifest::decode(&manifest_bytes, store.limits())?;
+    let blobs: std::collections::HashMap<ObjectId, u64> = manifest.unique_blobs().into_iter().collect();
+    let mut report = SyncReport {
+        snapshot: *snapshot,
+        artifact_bytes: manifest.stats().bytes,
+        ..Default::default()
+    };
+
+    conn.send(&Message::Offer {
+        descriptor: desc.to_json(),
+        activate,
+    })?;
+    match conn.recv()? {
+        Message::Status(Status::Complete) => {
+            report.up_to_date = true;
+            report.reused_bytes = report.artifact_bytes;
+            return finish_sender(conn, report);
+        }
+        Message::Status(Status::NeedManifest) => {
+            let payload = codec::encode(Codec::Zstd, &manifest_bytes);
+            report.manifest_bytes = payload.len() as u64;
+            conn.send(&Message::Manifest {
+                codec: Codec::Zstd,
+                raw_len: manifest_bytes.len() as u64,
+                payload,
+            })?;
+        }
+        Message::Status(Status::HaveManifest) => {}
+        other => return Err(unexpected("Status", &other)),
+    }
+
+    let mut wanted = Vec::new();
+    loop {
+        match conn.recv()? {
+            Message::Want { ids, last } => {
+                for id in ids {
+                    if !blobs.contains_key(&id) {
+                        return Err(Error::Protocol(format!(
+                            "peer requested {id}, which the snapshot does not reference"
+                        )));
+                    }
+                    wanted.push(id);
+                }
+                if wanted.len() > blobs.len() {
+                    return Err(Error::Protocol(
+                        "peer requested more objects than the snapshot has".into(),
+                    ));
+                }
+                if last {
+                    break;
+                }
+            }
+            other => return Err(unexpected("Want", &other)),
+        }
+    }
+    report.missing_bytes = wanted.iter().map(|id| blobs[id]).sum();
+    report.reused_bytes = report.artifact_bytes.saturating_sub(report.missing_bytes);
+    report.objects_sent = wanted.len() as u64;
+
+    // Read and encode the next batches while the current one is on the wire.
+    let mut batches: Vec<Vec<ObjectId>> = Vec::new();
+    let mut size = 0usize;
+    for id in wanted {
+        if batches.is_empty() || size >= BATCH_BYTES {
+            batches.push(Vec::new());
+            size = 0;
+        }
+        size += blobs[&id] as usize;
+        batches.last_mut().unwrap().push(id);
+    }
+    let (tx, rx) = sync_channel::<Result<Vec<WireObject>>>(3);
+    std::thread::scope(|s| -> Result<()> {
+        s.spawn(move || {
+            for batch in batches {
+                let objs = batch
+                    .par_iter()
+                    .map(|id| {
+                        let (codec, payload) = store.read_stored(id)?;
+                        Ok(WireObject {
+                            id: *id,
+                            codec,
+                            raw_len: blobs[id],
+                            payload,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>();
+                let failed = objs.is_err();
+                if tx.send(objs).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        for objs in rx {
+            conn.send(&Message::Objects(objs?))?;
+        }
+        Ok(())
+    })?;
+    conn.send(&Message::Done)?;
+    finish_sender(conn, report)
+}
+
+fn finish_sender<R: Read, W: Write>(conn: &mut Conn<R, W>, mut report: SyncReport) -> Result<SyncReport> {
+    match conn.recv()? {
+        Message::Result {
+            ok: true, activated, ..
+        } => {
+            report.activated = activated;
+            Ok(report)
+        }
+        Message::Result { ok: false, message, .. } => Err(Error::Protocol(format!("receiver failed: {message}"))),
+        other => Err(unexpected("Result", &other)),
+    }
+}
+
+fn run_receiver<R: Read, W: Write>(
+    conn: &mut Conn<R, W>,
+    store: &Store,
+    first: Message,
+    opts: &ReceiveOptions,
+) -> Result<SyncReport> {
+    let Message::Offer { descriptor, activate } = first else {
+        return Err(unexpected("Offer", &first));
+    };
+    let desc = Descriptor::from_json(descriptor.as_bytes())?;
+    let auth = sign::check(&desc.snapshot, &desc.signatures, &opts.trusted_keys)?;
+    if (opts.require_signature || !opts.trusted_keys.is_empty()) && !matches!(auth, Authenticity::Trusted { .. }) {
+        return Err(Error::Signature(
+            "offered snapshot is not signed by a trusted key".into(),
+        ));
+    }
+    if activate && opts.release_root.is_none() {
+        return Err(Error::Unsupported(
+            "this receiver is not configured with a release root".into(),
+        ));
+    }
+    let mut report = SyncReport {
+        snapshot: desc.snapshot,
+        artifact_bytes: desc.size,
+        ..Default::default()
+    };
+
+    let complete = store.has_snapshot(&desc.snapshot)
+        && store
+            .get_descriptor(&desc.snapshot)
+            .is_ok_and(|d| d.manifest == desc.manifest)
+        && store
+            .get_manifest(&desc.manifest)
+            .is_ok_and(|m| m.unique_blobs().iter().all(|(id, _)| store.has_blob(id)));
+    if complete {
+        conn.send(&Message::Status(Status::Complete))?;
+        report.up_to_date = true;
+        report.reused_bytes = desc.size;
+        merge_signatures(store, &desc)?;
+        return finish_receiver(conn, store, &desc, activate, opts, report);
+    }
+
+    let manifest = if store.has_manifest(&desc.manifest) {
+        conn.send(&Message::Status(Status::HaveManifest))?;
+        store.get_manifest(&desc.manifest)?
+    } else {
+        conn.send(&Message::Status(Status::NeedManifest))?;
+        match conn.recv()? {
+            Message::Manifest {
+                codec,
+                raw_len,
+                payload,
+            } => {
+                if raw_len > store.limits().max_manifest_bytes {
+                    return Err(Error::LimitExceeded("offered manifest exceeds the size limit".into()));
+                }
+                report.manifest_bytes = payload.len() as u64;
+                let bytes = codec::decode(codec, &payload, raw_len as usize, desc.manifest)?;
+                if ObjectId::hash(domain::MANIFEST, &bytes) != desc.manifest {
+                    return Err(Error::CorruptObject {
+                        id: desc.manifest,
+                        reason: "received manifest does not match the offer".into(),
+                    });
+                }
+                store.put_manifest_bytes(&desc.manifest, &bytes)?
+            }
+            other => return Err(unexpected("Manifest", &other)),
+        }
+    };
+    desc.check_manifest(&manifest)?;
+    store.begin_transfer(&desc.manifest)?;
+
+    let blobs = manifest.unique_blobs();
+    let missing: Vec<(ObjectId, u64)> = blobs
+        .par_iter()
+        .filter(|(id, _)| !store.has_blob(id))
+        .copied()
+        .collect();
+    report.missing_bytes = missing.iter().map(|(_, l)| l).sum();
+    report.reused_bytes = desc.size.saturating_sub(report.missing_bytes);
+    report.objects_sent = missing.len() as u64;
+    let ids: Vec<ObjectId> = missing.iter().map(|(id, _)| *id).collect();
+    if ids.is_empty() {
+        conn.send(&Message::Want {
+            ids: Vec::new(),
+            last: true,
+        })?;
+    }
+    let frames = ids.chunks(WANT_IDS_PER_FRAME).count();
+    for (i, chunk) in ids.chunks(WANT_IDS_PER_FRAME).enumerate() {
+        conn.send(&Message::Want {
+            ids: chunk.to_vec(),
+            last: i + 1 == frames,
+        })?;
+    }
+
+    let mut pending: HashSet<ObjectId> = ids.into_iter().collect();
+    let expected: std::collections::HashMap<ObjectId, u64> = missing.into_iter().collect();
+    // Verify and store each batch on a worker while the next one is read.
+    let (tx, rx) = sync_channel::<Vec<WireObject>>(3);
+    std::thread::scope(|s| -> Result<()> {
+        let worker = s.spawn(move || -> Result<()> {
+            for batch in rx {
+                batch.par_iter().try_for_each(|o| {
+                    store
+                        .put_encoded_untrusted(&o.id, o.codec, &o.payload, o.raw_len)
+                        .map(|_| ())
+                })?;
+            }
+            Ok(())
+        });
+        let res = (|| -> Result<()> {
+            loop {
+                match conn.recv()? {
+                    Message::Objects(objs) => {
+                        for o in &objs {
+                            if !pending.remove(&o.id) {
+                                return Err(Error::Protocol(format!(
+                                    "peer sent unrequested or duplicate object {}",
+                                    o.id
+                                )));
+                            }
+                            if expected[&o.id] != o.raw_len {
+                                return Err(Error::CorruptObject {
+                                    id: o.id,
+                                    reason: "length differs from manifest".into(),
+                                });
+                            }
+                        }
+                        if tx.send(objs).is_err() {
+                            return Ok(()); // worker failed; its error is reported below
+                        }
+                    }
+                    Message::Done => return Ok(()),
+                    other => return Err(unexpected("Objects or Done", &other)),
+                }
+            }
+        })();
+        drop(tx);
+        let worker_res = worker
+            .join()
+            .map_err(|_| Error::Protocol("object writer panicked".into()))?;
+        worker_res.and(res)
+    })?;
+    if let Some(id) = pending.iter().next() {
+        return Err(Error::MissingObject(*id));
+    }
+    store.sync_object_dirs()?;
+    store.put_descriptor(&desc)?;
+    store.record_history(&desc.snapshot, "receive")?;
+    store.end_transfer(&desc.manifest)?;
+    finish_receiver(conn, store, &desc, activate, opts, report)
+}
+
+/// Keeps signatures from both the stored and the offered descriptor.
+fn merge_signatures(store: &Store, offered: &Descriptor) -> Result<()> {
+    let mut d = store.get_descriptor(&offered.snapshot)?;
+    let before = d.signatures.len();
+    for s in &offered.signatures {
+        if !d.signatures.contains(s) {
+            d.signatures.push(s.clone());
+        }
+    }
+    if d.signatures.len() != before {
+        store.put_descriptor(&d)?;
+    }
+    Ok(())
+}
+
+fn finish_receiver<R: Read, W: Write>(
+    conn: &mut Conn<R, W>,
+    store: &Store,
+    desc: &Descriptor,
+    activate: bool,
+    opts: &ReceiveOptions,
+    mut report: SyncReport,
+) -> Result<SyncReport> {
+    if activate {
+        let root = ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer"));
+        root.activate(store, &desc.snapshot, true)?;
+        report.activated = true;
+    }
+    conn.send(&Message::Result {
+        ok: true,
+        message: String::new(),
+        activated: report.activated,
+    })?;
+    Ok(report)
+}
+
+/// Transfers a snapshot between two stores in this process using the wire
+/// protocol over in-memory pipes.
+pub fn push_local(
+    src: &Store,
+    dst: &Store,
+    snapshot: &ObjectId,
+    opts: &ReceiveOptions,
+    activate: bool,
+) -> Result<SyncReport> {
+    let (r1, w1) = std::io::pipe().map_err(|e| Error::Transport(format!("creating pipe: {e}")))?;
+    let (r2, w2) = std::io::pipe().map_err(|e| Error::Transport(format!("creating pipe: {e}")))?;
+    std::thread::scope(|s| {
+        let server = s.spawn(move || {
+            let mut conn = Conn::new(r1, std::io::BufWriter::with_capacity(1 << 20, w2));
+            serve(&mut conn, dst, opts)
+        });
+        let mut conn = Conn::new(r2, std::io::BufWriter::with_capacity(1 << 20, w1));
+        let res = push(&mut conn, src, snapshot, activate);
+        drop(conn);
+        let server_res = server.join().map_err(|_| Error::Protocol("receiver panicked".into()))?;
+        match (res, server_res) {
+            (Ok(r), Ok(_)) => Ok(r),
+            (Err(Error::Transport(_) | Error::Protocol(_)), Err(se)) => Err(se),
+            (Err(e), _) => Err(e),
+            (Ok(_), Err(e)) => Err(e),
+        }
+    })
+}

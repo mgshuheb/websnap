@@ -1,0 +1,261 @@
+mod common;
+
+use std::io::Write;
+
+use common::*;
+use websnap_core::deploy::ReleaseRoot;
+use websnap_core::protocol::{Conn, Hello, Message, WireObject};
+use websnap_core::sync::{self, ReceiveOptions};
+use websnap_core::{Error, ObjectId, PackOptions, Store, create_snapshot};
+
+fn retained_manifest(store: &Store, snapshot: &ObjectId) -> websnap_core::Manifest {
+    store
+        .get_manifest(&store.get_descriptor(snapshot).unwrap().manifest)
+        .unwrap()
+}
+
+#[test]
+fn incremental_and_identical_transfers() {
+    let t = TempDir::new("sync");
+    let src = store_at(&t.join("src"));
+    let dst = store_at(&t.join("dst"));
+    sample_app(&t.join("v1"), 1);
+    sample_app(&t.join("v2"), 2);
+    let (m1, _) = create_snapshot(&src, &t.join("v1"), &PackOptions::default()).unwrap();
+    let (m2, _) = create_snapshot(&src, &t.join("v2"), &PackOptions::default()).unwrap();
+
+    let cold = sync::push_local(&src, &dst, &m1.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    assert_eq!(cold.reused_bytes, 0);
+    assert!(dst.has_snapshot(&m1.snapshot_id()));
+
+    let warm = sync::push_local(&src, &dst, &m2.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    assert!(warm.payload_bytes * 20 < cold.payload_bytes, "{warm:?} vs {cold:?}");
+    assert!(warm.reused_bytes > warm.artifact_bytes * 8 / 10);
+
+    let same = sync::push_local(&src, &dst, &m2.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    assert!(same.up_to_date);
+    assert_eq!(same.payload_bytes, 0);
+    assert_eq!(same.objects_sent, 0);
+    assert!(same.protocol_bytes > 0 && same.protocol_bytes < 4096, "{same:?}");
+
+    let out = t.join("out");
+    websnap_core::restore(
+        &dst,
+        &retained_manifest(&dst, &m2.snapshot_id()),
+        &out,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(scan_id(&out), m2.snapshot_id());
+}
+
+#[test]
+fn transfer_reuses_content_from_any_retained_version() {
+    let t = TempDir::new("sync-multi");
+    let src = store_at(&t.join("src"));
+    let dst = store_at(&t.join("dst"));
+    for v in 1..=4 {
+        sample_app(&t.join(&format!("v{v}")), v);
+    }
+    let ids: Vec<_> = (1..=4)
+        .map(|v| {
+            create_snapshot(&src, &t.join(&format!("v{v}")), &PackOptions::default())
+                .unwrap()
+                .0
+        })
+        .collect();
+    // Destination only ever received v1; v4 must still be incremental.
+    sync::push_local(&src, &dst, &ids[0].snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    let r = sync::push_local(&src, &dst, &ids[3].snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    assert!(r.objects_sent <= 3, "{r:?}");
+}
+
+/// Fails every write after a byte budget is used up, like a dropped link.
+struct Cut<W> {
+    inner: W,
+    budget: usize,
+}
+
+impl<W: Write> Write for Cut<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.budget == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "link cut"));
+        }
+        let n = buf.len().min(self.budget);
+        self.budget -= n;
+        self.inner.write(&buf[..n])
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn interrupted_transfer_resumes_without_resending() {
+    let t = TempDir::new("sync-resume");
+    let src = store_at(&t.join("src"));
+    let dst = store_at(&t.join("dst"));
+    let dir = t.join("app");
+    for i in 0..40 {
+        write(&dir, &format!("asset{i}.bin"), &noise(200_000, i));
+    }
+    let (m, _) = create_snapshot(&src, &dir, &PackOptions::default()).unwrap();
+    let total = m.stats().bytes as usize;
+
+    let (r1, w1) = std::io::pipe().unwrap();
+    let (r2, w2) = std::io::pipe().unwrap();
+    let first = std::thread::scope(|s| {
+        let server = s.spawn(|| {
+            let mut c = Conn::new(r1, w2);
+            sync::serve(&mut c, &dst, &ReceiveOptions::default())
+        });
+        let mut c = Conn::new(
+            r2,
+            Cut {
+                inner: w1,
+                budget: total * 3 / 4,
+            },
+        );
+        let r = sync::push(&mut c, &src, &m.snapshot_id(), false);
+        drop(c);
+        (r, server.join().unwrap())
+    });
+    assert!(first.0.is_err() && first.1.is_err());
+    assert!(
+        !dst.has_snapshot(&m.snapshot_id()),
+        "incomplete snapshots are never published"
+    );
+    let stored_after_cut = m.unique_blobs().iter().filter(|(id, _)| dst.has_blob(id)).count();
+    assert!(stored_after_cut > 0);
+
+    let second = sync::push_local(&src, &dst, &m.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+    assert_eq!(second.objects_sent as usize, m.unique_blobs().len() - stored_after_cut);
+    assert!(second.reused_bytes > 0);
+    assert!(dst.has_snapshot(&m.snapshot_id()));
+}
+
+#[test]
+fn receiver_rejects_malicious_sender() {
+    let t = TempDir::new("sync-evil");
+    let src = store_at(&t.join("src"));
+    let dst = store_at(&t.join("dst"));
+    write(&t.join("app"), "a.txt", b"real content");
+    let (m, _) = create_snapshot(&src, &t.join("app"), &PackOptions::default()).unwrap();
+    let desc = src.get_descriptor(&m.snapshot_id()).unwrap();
+    let manifest_bytes = src.get_manifest_bytes(&desc.manifest).unwrap();
+    let (real_id, _) = m.unique_blobs()[0];
+
+    for attack in ["wrong-bytes", "unrequested"] {
+        let (r1, w1) = std::io::pipe().unwrap();
+        let (r2, w2) = std::io::pipe().unwrap();
+        let result = std::thread::scope(|s| {
+            let server = s.spawn(|| sync::serve(&mut Conn::new(r1, w2), &dst, &ReceiveOptions::default()));
+            let mut c = Conn::new(r2, w1);
+            c.send(&Message::Hello(Hello {
+                version: 1,
+                max_frame: 1 << 20,
+                codecs: vec![websnap_core::codec::Codec::Raw, websnap_core::codec::Codec::Zstd],
+                agent: "evil".into(),
+            }))
+            .unwrap();
+            let _ = c.recv();
+            c.send(&Message::Offer {
+                descriptor: desc.to_json(),
+                activate: false,
+            })
+            .unwrap();
+            let _ = c.recv(); // status
+            c.send(&Message::Manifest {
+                codec: websnap_core::codec::Codec::Raw,
+                raw_len: manifest_bytes.len() as u64,
+                payload: manifest_bytes.clone(),
+            })
+            .unwrap();
+            let _ = c.recv(); // want
+            let obj = match attack {
+                "wrong-bytes" => WireObject {
+                    id: real_id,
+                    codec: websnap_core::codec::Codec::Raw,
+                    raw_len: 12,
+                    payload: b"evil content".to_vec(),
+                },
+                _ => WireObject {
+                    id: ObjectId::blob(b"x"),
+                    codec: websnap_core::codec::Codec::Raw,
+                    raw_len: 1,
+                    payload: b"x".to_vec(),
+                },
+            };
+            let _ = c.send(&Message::Objects(vec![obj]));
+            let _ = c.send(&Message::Done);
+            drop(c);
+            server.join().unwrap()
+        });
+        assert!(result.is_err(), "{attack}");
+        assert!(!dst.has_snapshot(&m.snapshot_id()));
+        assert!(!dst.has_blob(&ObjectId::blob(b"x")));
+        assert!(!dst.has_blob(&real_id) || dst.get_blob(&real_id).unwrap() == b"real content");
+    }
+}
+
+#[test]
+fn signature_policy_is_enforced_by_receiver() {
+    let t = TempDir::new("sync-sign");
+    let src = store_at(&t.join("src"));
+    let dst = store_at(&t.join("dst"));
+    write(&t.join("app"), "a.txt", b"x");
+    let (m, _) = create_snapshot(&src, &t.join("app"), &PackOptions::default()).unwrap();
+    let key = websnap_core::sign::SecretKey::generate().unwrap();
+    let opts = ReceiveOptions {
+        trusted_keys: vec![key.public()],
+        ..Default::default()
+    };
+    let err = sync::push_local(&src, &dst, &m.snapshot_id(), &opts, false).unwrap_err();
+    assert!(matches!(err, Error::Signature(_)), "{err}");
+    let mut d = src.get_descriptor(&m.snapshot_id()).unwrap();
+    d.signatures.push(key.sign(&m.snapshot_id()));
+    src.put_descriptor(&d).unwrap();
+    sync::push_local(&src, &dst, &m.snapshot_id(), &opts, false).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn activation_and_rollback() {
+    let t = TempDir::new("deploy");
+    let src = store_at(&t.join("src"));
+    let root = ReleaseRoot::new(t.join("site"));
+    std::fs::create_dir_all(root.root()).unwrap();
+    let dst = root
+        .open_store(
+            websnap_core::store::Access::Shared,
+            websnap_core::StoreOptions {
+                durable: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sample_app(&t.join("v1"), 1);
+    sample_app(&t.join("v2"), 2);
+    let (m1, _) = create_snapshot(&src, &t.join("v1"), &PackOptions::default()).unwrap();
+    let (m2, _) = create_snapshot(&src, &t.join("v2"), &PackOptions::default()).unwrap();
+    let opts = ReceiveOptions {
+        release_root: Some(root.root().to_path_buf()),
+        ..Default::default()
+    };
+    let r = sync::push_local(&src, &dst, &m1.snapshot_id(), &opts, true).unwrap();
+    assert!(r.activated);
+    assert_eq!(root.current().unwrap(), Some(m1.snapshot_id()));
+    sync::push_local(&src, &dst, &m2.snapshot_id(), &opts, true).unwrap();
+    assert_eq!(scan_id(&t.join("site/current")), m2.snapshot_id());
+
+    // Rolling back reuses the materialized release; nothing is transferred.
+    let prev = root.previous(&dst).unwrap().unwrap();
+    assert_eq!(prev, m1.snapshot_id());
+    let a = root.activate(&dst, &prev, false).unwrap();
+    assert!(!a.materialized);
+    assert_eq!(scan_id(&t.join("site/current")), m1.snapshot_id());
+    // A tampered release is not activated silently.
+    std::fs::write(root.release_dir(&m2.snapshot_id()).join("index.html"), b"defaced").unwrap();
+    assert!(root.activate(&dst, &m2.snapshot_id(), false).is_err());
+    assert_eq!(root.current().unwrap(), Some(m1.snapshot_id()));
+}

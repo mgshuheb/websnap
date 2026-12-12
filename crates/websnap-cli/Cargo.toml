@@ -17,3 +17,4 @@ websnap-core.workspace = true
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 rayon = "1"
+getrandom = "0.3"
