@@ -84,8 +84,20 @@ pub fn head(out: &mut Vec<u8>, major: u8, n: u64) {
 }
 
 /// Decodes exactly one canonical value spanning all of `input`.
+///
+/// A decoded [`Value`] is far larger than its encoding (a one-byte integer
+/// becomes a 32-byte node), so the number of items is capped at one per four
+/// input bytes plus a small allowance. The metadata decoded this way
+/// (protocol frames, bundle headers and indexes) carries a 32-byte identity
+/// for every handful of items and stays below that ratio; manifests, whose
+/// entries can legitimately be denser, are decoded by [`Reader`] instead.
 pub fn decode(input: &[u8]) -> Result<Value, DecodeError> {
-    let mut d = Decoder { input, pos: 0 };
+    decode_with_budget(input, input.len() / 4 + 256)
+}
+
+/// [`decode`] with an explicit cap on the number of items.
+pub fn decode_with_budget(input: &[u8], max_items: usize) -> Result<Value, DecodeError> {
+    let mut d = Decoder { input, pos: 0, budget: max_items };
     let v = d.value(0)?;
     if d.pos != input.len() {
         return Err(DecodeError("trailing bytes after CBOR value"));
@@ -96,6 +108,76 @@ pub fn decode(input: &[u8]) -> Result<Value, DecodeError> {
 struct Decoder<'a> {
     input: &'a [u8],
     pos: usize,
+    /// Items that may still be decoded.
+    budget: usize,
+}
+
+/// Pull-style access to a canonical CBOR document, for decoders that build
+/// typed structures directly and so never hold a generic [`Value`] tree.
+pub struct Reader<'a>(Decoder<'a>);
+
+impl<'a> Reader<'a> {
+    pub fn new(input: &'a [u8]) -> Self {
+        Reader(Decoder { input, pos: 0, budget: usize::MAX })
+    }
+
+    fn expect(&mut self, major: u8) -> Result<u64, DecodeError> {
+        if self.0.remaining() > 0 && self.0.input[self.0.pos] >> 5 == 7 {
+            return Err(DecodeError("unexpected CBOR simple value"));
+        }
+        let (m, n) = self.0.head()?;
+        if m != major {
+            return Err(DecodeError("unexpected CBOR major type"));
+        }
+        Ok(n)
+    }
+
+    /// Starts a map; returns its number of entries.
+    pub fn map(&mut self) -> Result<usize, DecodeError> {
+        let n = self.expect(5)?;
+        self.0.len(n, 2)
+    }
+
+    /// Reads the next map key, which must be greater than the previous one.
+    pub fn key(&mut self, prev: &mut Option<u64>) -> Result<u64, DecodeError> {
+        let k = self.expect(0)?;
+        if prev.is_some_and(|p| p >= k) {
+            return Err(DecodeError("map keys must be strictly ascending"));
+        }
+        *prev = Some(k);
+        Ok(k)
+    }
+
+    /// Starts an array; returns its number of items.
+    pub fn array(&mut self) -> Result<usize, DecodeError> {
+        let n = self.expect(4)?;
+        self.0.len(n, 1)
+    }
+
+    pub fn uint(&mut self) -> Result<u64, DecodeError> {
+        self.expect(0)
+    }
+
+    pub fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {
+        let n = self.expect(2)?;
+        let n = self.0.len(n, 1)?;
+        let start = self.0.pos;
+        self.0.take(n)?;
+        Ok(&self.0.input[start..start + n])
+    }
+
+    pub fn bool(&mut self) -> Result<bool, DecodeError> {
+        match self.0.take(1)?[0] {
+            0xf4 => Ok(false),
+            0xf5 => Ok(true),
+            _ => Err(DecodeError("expected boolean")),
+        }
+    }
+
+    /// Fails unless the whole input has been consumed.
+    pub fn finish(self) -> Result<(), DecodeError> {
+        if self.0.remaining() == 0 { Ok(()) } else { Err(DecodeError("trailing bytes after CBOR value")) }
+    }
 }
 
 impl Decoder<'_> {
@@ -165,6 +247,7 @@ impl Decoder<'_> {
         if depth > MAX_DEPTH {
             return Err(DecodeError("CBOR nesting too deep"));
         }
+        self.budget = self.budget.checked_sub(1).ok_or(DecodeError("CBOR document has too many items for its size"))?;
         if self.remaining() > 0 && self.input[self.pos] >> 5 == 7 {
             return match self.take(1)?[0] {
                 0xf4 => Ok(Value::Bool(false)),
@@ -186,7 +269,7 @@ impl Decoder<'_> {
             }
             4 => {
                 let n = self.len(n, 1)?;
-                let mut items = Vec::with_capacity(n);
+                let mut items = Vec::with_capacity(n.min(self.budget));
                 for _ in 0..n {
                     items.push(self.value(depth + 1)?);
                 }
@@ -194,7 +277,7 @@ impl Decoder<'_> {
             }
             5 => {
                 let n = self.len(n, 2)?;
-                let mut entries: Vec<(u64, Value)> = Vec::with_capacity(n);
+                let mut entries: Vec<(u64, Value)> = Vec::with_capacity(n.min(self.budget));
                 for _ in 0..n {
                     let (kmaj, k) = self.head()?;
                     if kmaj != 0 {
@@ -319,6 +402,38 @@ mod tests {
     fn rejects_oversized_lengths_without_allocating() {
         assert!(decode(&[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).is_err());
         assert!(decode(&[0x5a, 0x7f, 0xff, 0xff, 0xff]).is_err());
+    }
+
+    #[test]
+    fn caps_items_relative_to_input_size() {
+        // An array of 100,000 one-byte integers would need 3.2 MB of nodes.
+        let mut bytes = Vec::new();
+        head(&mut bytes, 4, 100_000);
+        bytes.resize(bytes.len() + 100_000, 0);
+        assert_eq!(decode(&bytes).unwrap_err().0, "CBOR document has too many items for its size");
+        // Identity-sized items are far inside the budget.
+        let ids = Value::Array(vec![Value::Bytes(vec![7; 32]); 10_000]);
+        assert_eq!(decode(&encode(&ids)).unwrap(), ids);
+    }
+
+    #[test]
+    fn reader_walks_typed_documents() {
+        let doc = encode(&Value::Map(vec![(0, Value::Uint(5)), (3, Value::Array(vec![Value::Bytes(vec![1, 2])]))]));
+        let mut r = Reader::new(&doc);
+        let mut prev = None;
+        assert_eq!(r.map().unwrap(), 2);
+        assert_eq!(r.key(&mut prev).unwrap(), 0);
+        assert_eq!(r.uint().unwrap(), 5);
+        assert_eq!(r.key(&mut prev).unwrap(), 3);
+        assert_eq!(r.array().unwrap(), 1);
+        assert_eq!(r.bytes().unwrap(), &[1, 2]);
+        r.finish().unwrap();
+        let mut r = Reader::new(&[0xa2, 1, 0, 1, 0]);
+        let mut prev = None;
+        r.map().unwrap();
+        r.key(&mut prev).unwrap();
+        r.uint().unwrap();
+        assert!(r.key(&mut prev).is_err());
     }
 
     #[test]

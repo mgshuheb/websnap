@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::cbor::{self, MapReader, Value};
+use crate::cbor::{self, Value};
 use crate::id::{ObjectId, domain};
 use crate::{Error, Limits, Result};
 
@@ -119,23 +119,43 @@ impl Manifest {
             )));
         }
         let invalid = |e: cbor::DecodeError| Error::InvalidManifest(e.0.to_string());
-        let mut m = MapReader::new(cbor::decode(bytes).map_err(invalid)?).map_err(invalid)?;
-        let version = m.required(0).and_then(|v| v.as_uint()).map_err(invalid)?;
-        if version != FORMAT_VERSION {
-            return Err(Error::Unsupported(format!("manifest format version {version}")));
+        // Decoded straight into entries: a generic value tree would let a
+        // small, highly compressible manifest claim many times its size in
+        // memory before any limit is checked.
+        let mut r = cbor::Reader::new(bytes);
+        let mut prev = None;
+        let (mut version_seen, mut profile, mut entries) = (false, None, None);
+        for _ in 0..r.map().map_err(invalid)? {
+            match r.key(&mut prev).map_err(invalid)? {
+                0 => {
+                    let version = r.uint().map_err(invalid)?;
+                    if version != FORMAT_VERSION {
+                        return Err(Error::Unsupported(format!("manifest format version {version}")));
+                    }
+                    version_seen = true;
+                }
+                1 => profile = Some(r.uint().map_err(invalid)?),
+                2 => {
+                    let n = r.array().map_err(invalid)?;
+                    if n as u64 > limits.max_entries {
+                        return Err(Error::LimitExceeded(format!(
+                            "manifest has {n} entries; limit is {}",
+                            limits.max_entries
+                        )));
+                    }
+                    let mut list = Vec::with_capacity(n.min(1 << 16));
+                    for _ in 0..n {
+                        list.push(decode_entry(&mut r).map_err(invalid)?);
+                    }
+                    entries = Some(list);
+                }
+                _ => return Err(invalid(cbor::DecodeError("unknown map key"))),
+            }
         }
-        let profile = m.required(1).and_then(|v| v.as_uint()).map_err(invalid)?;
-        let items = m.required(2).and_then(Value::into_array).map_err(invalid)?;
-        m.finish().map_err(invalid)?;
-        if items.len() as u64 > limits.max_entries {
-            return Err(Error::LimitExceeded(format!(
-                "manifest has {} entries; limit is {}",
-                items.len(),
-                limits.max_entries
-            )));
-        }
-        let entries =
-            items.into_iter().map(decode_entry).collect::<std::result::Result<Vec<_>, _>>().map_err(invalid)?;
+        r.finish().map_err(invalid)?;
+        let (true, Some(profile), Some(entries)) = (version_seen, profile, entries) else {
+            return Err(invalid(cbor::DecodeError("missing required map key")));
+        };
         let manifest = Manifest { profile, entries };
         manifest.validate(limits)?;
         Ok(manifest)
@@ -315,42 +335,58 @@ fn entry_value(e: &Entry, layout: bool) -> Value {
     Value::Map(map)
 }
 
-fn decode_entry(v: Value) -> std::result::Result<Entry, cbor::DecodeError> {
+fn decode_entry(r: &mut cbor::Reader<'_>) -> std::result::Result<Entry, cbor::DecodeError> {
     use cbor::DecodeError as E;
-    let id = |v: Value| ObjectId::from_slice(&v.into_bytes()?).ok_or(E("identity must be 32 bytes"));
-    let mut m = MapReader::new(v)?;
-    let path = m.required(0)?.into_bytes()?;
-    let kind = match m.required(1)?.as_uint()? {
-        0 => EntryKind::Dir,
-        1 => {
-            let executable = match m.optional(2) {
-                Some(v) if v.as_bool()? => true,
-                Some(_) => return Err(E("executable flag must be omitted when false")),
-                None => false,
-            };
-            let size = m.required(3)?.as_uint()?;
-            let content = id(m.required(4)?)?;
-            let chunks = match m.optional(6) {
-                None => Vec::new(),
-                Some(list) => list
-                    .into_array()?
-                    .into_iter()
-                    .map(|c| {
-                        let mut pair = c.into_array()?.into_iter();
-                        let (Some(cid), Some(len), None) = (pair.next(), pair.next(), pair.next()) else {
-                            return Err(E("chunk reference must be [id, length]"));
-                        };
-                        let len = u32::try_from(len.as_uint()?).map_err(|_| E("chunk too large"))?;
-                        Ok(ChunkRef { id: id(cid)?, len })
-                    })
-                    .collect::<std::result::Result<_, _>>()?,
-            };
-            EntryKind::File { executable, size, content, chunks }
+    let id = |b: &[u8]| ObjectId::from_slice(b).ok_or(E("identity must be 32 bytes"));
+    let mut prev = None;
+    let (mut path, mut kind, mut executable, mut size, mut content, mut target, mut chunks) =
+        (None, None, None, None, None, None, None);
+    for _ in 0..r.map()? {
+        match r.key(&mut prev)? {
+            0 => path = Some(r.bytes()?.to_vec()),
+            1 => kind = Some(r.uint()?),
+            2 => executable = Some(r.bool()?),
+            3 => size = Some(r.uint()?),
+            4 => content = Some(id(r.bytes()?)?),
+            5 => target = Some(r.bytes()?.to_vec()),
+            6 => {
+                let n = r.array()?;
+                let mut list = Vec::with_capacity(n.min(1 << 12));
+                for _ in 0..n {
+                    if r.array()? != 2 {
+                        return Err(E("chunk reference must be [id, length]"));
+                    }
+                    let cid = id(r.bytes()?)?;
+                    let len = u32::try_from(r.uint()?).map_err(|_| E("chunk too large"))?;
+                    list.push(ChunkRef { id: cid, len });
+                }
+                chunks = Some(list);
+            }
+            _ => return Err(E("unknown map key")),
         }
-        2 => EntryKind::Symlink { target: m.required(5)?.into_bytes()? },
+    }
+    let path = path.ok_or(E("missing required map key"))?;
+    let kind = match kind.ok_or(E("missing required map key"))? {
+        0 if executable.is_none() && size.is_none() && content.is_none() && target.is_none() && chunks.is_none() => {
+            EntryKind::Dir
+        }
+        1 if target.is_none() => {
+            if executable == Some(false) {
+                return Err(E("executable flag must be omitted when false"));
+            }
+            EntryKind::File {
+                executable: executable.is_some(),
+                size: size.ok_or(E("missing required map key"))?,
+                content: content.ok_or(E("missing required map key"))?,
+                chunks: chunks.unwrap_or_default(),
+            }
+        }
+        2 if executable.is_none() && size.is_none() && content.is_none() && chunks.is_none() => {
+            EntryKind::Symlink { target: target.ok_or(E("missing required map key"))? }
+        }
+        0..=2 => return Err(E("unknown map key")),
         _ => return Err(E("unknown entry type")),
     };
-    m.finish()?;
     Ok(Entry { path, kind })
 }
 

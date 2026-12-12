@@ -444,7 +444,7 @@ fn run_receiver<R: Read, W: Write>(
                         reason: "received manifest does not match the offer".into(),
                     });
                 }
-                store.put_manifest_bytes(&desc.manifest, &bytes)?
+                store.put_manifest_for(&desc, &bytes)?
             }
             other => return Err(unexpected("Manifest", &other)),
         }

@@ -428,7 +428,10 @@ fn unpack(codec: Codec, raw_len: u64, payload: &[u8], max_frame: u32) -> Result<
     let malformed = |e: String| Error::Protocol(format!("malformed Packed frame: {e}"));
     let body = crate::codec::decode(codec, payload, raw_len as usize, ObjectId::default())
         .map_err(|e| malformed(e.to_string()))?;
-    let v = cbor::decode(&body).map_err(|e| malformed(e.0.into()))?;
+    // A packed body is decompressed, so its size says nothing about what the
+    // peer sent. Each object is five items in at least 38 bytes ([id, codec,
+    // length, payload]); anything denser is not an Objects body.
+    let v = cbor::decode_with_budget(&body, body.len() / 7 + 16).map_err(|e| malformed(e.0.into()))?;
     match Message::from_value(FrameType::Objects, v).map_err(|e| malformed(e.0.into()))? {
         m @ Message::Objects(_) => Ok(m),
         _ => Err(malformed("not an Objects body".into())),
@@ -502,6 +505,34 @@ mod tests {
         assert!(c.recv().is_err());
         let mut c = Conn::new(&[6u8, 10][..], Vec::new());
         assert!(matches!(c.recv(), Err(Error::Transport(_))));
+    }
+
+    #[test]
+    fn packed_frames_cannot_expand_into_huge_value_trees() {
+        // Many small objects, including empty ones, still unpack.
+        let objs: Vec<WireObject> = (0..5000u32)
+            .map(|i| {
+                let data = if i % 2 == 0 { Vec::new() } else { i.to_le_bytes().to_vec() };
+                WireObject { id: ObjectId::blob(&data), codec: Codec::Raw, raw_len: data.len() as u64, payload: data }
+            })
+            .collect();
+        let mut wire = Vec::new();
+        Conn::new(std::io::empty(), &mut wire).send(&pack_objects(&objs)).unwrap();
+        assert_eq!(Conn::new(&wire[..], std::io::sink()).recv().unwrap(), Message::Objects(objs));
+        // A few hundred compressed bytes declaring an array of a million zeros.
+        let mut body = Vec::new();
+        cbor::head(&mut body, 4, 1_000_000);
+        body.resize(body.len() + 1_000_000, 0);
+        let packed = Message::Packed {
+            codec: Codec::Zstd,
+            raw_len: body.len() as u64,
+            payload: crate::codec::encode(Codec::Zstd, &body),
+        };
+        let mut wire = Vec::new();
+        Conn::new(std::io::empty(), &mut wire).send(&packed).unwrap();
+        assert!(wire.len() < 1000);
+        let err = Conn::new(&wire[..], std::io::sink()).recv().unwrap_err().to_string();
+        assert!(err.contains("too many items"), "{err}");
     }
 
     #[test]

@@ -52,6 +52,9 @@ pub enum Access {
     Exclusive,
 }
 
+/// How long the content of an interrupted transfer is kept for resuming.
+pub const TRANSFER_RESUME_WINDOW: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
 #[derive(Debug, Clone)]
 pub struct StoreOptions {
     /// Sync object data and directories before publishing snapshots.
@@ -419,6 +422,24 @@ impl Store {
     }
 
     /// Stores canonical manifest bytes after validating them.
+    /// Stores a received manifest only once it is known to describe the
+    /// descriptor's snapshot, so content that fails that check is never kept.
+    pub fn put_manifest_for(&self, desc: &crate::Descriptor, bytes: &[u8]) -> Result<Manifest> {
+        if ObjectId::hash(crate::id::domain::MANIFEST, bytes) != desc.manifest {
+            return Err(Error::CorruptObject {
+                id: desc.manifest,
+                reason: "manifest does not match its identity".into(),
+            });
+        }
+        let manifest = Manifest::decode(bytes, &self.opts.limits)?;
+        desc.check_manifest(&manifest)?;
+        let path = self.manifest_path(&desc.manifest);
+        if !path.is_file() {
+            self.publish(&path, &codec::encode(Codec::Zstd, bytes))?;
+        }
+        Ok(manifest)
+    }
+
     pub fn put_manifest_bytes(&self, id: &ObjectId, bytes: &[u8]) -> Result<Manifest> {
         if ObjectId::hash(crate::id::domain::MANIFEST, bytes) != *id {
             return Err(Error::CorruptObject { id: *id, reason: "manifest does not match its identity".into() });
@@ -590,6 +611,30 @@ impl Store {
     /// content received so far from garbage collection.
     pub fn begin_transfer(&self, manifest: &ObjectId) -> Result<()> {
         self.publish_replace(&self.root.join("transfers").join(manifest.to_hex()), b"")
+    }
+
+    /// Transfers whose marker was refreshed within [`TRANSFER_RESUME_WINDOW`].
+    /// Older markers belong to transfers that were abandoned; they are removed
+    /// so that repeated failed pushes cannot keep content alive for ever. The
+    /// marker's age only decides how long resumable content is kept; it is
+    /// never used to decide what content is.
+    fn live_transfers(&self) -> Result<HashSet<ObjectId>> {
+        let dir = self.root.join("transfers");
+        let mut live = HashSet::new();
+        for id in list_hex_dir(&dir)? {
+            let path = dir.join(id.to_hex());
+            let stale = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > TRANSFER_RESUME_WINDOW);
+            if stale {
+                self.end_transfer(&id)?;
+            } else {
+                live.insert(id);
+            }
+        }
+        Ok(live)
     }
 
     pub fn end_transfer(&self, manifest: &ObjectId) -> Result<()> {
@@ -773,7 +818,7 @@ impl Store {
         for s in &snapshots {
             live_manifests.insert(self.get_descriptor(s)?.manifest);
         }
-        live_manifests.extend(list_hex_dir(&self.root.join("transfers"))?);
+        live_manifests.extend(self.live_transfers()?);
 
         let mut live_blobs: HashSet<ObjectId> = HashSet::new();
         for m in &live_manifests {

@@ -319,9 +319,15 @@ fn gc_protects_incomplete_transfers() {
     let store = exclusive_store_at(&root);
     let r = store.gc(GcOptions { dry_run: false, keep_last: None }).unwrap();
     assert_eq!(r.objects_removed, 0);
-    store.end_transfer(&m.id()).unwrap();
+    // A marker nobody has refreshed within the resume window is abandoned.
+    let marker = root.join("transfers").join(m.id().to_hex());
+    let old =
+        std::time::SystemTime::now() - websnap_core::store::TRANSFER_RESUME_WINDOW - std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&marker).unwrap().set_modified(old).unwrap();
     let r = store.gc(GcOptions { dry_run: false, keep_last: None }).unwrap();
     assert_eq!(r.objects_retained, 0);
+    assert!(!marker.exists());
+    store.end_transfer(&m.id()).unwrap();
 }
 
 #[test]

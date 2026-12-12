@@ -306,7 +306,9 @@ fn input(store: &Store, spec: &str) -> Result<Input, Error> {
 }
 
 /// Loads descriptor and manifest; bundles are imported into the store first.
-fn load(store: &Store, spec: &str, out: &Out) -> Result<(Descriptor, Manifest), Error> {
+/// With a trust policy, a bundle's signatures are checked before anything
+/// from it is written to the store.
+fn load(store: &Store, spec: &str, out: &Out, trust: Option<&TrustArgs>) -> Result<(Descriptor, Manifest), Error> {
     match input(store, spec)? {
         Input::Stored(id) => {
             let d = store.get_descriptor(&id)?;
@@ -315,6 +317,9 @@ fn load(store: &Store, spec: &str, out: &Out) -> Result<(Descriptor, Manifest), 
         }
         Input::Bundle(path) => {
             let r = BundleReader::open(&path, store.limits())?;
+            if let Some(t) = trust {
+                check_trust(&r.index.descriptor, t)?;
+            }
             let rep = r.import(store)?;
             out.note(&format!("Imported {} objects from {}", rep.objects, path.display()));
             let d = store.get_descriptor(&rep.snapshot)?;
@@ -421,7 +426,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 let r = BundleReader::open(&path, store.limits())?;
                 (r.index.descriptor.clone(), r.manifest()?)
             } else {
-                load(&store, &snapshot, out)?
+                load(&store, &snapshot, out, None)?
             };
             let s = m.stats();
             let entries: Vec<_> = if files { m.entries.iter().map(entry_json).collect() } else { Vec::new() };
@@ -456,7 +461,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 verify_bundle(&r, &m, &store)?;
                 (r.index.descriptor.clone(), m)
             } else {
-                let (d, m) = load(&store, &snapshot, out)?;
+                let (d, m) = load(&store, &snapshot, out, Some(&trust))?;
                 verify_content(&store, &m)?;
                 (d, m)
             };
@@ -491,7 +496,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
         }
         Command::Restore { snapshot, output, replace, trust } => {
             let store = open_store(g, Access::Shared, true)?;
-            let (d, m) = load(&store, &snapshot, out)?;
+            let (d, m) = load(&store, &snapshot, out, Some(&trust))?;
             let auth = check_trust(&d, &trust)?;
             let r = websnap_core::restore(&store, &m, &output, &RestoreOptions { replace, reuse: None })?;
             store.record_history(&d.snapshot, "restore")?;
@@ -508,8 +513,8 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
         }
         Command::Diff { old, new } => {
             let store = open_store(g, Access::Shared, true)?;
-            let (_, a) = load(&store, &old, out)?;
-            let (_, b) = load(&store, &new, out)?;
+            let (_, a) = load(&store, &old, out, None)?;
+            let (_, b) = load(&store, &new, out, None)?;
             let r = diff::compare(&a, &b);
             if out.json {
                 out.emit(json!(r), Vec::new);

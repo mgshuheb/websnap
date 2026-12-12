@@ -266,8 +266,7 @@ impl<S: RangeSource> BundleReader<S> {
     /// content is not available, after keeping what was imported.
     pub fn import(&self, store: &Store) -> Result<ImportReport> {
         let manifest_bytes = self.manifest_bytes()?;
-        let manifest = store.put_manifest_bytes(&self.index.descriptor.manifest, &manifest_bytes)?;
-        self.index.descriptor.check_manifest(&manifest)?;
+        let manifest = store.put_manifest_for(&self.index.descriptor, &manifest_bytes)?;
         let mut report = ImportReport { snapshot: self.index.descriptor.snapshot, ..Default::default() };
         let wanted: Vec<IndexEntry> = self
             .index
