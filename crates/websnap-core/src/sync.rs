@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::time::Instant;
 
@@ -20,7 +21,9 @@ use crate::deploy::ReleaseRoot;
 use crate::descriptor::Descriptor;
 use crate::id::{ObjectId, domain};
 use crate::manifest::Manifest;
-use crate::protocol::{BATCH_BYTES, Conn, Hello, Message, PROTOCOL_VERSION, Status, WireObject, WireStats};
+use crate::protocol::{
+    BATCH_BYTES, Conn, FEATURE_PACKED, Hello, Message, PROTOCOL_VERSION, Status, WireObject, WireStats, pack_objects,
+};
 use crate::sign::{self, Authenticity, PublicKey};
 use crate::store::Store;
 use crate::{Error, Result};
@@ -63,13 +66,35 @@ pub struct SendOptions {
     pub activate: bool,
     /// Point this reference name at the snapshot on the receiver.
     pub name: Option<String>,
+    /// When to compress object batches as a whole.
+    pub packing: Packing,
 }
 
 impl From<bool> for SendOptions {
     fn from(activate: bool) -> Self {
-        SendOptions { activate, name: None }
+        SendOptions { activate, ..Default::default() }
     }
 }
+
+/// Whether a sender compresses object batches as a whole (`Packed` frames)
+/// instead of sending objects as stored.
+///
+/// Packing re-encodes each batch, which costs sender and receiver CPU but
+/// lets compression span small objects. It pays off on slow links only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Packing {
+    /// Start unpacked; switch once measured throughput falls below
+    /// [`PACK_BELOW_BYTES_PER_SEC`].
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+/// Throughput under which [`Packing::Auto`] switches to packed batches.
+pub const PACK_BELOW_BYTES_PER_SEC: f64 = 40e6;
+/// Bytes sent before [`Packing::Auto`] judges throughput.
+const PACK_PROBE_BYTES: u64 = 16 << 20;
 
 /// Policy applied by a receiving store.
 #[derive(Debug, Clone, Default)]
@@ -88,6 +113,7 @@ fn hello() -> Message {
         max_frame: crate::protocol::DEFAULT_MAX_FRAME,
         codecs: vec![Codec::Raw, Codec::Zstd, Codec::Lz4],
         agent: format!("websnap/{}", env!("CARGO_PKG_VERSION")),
+        features: vec![FEATURE_PACKED.into()],
     })
 }
 
@@ -123,8 +149,8 @@ pub fn push<R: Read, W: Write>(
     opts: impl Into<SendOptions>,
 ) -> Result<SyncReport> {
     let start = Instant::now();
-    handshake(conn)?;
-    let mut report = run_sender(conn, store, snapshot, &opts.into())?;
+    let peer = handshake(conn)?;
+    let mut report = run_sender(conn, store, snapshot, &opts.into(), &peer)?;
     report.finish(&conn.stats, start);
     Ok(report)
 }
@@ -151,13 +177,13 @@ pub fn pull<R: Read, W: Write>(
 pub fn serve<R: Read, W: Write>(conn: &mut Conn<R, W>, store: &Store, opts: &ReceiveOptions) -> Result<SyncReport> {
     let start = Instant::now();
     let result = (|| {
-        handshake(conn)?;
+        let peer = handshake(conn)?;
         match conn.recv()? {
             Message::Request { snapshot } => {
                 let id = store.resolve(&snapshot)?;
                 // A request by reference name names the snapshot on the receiver too.
                 let name = store.get_ref(&snapshot).ok().flatten().filter(|r| *r == id).map(|_| snapshot);
-                run_sender(conn, store, &id, &SendOptions { activate: false, name })
+                run_sender(conn, store, &id, &SendOptions { name, ..Default::default() }, &peer)
             }
             first @ Message::Offer { .. } => run_receiver(conn, store, first, opts),
             other => Err(unexpected("Offer or Request", &other)),
@@ -180,6 +206,7 @@ fn run_sender<R: Read, W: Write>(
     store: &Store,
     snapshot: &ObjectId,
     opts: &SendOptions,
+    peer: &Hello,
 ) -> Result<SyncReport> {
     let desc = store.get_descriptor(snapshot)?;
     let manifest_bytes = store.get_manifest_bytes(&desc.manifest)?;
@@ -242,17 +269,34 @@ fn run_sender<R: Read, W: Write>(
         size += blobs[&id] as usize;
         batches.last_mut().unwrap().push(id);
     }
-    let (tx, rx) = sync_channel::<Result<Vec<WireObject>>>(3);
+    let can_pack = peer.features.iter().any(|f| f == FEATURE_PACKED);
+    let packing = match opts.packing {
+        _ if !can_pack => Packing::Never,
+        p => p,
+    };
+    let pack = AtomicBool::new(packing == Packing::Always);
+    let (tx, rx) = sync_channel::<Result<(Message, u64)>>(3);
     std::thread::scope(|s| -> Result<()> {
+        let pack = &pack;
         s.spawn(move || {
             for batch in batches {
+                let packed = pack.load(Ordering::Relaxed);
                 let objs = batch
                     .par_iter()
                     .map(|id| {
                         let (codec, payload) = store.read_stored(id)?;
-                        Ok(WireObject { id: *id, codec, raw_len: blobs[id], payload })
+                        let raw_len = blobs[id];
+                        if packed && codec != Codec::Raw {
+                            let raw = codec::decode(codec, &payload, raw_len as usize, *id)?;
+                            return Ok(WireObject { id: *id, codec: Codec::Raw, raw_len, payload: raw });
+                        }
+                        Ok(WireObject { id: *id, codec, raw_len, payload })
                     })
-                    .collect::<Result<Vec<_>>>();
+                    .collect::<Result<Vec<_>>>()
+                    .map(|objs| {
+                        let n = objs.iter().map(|o| o.raw_len).sum();
+                        (if packed { pack_objects(&objs) } else { Message::Objects(objs) }, n)
+                    });
                 let failed = objs.is_err();
                 if tx.send(objs).is_err() || failed {
                     break;
@@ -261,11 +305,20 @@ fn run_sender<R: Read, W: Write>(
         });
         let control = store.control();
         control.begin(Phase::Send, report.missing_bytes);
-        for objs in rx {
-            let objs = objs?;
-            let n: u64 = objs.iter().map(|o| o.raw_len).sum();
-            conn.send(&Message::Objects(objs))?;
+        let started = Instant::now();
+        let (mut sent, mut judged) = (0u64, packing != Packing::Auto);
+        for msg in rx {
+            let (msg, n) = msg?;
+            conn.send(&msg)?;
             control.advance(n)?;
+            sent += n;
+            if !judged && sent >= PACK_PROBE_BYTES {
+                judged = true;
+                let rate = sent as f64 / started.elapsed().as_secs_f64().max(1e-6);
+                if rate < PACK_BELOW_BYTES_PER_SEC {
+                    pack.store(true, Ordering::Relaxed);
+                }
+            }
         }
         Ok(())
     })?;

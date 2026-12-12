@@ -14,7 +14,7 @@ payload          canonical CBOR map (spec/snapshot.md §2)
 
 | Type | Name     | Payload keys                                                    |
 |------|----------|-----------------------------------------------------------------|
-| 1    | Hello    | 0 version, 1 max frame bytes, 2 codec ids, 3 agent string       |
+| 1    | Hello    | 0 version, 1 max frame bytes, 2 codec ids, 3 agent string, ? 4 feature names |
 | 2    | Offer    | 0 descriptor JSON, 1 activate (bool), ? 2 reference name        |
 | 3    | Request  | 0 snapshot reference (text)                                     |
 | 4    | Status   | 0: 0 complete, 1 need manifest, 2 have manifest; 1 base manifests |
@@ -24,6 +24,7 @@ payload          canonical CBOR map (spec/snapshot.md §2)
 | 8    | Done     | (empty map)                                                     |
 | 9    | Result   | 0 ok, 1 message, 2 activated                                    |
 | 10   | Error    | 0 error kind, 1 message                                         |
+| 11   | Packed   | 0 codec, 1 raw length, 2 payload (an encoded `Objects` payload) |
 
 Unknown frame types, unknown keys and frames above the limit are protocol
 errors. The default maximum frame is 32 MiB; each side uses the smaller of
@@ -33,6 +34,10 @@ its own and the peer's value (but at least 1 MiB).
 
 Both sides send `Hello` immediately and read the peer's. Versions must be
 equal; both sides must support raw and zstd.
+
+`Hello` key 4 lists optional features the side accepts. Version 1 defines
+one: `packed`, meaning the side accepts `Packed` frames. Unknown feature
+names are ignored; a side lists at most 64.
 
 The initiator then sends either `Offer` (it is the sender, as in `push`) or
 `Request` (it wants the peer to send, as in `pull`, after which the peer
@@ -91,6 +96,22 @@ payload is sent. This is the zero-payload path for identical snapshots.
 
 - Send only blobs the snapshot references and the receiver requested.
 - Send blobs in their stored encoding; senders MAY re-encode.
+- Send `Packed` frames only to a peer that listed `packed`.
+
+### Packed batches
+
+A `Packed` frame carries the payload of an `Objects` frame (the canonical
+CBOR map, without the frame header), compressed as a whole with the given
+codec, so compression spans object boundaries. Small objects compress much
+better together than one by one. The receiver rejects a raw length above the
+negotiated maximum frame, decodes within it, and then treats the result
+exactly as an `Objects` frame; every obligation above applies to the objects
+inside. Senders usually put objects inside in raw encoding.
+
+Packing costs CPU on both sides and pays off on slow links only. The
+reference sender starts unpacked and switches to packed batches if, after
+16 MiB, it has sent less than 40 MB/s; `Packing::Always` and
+`Packing::Never` override this.
 
 ### Errors
 

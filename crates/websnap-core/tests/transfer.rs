@@ -135,6 +135,7 @@ fn receiver_rejects_malicious_sender() {
                 max_frame: 1 << 20,
                 codecs: vec![websnap_core::codec::Codec::Raw, websnap_core::codec::Codec::Zstd],
                 agent: "evil".into(),
+                features: vec![],
             }))
             .unwrap();
             let _ = c.recv();
@@ -269,8 +270,43 @@ fn references_follow_transfers() {
     assert_eq!(back.get_ref("web").unwrap(), Some(m.snapshot_id()));
 
     // An invalid name is rejected before any content is accepted.
-    let bad = sync::SendOptions { activate: false, name: Some("../x".into()) };
+    let bad = sync::SendOptions { name: Some("../x".into()), ..Default::default() };
     let other = store_at(&t.join("other"));
     assert!(sync::push_local(&src, &other, &m.snapshot_id(), &ReceiveOptions::default(), bad).is_err());
     assert!(!other.has_snapshot(&m.snapshot_id()));
+}
+
+#[test]
+fn packed_batches_reconstruct_identically() {
+    use websnap_core::sync::{Packing, SendOptions};
+    let t = TempDir::new("packed");
+    let src = store_at(&t.join("src"));
+    sample_app(&t.join("v1"), 1);
+    let (m, _) = create_snapshot(&src, &t.join("v1"), &PackOptions::default()).unwrap();
+    let id = m.snapshot_id();
+
+    let plain = store_at(&t.join("plain"));
+    let send = SendOptions { packing: Packing::Never, ..Default::default() };
+    let unpacked = sync::push_local(&src, &plain, &id, &ReceiveOptions::default(), send).unwrap();
+
+    let dst = store_at(&t.join("dst"));
+    let send = SendOptions { packing: Packing::Always, ..Default::default() };
+    let packed = sync::push_local(&src, &dst, &id, &ReceiveOptions::default(), send).unwrap();
+    assert_eq!(packed.objects_sent, unpacked.objects_sent);
+    assert!(packed.payload_bytes < unpacked.payload_bytes, "{packed:?} vs {unpacked:?}");
+    assert!(dst.verify_all(false).unwrap().corrupt.is_empty());
+    let out = t.join("out");
+    websnap_core::restore(&dst, &retained_manifest(&dst, &id), &out, &Default::default()).unwrap();
+    assert_eq!(scan_id(&out), id);
+}
+
+#[test]
+fn packed_frames_are_bounded() {
+    use websnap_core::codec::Codec;
+    // A small payload that claims to expand past the frame limit.
+    let bomb = Message::Packed { codec: Codec::Zstd, raw_len: 1 << 40, payload: vec![0; 16] };
+    let mut wire = Vec::new();
+    Conn::new(std::io::empty(), &mut wire).send(&bomb).unwrap();
+    let err = Conn::new(&wire[..], std::io::sink()).recv().unwrap_err();
+    assert!(matches!(err, Error::Protocol(_)), "{err}");
 }

@@ -30,6 +30,7 @@ pub enum FrameType {
     Done = 8,
     Result = 9,
     Error = 10,
+    Packed = 11,
 }
 
 impl FrameType {
@@ -46,6 +47,7 @@ impl FrameType {
             8 => Done,
             9 => Result,
             10 => Error,
+            11 => Packed,
             _ => return None,
         })
     }
@@ -87,6 +89,13 @@ pub enum Message {
         last: bool,
     },
     Objects(Vec<WireObject>),
+    /// An `Objects` frame body compressed as a whole, so that compression
+    /// spans object boundaries. Expanded into `Objects` by [`Conn::recv`].
+    Packed {
+        codec: Codec,
+        raw_len: u64,
+        payload: Vec<u8>,
+    },
     Done,
     Result {
         ok: bool,
@@ -105,7 +114,12 @@ pub struct Hello {
     pub max_frame: u32,
     pub codecs: Vec<Codec>,
     pub agent: String,
+    /// Optional protocol features this side accepts, e.g. [`FEATURE_PACKED`].
+    pub features: Vec<String>,
 }
+
+/// The peer accepts `Packed` frames.
+pub const FEATURE_PACKED: &str = "packed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -133,6 +147,7 @@ impl Message {
             Message::Manifest { .. } => FrameType::Manifest,
             Message::Want { .. } => FrameType::Want,
             Message::Objects(_) => FrameType::Objects,
+            Message::Packed { .. } => FrameType::Packed,
             Message::Done => FrameType::Done,
             Message::Result { .. } => FrameType::Result,
             Message::Error { .. } => FrameType::Error,
@@ -147,6 +162,7 @@ impl Message {
                 (1, Value::Uint(h.max_frame as u64)),
                 (2, Value::Array(h.codecs.iter().map(|c| Value::Uint(*c as u64)).collect())),
                 (3, Value::Text(h.agent.clone())),
+                (4, Value::Array(h.features.iter().map(|f| Value::Text(f.clone())).collect())),
             ]),
             Message::Offer { descriptor, activate, name } => {
                 let mut m = vec![(0, Value::Text(descriptor.clone())), (1, Value::Bool(*activate))];
@@ -192,6 +208,11 @@ impl Message {
                         .collect(),
                 ),
             )]),
+            Message::Packed { codec, raw_len, payload } => Value::Map(vec![
+                (0, Value::Uint(*codec as u64)),
+                (1, Value::Uint(*raw_len)),
+                (2, Value::Bytes(payload.clone())),
+            ]),
             Message::Done => Value::Map(vec![]),
             Message::Result { ok, message, activated } => {
                 Value::Map(vec![(0, Value::Bool(*ok)), (1, Value::Text(message.clone())), (2, Value::Bool(*activated))])
@@ -213,6 +234,16 @@ impl Message {
                 max_frame: u32::try_from(m.required(1)?.as_uint()?).map_err(|_| E("max frame too large"))?,
                 codecs: m.required(2)?.into_array()?.iter().filter_map(|c| codec(c).ok()).collect(),
                 agent: m.required(3)?.into_text()?,
+                features: match m.optional(4) {
+                    None => Vec::new(),
+                    Some(v) => {
+                        let list = v.into_array()?;
+                        if list.len() > 64 {
+                            return Err(E("too many features"));
+                        }
+                        list.into_iter().map(|f| f.into_text()).collect::<std::result::Result<_, _>>()?
+                    }
+                },
             }),
             FrameType::Offer => Message::Offer {
                 descriptor: m.required(0)?.into_text()?,
@@ -240,6 +271,11 @@ impl Message {
                 raw_len: m.required(1)?.as_uint()?,
                 payload: m.required(2)?.into_bytes()?,
                 base: m.optional(3).map(id).transpose()?,
+            },
+            FrameType::Packed => Message::Packed {
+                codec: codec(&m.required(0)?)?,
+                raw_len: m.required(1)?.as_uint()?,
+                payload: m.required(2)?.into_bytes()?,
             },
             FrameType::Want => {
                 let flat = m.required(0)?.into_bytes()?;
@@ -316,10 +352,13 @@ impl<R: Read, W: Write> Conn<R, W> {
         let io = |e: std::io::Error| Error::Transport(format!("sending to peer: {e}"));
         self.writer.write_all(&head).map_err(io)?;
         self.writer.write_all(&body).map_err(io)?;
-        if !matches!(msg, Message::Objects(_)) {
+        if !matches!(msg, Message::Objects(_) | Message::Packed { .. }) {
             self.writer.flush().map_err(io)?;
         } else if let Message::Objects(o) = msg {
             self.stats.payload_bytes += o.iter().map(|o| o.payload.len() as u64).sum::<u64>();
+        }
+        if let Message::Packed { payload, .. } = msg {
+            self.stats.payload_bytes += payload.len() as u64;
         }
         self.stats.frames_sent += 1;
         self.stats.bytes_sent += 5 + body.len() as u64;
@@ -353,7 +392,13 @@ impl<R: Read, W: Write> Conn<R, W> {
         self.stats.frames_received += 1;
         self.stats.bytes_received += 5 + len as u64;
         let v = cbor::decode(&body).map_err(|e| Error::Protocol(format!("malformed {t:?} frame: {}", e.0)))?;
-        let msg = Message::from_value(t, v).map_err(|e| Error::Protocol(format!("malformed {t:?} frame: {}", e.0)))?;
+        let mut msg =
+            Message::from_value(t, v).map_err(|e| Error::Protocol(format!("malformed {t:?} frame: {}", e.0)))?;
+        if let Message::Packed { codec, raw_len, payload } = msg {
+            self.stats.payload_bytes += payload.len() as u64;
+            msg = unpack(codec, raw_len, &payload, self.max_frame)?;
+            return Ok(msg);
+        }
         if let Message::Objects(o) = &msg {
             self.stats.payload_bytes += o.iter().map(|o| o.payload.len() as u64).sum::<u64>();
         }
@@ -365,6 +410,28 @@ impl<R: Read, W: Write> Conn<R, W> {
 
     pub fn into_parts(self) -> (R, W) {
         (self.reader, self.writer)
+    }
+}
+
+/// Builds a `Packed` frame from objects: their content is sent raw inside one
+/// zstd stream.
+pub fn pack_objects(objs: &[WireObject]) -> Message {
+    let body = cbor::encode(&Message::Objects(objs.to_vec()).to_value());
+    let payload = crate::codec::encode(Codec::Zstd, &body);
+    Message::Packed { codec: Codec::Zstd, raw_len: body.len() as u64, payload }
+}
+
+fn unpack(codec: Codec, raw_len: u64, payload: &[u8], max_frame: u32) -> Result<Message> {
+    if raw_len > max_frame as u64 {
+        return Err(Error::Protocol(format!("packed frame expands to {raw_len} bytes; the limit is {max_frame}")));
+    }
+    let malformed = |e: String| Error::Protocol(format!("malformed Packed frame: {e}"));
+    let body = crate::codec::decode(codec, payload, raw_len as usize, ObjectId::default())
+        .map_err(|e| malformed(e.to_string()))?;
+    let v = cbor::decode(&body).map_err(|e| malformed(e.0.into()))?;
+    match Message::from_value(FrameType::Objects, v).map_err(|e| malformed(e.0.into()))? {
+        m @ Message::Objects(_) => Ok(m),
+        _ => Err(malformed("not an Objects body".into())),
     }
 }
 
@@ -400,7 +467,13 @@ mod tests {
             max_frame: 1 << 20,
             codecs: vec![Codec::Raw, Codec::Zstd],
             agent: "t".into(),
+            features: vec![FEATURE_PACKED.into()],
         }));
+        let objs =
+            vec![WireObject { id: ObjectId::blob(b"ab"), codec: Codec::Raw, raw_len: 2, payload: b"ab".to_vec() }];
+        let mut wire = Vec::new();
+        Conn::new(std::io::empty(), &mut wire).send(&pack_objects(&objs)).unwrap();
+        assert_eq!(Conn::new(&wire[..], std::io::sink()).recv().unwrap(), Message::Objects(objs));
         round_trip(Message::Want { ids: vec![ObjectId::blob(b"a"), ObjectId::blob(b"b")], last: true });
         round_trip(Message::Objects(vec![WireObject {
             id: ObjectId::blob(b"a"),

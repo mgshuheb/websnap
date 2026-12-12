@@ -41,7 +41,13 @@ pub fn is_ssh(dest: &str) -> bool {
 }
 
 /// Sends a snapshot to a release root, optionally activating and naming it.
-pub fn push_to(store: &Store, id: &ObjectId, dest: &str, send: &SendOptions, opts: &StoreOptions) -> Result<SyncReport> {
+pub fn push_to(
+    store: &Store,
+    id: &ObjectId,
+    dest: &str,
+    send: &SendOptions,
+    opts: &StoreOptions,
+) -> Result<SyncReport> {
     if is_ssh(dest) {
         let target = SshTarget::parse(dest)?;
         let (session, mut conn) = SshSession::connect(&target, &SshOptions::default())?;
@@ -89,7 +95,7 @@ pub fn pull_from(
 /// destination gets the same reference.
 pub fn send_options(store: &Store, spec: &str, id: &ObjectId, activate: bool) -> SendOptions {
     let name = store.get_ref(spec).ok().flatten().filter(|r| r == id).map(|_| spec.to_string());
-    SendOptions { activate, name }
+    SendOptions { activate, name, ..Default::default() }
 }
 
 /// Retries transient transport failures with bounded exponential backoff and
