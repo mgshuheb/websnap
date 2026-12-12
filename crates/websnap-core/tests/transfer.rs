@@ -310,3 +310,78 @@ fn packed_frames_are_bounded() {
     let err = Conn::new(&wire[..], std::io::sink()).recv().unwrap_err();
     assert!(matches!(err, Error::Protocol(_)), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn activation_recycles_the_oldest_release_and_distrusts_its_contents() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let t = TempDir::new("recycle");
+    let src = store_at(&t.join("src"));
+    let root = ReleaseRoot::new(t.join("site")).with_keep_releases(3);
+    std::fs::create_dir_all(root.root()).unwrap();
+    let dst = root
+        .open_store(
+            websnap_core::store::Access::Shared,
+            websnap_core::StoreOptions { durable: false, ..Default::default() },
+        )
+        .unwrap();
+    let mut ids = Vec::new();
+    for v in 1..=5 {
+        sample_app(&t.join(&format!("v{v}")), v);
+        let (m, _) = create_snapshot(&src, &t.join(&format!("v{v}")), &PackOptions::default()).unwrap();
+        sync::push_local(&src, &dst, &m.snapshot_id(), &ReceiveOptions::default(), false).unwrap();
+        ids.push(m.snapshot_id());
+    }
+    let releases = || {
+        let mut v: Vec<String> = std::fs::read_dir(t.join("site/releases"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.retain(|n| !n.starts_with('.'));
+        v.sort();
+        v
+    };
+    for id in &ids[..3] {
+        let r = root.activate(&dst, id, false).unwrap();
+        assert!(r.materialized && r.recycled.is_none());
+    }
+    assert_eq!(releases().len(), 3);
+
+    // Tamper with the oldest release, which the next activation recycles:
+    // modified content, an extra file, a hard link, a directory replaced by a
+    // symlink to the outside, and a changed mode.
+    let old = root.release_dir(&ids[0]);
+    let outside = t.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret"), b"keep me").unwrap();
+    std::fs::write(old.join("index.html"), b"defaced").unwrap();
+    std::fs::write(old.join("extra.txt"), b"left behind").unwrap();
+    std::fs::remove_dir(old.join("assets/emptydir")).unwrap();
+    symlink(&outside, old.join("assets/emptydir")).unwrap();
+    let file = old.join("assets/vendor.js");
+    std::fs::hard_link(&file, outside.join("linked")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+    let r = root.activate(&dst, &ids[3], false).unwrap();
+    assert_eq!(r.recycled, Some(ids[0]));
+    assert!(r.written_bytes < dst.get_manifest(&dst.get_descriptor(&ids[3]).unwrap().manifest).unwrap().stats().bytes);
+    assert_eq!(scan_id(&t.join("site/current")), ids[3]);
+    assert_eq!(std::fs::read(outside.join("secret")).unwrap(), b"keep me");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2, "nothing written through the planted symlink");
+    assert_eq!(releases().len(), 3);
+    assert!(!old.exists());
+
+    // Rollback to the previous release is instant; lowering the limit prunes.
+    let prev = root.previous(&dst).unwrap().unwrap();
+    assert_eq!(prev, ids[2]);
+    let root = root.with_keep_releases(1);
+    let r = root.activate(&dst, &prev, false).unwrap();
+    assert!(!r.materialized);
+    assert_eq!(r.removed.len(), 2);
+    assert_eq!(releases(), vec![ids[2].to_hex()]);
+    // With one directory kept, the next activation recycles nothing.
+    let r = root.activate(&dst, &ids[4], false).unwrap();
+    assert!(r.recycled.is_none());
+    assert_eq!(releases(), vec![ids[4].to_hex()]);
+    assert_eq!(scan_id(&t.join("site/current")), ids[4]);
+}

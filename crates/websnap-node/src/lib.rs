@@ -461,7 +461,10 @@ pub fn rollback(
     let control = control(progress, cancel);
     spawn(move || {
         let o = Opts::new(options, control)?;
-        let rr = ReleaseRoot::new(&root);
+        let mut rr = ReleaseRoot::new(&root);
+        if let Some(keep) = o.u64("keepReleases")? {
+            rr = rr.with_keep_releases(keep as usize);
+        }
         let store = rr.open_store(Access::Shared, o.store_options()?)?;
         let id = match snapshot {
             Some(s) => store.resolve(&s)?,

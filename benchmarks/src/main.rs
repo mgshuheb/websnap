@@ -349,7 +349,19 @@ fn network(a: &SuiteArgs, work: &Path, ws: &str, ssh: &str, results: &mut Vec<Sc
     let env = format!("WEBSNAP_SSH='{ssh_cmd}' WEBSNAP_REMOTE_COMMAND={ws}");
     let dest = format!("ssh://{userhost}:{}{rp}/site", proxy.port);
     let label = format!("{} ms RTT, {} Mbit/s", a.rtt_ms, a.mbps);
-    run(&format!("rm -rf src && {ws} --store src -q pack v1 --name v1 && {ws} --store src -q pack v2 --name v2"), work);
+    // Two older releases, so that a destination can hold as many release
+    // directories as it keeps by default before v2 arrives.
+    for (i, seed) in [(1, 3), (2, 4)] {
+        let d = work.join(format!("old{i}"));
+        if !d.exists() {
+            run(&format!("cp -a v1 old{i}"), work);
+            dataset::mutate(&d, a.edits, seed);
+        }
+    }
+    run(
+        &format!("rm -rf src && for v in old1 old2 v1 v2; do {ws} --store src -q pack $v --name $v || exit 1; done"),
+        work,
+    );
 
     let mut measure_net = |name: &str, tool: &str, notes: &str, setup: &str, cmd: &str| {
         let mut s = Vec::new();
@@ -385,10 +397,20 @@ fn network(a: &SuiteArgs, work: &Path, ws: &str, ssh: &str, results: &mut Vec<Sc
     measure_net("cold distribution", "tar | zstd | ssh", "no verification", &format!("rm -rf {rp}"), &tar_cold);
 
     let ws_setup = format!("rm -rf {rp} && {ws} --store src -q push v1 {rp}/site --activate");
+    let ws_steady = format!(
+        "rm -rf {rp} && for v in old1 old2 v1; do {ws} --store src -q push $v {rp}/site --activate || exit 1; done"
+    );
     measure_net(
         "next release (1 GB challenge)",
         "websnap push",
-        "destination has v1 active; v2 verified and activated",
+        "destination has v1 active and two older releases (the default 3 kept); v2 verified and activated",
+        &ws_steady,
+        &format!("{env} {ws} --store src --json push v2 {dest} --activate"),
+    );
+    measure_net(
+        "next release, no older release directory",
+        "websnap push",
+        "destination has only v1; v2 written in full, verified and activated",
         &ws_setup,
         &format!("{env} {ws} --store src --json push v2 {dest} --activate"),
     );

@@ -24,7 +24,9 @@ First release.
 - Atomic reconstruction through a verified staging directory; detection of
   path collisions on case-insensitive filesystems.
 - Release roots with atomic activation, reuse of unchanged files from the
-  active release, and rollback (POSIX systems).
+  active release, and rollback (POSIX systems). The three most recently
+  activated release directories are kept; activation recycles the oldest,
+  rewriting only files that differ after hashing every kept file.
 - Ed25519 signing and trust policies.
 - Cooperative cancellation and progress reporting.
 

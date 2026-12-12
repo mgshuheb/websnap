@@ -126,18 +126,7 @@ pub fn materialize(store: &Store, manifest: &Manifest, dest: &Path) -> Result<()
 }
 
 fn materialize_with(store: &Store, manifest: &Manifest, dest: &Path, reuse: Option<&ReuseSource>) -> Result<()> {
-    let index: ReuseIndex = reuse
-        .map(|r| {
-            r.manifest
-                .entries
-                .iter()
-                .filter_map(|e| match &e.kind {
-                    EntryKind::File { content, .. } => Some((*content, &e.path[..])),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let index: ReuseIndex = reuse_index(reuse);
     let reuse = reuse.map(|r| (r.dir.as_path(), &index));
     fs::create_dir(dest).map_err(Error::io("create directory", dest))?;
     for e in &manifest.entries {
@@ -172,6 +161,179 @@ fn materialize_with(store: &Store, manifest: &Manifest, dest: &Path, reuse: Opti
         sync_dir(dest)?;
     }
     Ok(())
+}
+
+/// Turns `dir`, an earlier release that may since have been modified, into an
+/// exact reconstruction of `manifest`, rewriting only what differs. Kept
+/// files are hashed again in full; their size or timestamps prove nothing.
+/// Files with other hard links are rewritten, and symbolic links found in
+/// `dir` are never followed. Returns the number of file bytes written.
+pub(crate) fn patch_tree(store: &Store, manifest: &Manifest, dir: &Path, reuse: Option<&ReuseSource>) -> Result<u64> {
+    use std::collections::HashMap;
+    let index: ReuseIndex = reuse_index(reuse);
+    let reuse = reuse.map(|r| (r.dir.as_path(), &index));
+    let mut wanted: HashMap<PathBuf, &Entry> = HashMap::with_capacity(manifest.entries.len());
+    for e in &manifest.entries {
+        wanted.insert(join(dir, e)?, e);
+    }
+
+    // Remove whatever the manifest does not contain, or contains as another kind.
+    fn prune(path: &Path, wanted: &HashMap<PathBuf, &Entry>) -> Result<()> {
+        for child in fs::read_dir(path).map_err(Error::io("read directory", path))? {
+            let child = child.map_err(Error::io("read directory", path))?;
+            let p = child.path();
+            let ft = child.file_type().map_err(Error::io("inspect", &p))?;
+            let keep = match wanted.get(&p).map(|e| &e.kind) {
+                Some(EntryKind::Dir) => ft.is_dir(),
+                Some(EntryKind::File { .. }) => ft.is_file(),
+                Some(EntryKind::Symlink { .. }) => ft.is_symlink(),
+                None => false,
+            };
+            if !keep {
+                if ft.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) }
+                    .map_err(Error::io("remove", &p))?;
+            } else if ft.is_dir() {
+                prune(&p, wanted)?;
+            }
+        }
+        Ok(())
+    }
+    prune(dir, &wanted)?;
+
+    // Manifest order puts every directory before its contents.
+    for e in &manifest.entries {
+        if matches!(e.kind, EntryKind::Dir) {
+            let p = join(dir, e)?;
+            match fs::create_dir(&p) {
+                Ok(()) => {}
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::AlreadyExists
+                        && p.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                Err(err) => return Err(collision(e, err).unwrap_or_else(|err| Error::io("create directory", &p)(err))),
+            }
+        }
+    }
+
+    let per_file_sync = store.durable() && !cfg!(target_os = "linux");
+    let control = store.control();
+    control.begin(Phase::Restore, manifest.stats().bytes);
+    let written = manifest
+        .entries
+        .par_iter()
+        .map(|e| -> Result<u64> {
+            let EntryKind::File { size, content, executable, .. } = &e.kind else { return Ok(0) };
+            control.check()?;
+            let p = join(dir, e)?;
+            let written = if keeps_content(&p, *size, *content, *executable, per_file_sync)? {
+                0
+            } else {
+                match fs::remove_file(&p) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(Error::io("remove", &p)(err)),
+                }
+                write_file(store, e, dir, per_file_sync, reuse)?;
+                *size
+            };
+            control.advance(*size)?;
+            Ok(written)
+        })
+        .try_reduce(|| 0, |a, b| Ok(a + b))?;
+
+    for e in &manifest.entries {
+        if let EntryKind::Symlink { target } = &e.kind {
+            let p = join(dir, e)?;
+            if fs::read_link(&p).is_ok_and(|t| t.as_os_str() == bytes_to_os(target)) {
+                continue;
+            }
+            match fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(Error::io("remove", &p)(err)),
+            }
+            make_symlink(target, &p, e)?;
+        }
+    }
+
+    // Two manifest paths that name one file on this filesystem (case or
+    // normalization) would leave fewer entries than the manifest lists.
+    fn count(path: &Path) -> Result<usize> {
+        let mut n = 0;
+        for child in fs::read_dir(path).map_err(Error::io("read directory", path))? {
+            let child = child.map_err(Error::io("read directory", path))?;
+            n += 1;
+            if child.file_type().map_err(Error::io("inspect", &child.path()))?.is_dir() {
+                n += count(&child.path())?;
+            }
+        }
+        Ok(n)
+    }
+    if count(dir)? != manifest.entries.len() {
+        return Err(Error::InvalidPath {
+            path: dir.display().to_string(),
+            reason: "the release does not match its manifest after patching; paths may collide on this filesystem"
+                .into(),
+        });
+    }
+
+    if store.durable() && !sync_filesystem(dir)? {
+        for e in &manifest.entries {
+            if matches!(e.kind, EntryKind::Dir) {
+                sync_dir(&join(dir, e)?)?;
+            }
+        }
+        sync_dir(dir)?;
+    }
+    Ok(written)
+}
+
+/// Whether `path` is a regular, singly linked file holding exactly
+/// `content`. On success its mode is set and, if asked, it is synced.
+fn keeps_content(path: &Path, size: u64, content: ObjectId, executable: bool, sync: bool) -> Result<bool> {
+    use std::io::Read;
+    let Ok(meta) = path.symlink_metadata() else { return Ok(false) };
+    if !meta.is_file() || meta.len() != size {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+        return Ok(false);
+    }
+    let Ok(mut f) = File::open(path) else { return Ok(false) };
+    let mut hasher = ObjectId::blob_hasher();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(Error::io("read", path))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    if total != size || ObjectId(*hasher.finalize().as_bytes()) != content {
+        return Ok(false);
+    }
+    set_mode(&f, executable, path)?;
+    if sync {
+        f.sync_all().map_err(Error::io("sync", path))?;
+    }
+    Ok(true)
+}
+
+fn reuse_index(reuse: Option<&ReuseSource>) -> ReuseIndex<'_> {
+    reuse
+        .map(|r| {
+            r.manifest
+                .entries
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntryKind::File { content, .. } => Some((*content, &e.path[..])),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A create failing with "already exists" inside a fresh staging directory

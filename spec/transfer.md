@@ -140,6 +140,16 @@ A release root contains `store/` (the content store), `releases/<hex>/`
 (materialized snapshots) and `current`, a symlink switched atomically with
 rename on activation.
 
+The reference implementation keeps the three most recently activated
+release directories (`--keep-releases` on `serve` and `rollback`). Once that
+many exist, activating a new release moves the least recently activated
+directory that is not current to a private staging name, removes everything
+the new manifest does not list, hashes every remaining file in full,
+rewrites files that differ, have other hard links or are not regular files,
+and renames the result into place. Symbolic links inside the old directory
+are never followed. Activations of one release root are serialized by a lock
+on `releases/.lock`.
+
 ## Static HTTP retrieval
 
 A published `.snap` bundle can be pulled from any HTTP server supporting

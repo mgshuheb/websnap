@@ -158,6 +158,9 @@ enum Command {
         snapshot: Option<String>,
         #[arg(long, value_name = "DIR")]
         root: PathBuf,
+        /// Release directories to keep, the current one included
+        #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
+        keep_releases: usize,
     },
     /// Speak the transfer protocol on stdin/stdout (invoked by push and pull over SSH)
     Serve {
@@ -166,6 +169,9 @@ enum Command {
         root: PathBuf,
         #[command(flatten)]
         trust: TrustArgs,
+        /// Release directories to keep, the current one included
+        #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
+        keep_releases: usize,
     },
     /// Sign a snapshot
     Sign {
@@ -685,8 +691,8 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let r = with_retries(out, || transfer_pull(g, &store, &source, &snapshot, &opts))?;
             emit_sync(out, &r);
         }
-        Command::Rollback { snapshot, root } => {
-            let rr = ReleaseRoot::new(&root);
+        Command::Rollback { snapshot, root, keep_releases } => {
+            let rr = ReleaseRoot::new(&root).with_keep_releases(keep_releases);
             let store = rr.open_store(Access::Shared, store_opts(g, true))?;
             let id = match snapshot {
                 Some(s) => store.resolve(&s)?,
@@ -701,13 +707,17 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                     ("Previous", r.previous.map(|p| p.to_string()).unwrap_or_else(|| "none".into())),
                     (
                         "Reconstructed",
-                        if r.materialized { "yes".into() } else { "no (existing release reused)".to_string() },
+                        match (r.materialized, r.recycled) {
+                            (false, _) => "no (existing release reused)".to_string(),
+                            (true, Some(old)) => format!("yes, from release {old}"),
+                            (true, None) => "yes".into(),
+                        },
                     ),
                     ("Elapsed", format!("{} ms", r.elapsed_ms)),
                 ]
             });
         }
-        Command::Serve { root, trust } => {
+        Command::Serve { root, trust, keep_releases } => {
             std::fs::create_dir_all(&root).map_err(|e| Error::Io {
                 op: "create directory",
                 path: root.clone(),
@@ -717,6 +727,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let store = rr.open_store(Access::Shared, store_opts(g, true))?;
             let opts = ReceiveOptions {
                 release_root: Some(root.clone()),
+                keep_releases: Some(keep_releases),
                 trusted_keys: trusted_keys(&trust)?,
                 require_signature: trust.require_signature,
             };

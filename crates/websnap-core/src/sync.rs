@@ -102,6 +102,9 @@ pub struct ReceiveOptions {
     /// Release root for activation requests. Without it, activation
     /// requests are refused.
     pub release_root: Option<PathBuf>,
+    /// Release directories kept in the release root; default
+    /// [`crate::deploy::DEFAULT_KEEP_RELEASES`].
+    pub keep_releases: Option<usize>,
     /// If non-empty, snapshots must be signed by one of these keys.
     pub trusted_keys: Vec<PublicKey>,
     pub require_signature: bool,
@@ -548,7 +551,10 @@ fn finish_receiver<R: Read, W: Write>(
         store.set_ref(n, &desc.snapshot)?;
     }
     if activate {
-        let root = ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer"));
+        let mut root = ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer"));
+        if let Some(keep) = opts.keep_releases {
+            root = root.with_keep_releases(keep);
+        }
         root.activate(store, &desc.snapshot, true)?;
         report.activated = true;
     }

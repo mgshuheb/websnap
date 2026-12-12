@@ -175,8 +175,20 @@ export interface TransferResult {
 export interface ActivateResult {
   snapshot: Id
   previous: Id | null
+  /** False when an existing, verified release directory was activated. */
   materialized: boolean
+  /** The older release directory patched into this one, if any. */
+  recycled: Id | null
+  /** File bytes written to build the release directory. */
+  writtenBytes: number
+  /** Release directories removed to honor the retention limit. */
+  removed: Id[]
   elapsedMs: number
+}
+
+export interface RollbackOptions extends StoreOptions {
+  /** Release directories to keep, the current one included. Default 3. */
+  keepReleases?: number
 }
 
 export interface HistoryResult {
@@ -235,7 +247,7 @@ export declare function push(snapshot: string, destination: string, options?: Pu
 /** Fetches a snapshot from a release root, or a published bundle at an `https://` URL. */
 export declare function pull(source: string, snapshot?: string | null, options?: PullOptions): Promise<TransferResult>
 /** Activates a retained release of a local release root; by default the previous one. */
-export declare function rollback(root: string, snapshot?: string | null, options?: StoreOptions): Promise<ActivateResult>
+export declare function rollback(root: string, snapshot?: string | null, options?: RollbackOptions): Promise<ActivateResult>
 /** Names a retained snapshot. */
 export declare function tag(name: string, snapshot: string, options?: StoreOptions): Promise<{ name: string; snapshot: Id }>
 /** Lists snapshot history and references. */
