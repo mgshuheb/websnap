@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebSnap integrations</title>
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+    <nav class="nav" aria-label="Site">
+      <a href="how-it-works.html">How it works</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="integrations.html" aria-current="page">Integrations</a>
+      <a href="security.html">Security</a>
+      <a href="https://github.com/mgshuheb/websnap">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="pagehead">
+  <div class="wrap">
+    <span class="label">Integrations</span>
+    <h1 class="display">Keep your build. Add a step.</h1>
+    <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
+    <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#adapters">Other Node.js apps</a><a href="#actions">GitHub Actions</a><a href="#signing">Signing</a></nav>
+  </div>
+</section>
+
+<section class="band" id="cli">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">CLI</span>
+      <h2 class="h1" style="margin-top:12px">One binary, scriptable.</h2>
+      <p>Every command takes <code>--json</code> for machine-readable output and <code>--progress</code> for JSON progress lines on stderr. The destination of a push is a local directory or <code>ssh://user@host/path</code>; the remote side needs the same <code>websnap</code> on its <code>PATH</code>, or set <code>WEBSNAP_REMOTE_COMMAND</code>.</p>
+      <p><code>websnap help &lt;command&gt;</code> lists every option.</p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Command</th><th>Does</th></tr></thead>
+        <tbody>
+          <tr><td><code>pack</code></td><td>Snapshot a directory into the store</td></tr>
+          <tr><td><code>push</code> / <code>pull</code></td><td>Transfer only missing objects, over SSH, a local path or HTTPS</td></tr>
+          <tr><td><code>rollback</code></td><td>Make a retained release current again</td></tr>
+          <tr><td><code>restore</code></td><td>Rebuild a snapshot into a directory, atomically</td></tr>
+          <tr><td><code>export</code> / <code>import</code></td><td>Write or read <code>.snap</code> and <code>.snap.delta</code> bundles</td></tr>
+          <tr><td><code>verify</code> / <code>sign</code> / <code>key</code></td><td>Check integrity and Ed25519 signatures</td></tr>
+          <tr><td><code>inspect</code> / <code>diff</code> / <code>history</code></td><td>Look inside and compare snapshots</td></tr>
+          <tr><td><code>tag</code> / <code>pin</code> / <code>gc</code> / <code>cache</code></td><td>Retention and store maintenance</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="node">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Node.js SDK</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">@websnap/core</code></h2>
+      <p>Native bindings with TypeScript types and no Rust toolchain needed. Every operation reports progress and accepts an <code>AbortSignal</code>. Errors are <code>WebSnapError</code> instances with a stable <code>code</code> such as <code>WEBSNAP_INTEGRITY</code> or <code>WEBSNAP_NOT_FOUND</code>.</p>
+      <p>Also exported: <code>inspect</code>, <code>verify</code>, <code>restore</code>, <code>diff</code>, <code>exportBundle</code>, <code>importBundle</code>, <code>pull</code>, <code>rollback</code>, <code>tag</code>, <code>history</code> and <code>gc</code>.</p>
+    </div>
+    <div class="code"><span class="cap">deploy.mjs</span><pre>import { pack, push } from '@websnap/core'
+
+const snap = await pack('./dist', {
+  name: 'web',
+  onProgress: (p) => console.log(p),
+})
+const result = await push(snap.snapshot, 'ssh://deploy@host/srv/app', {
+  activate: true,
+})
+console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</pre></div>
+  </div>
+</section>
+
+<section class="band" id="vite">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Vite</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">@websnap/vite</code></h2>
+      <p>Snapshots the build output after <code>vite build</code>. With <code>push</code>, it also sends the release. Without it, the plugin only records the build in the local store. It never changes the output.</p>
+    </div>
+    <div class="code"><span class="cap">vite.config.js</span><pre>import { defineConfig } from 'vite'
+import websnap from '@websnap/vite'
+
+export default defineConfig({
+  plugins: [
+    websnap({ push: process.env.DEPLOY_TARGET, activate: true }),
+  ],
+})</pre></div>
+  </div>
+</section>
+
+<section class="band" id="nextjs">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Next.js</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">@websnap/nextjs</code></h2>
+      <p><code>withWebSnap</code> enables standalone output. <code>websnap-next</code> completes it with <code>.next/static</code> and <code>public</code>, and records the server entry and Node.js version in the descriptor. Native dependencies must match the destination's platform.</p>
+    </div>
+    <div class="grid" style="gap:12px">
+      <div class="code"><span class="cap">next.config.js</span><pre>const { withWebSnap } = require('@websnap/nextjs')
+module.exports = withWebSnap({})</pre></div>
+      <div class="code"><pre><span class="p">$ </span>next build
+<span class="p">$ </span>npx websnap-next . --push ssh://deploy@host/srv/app --activate
+<span class="c"># on the server</span>
+<span class="p">$ </span>node /srv/app/current/server.js</pre></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="adapters">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Other Node.js applications</span>
+      <h2 class="h1" style="margin-top:12px">Adapters, passed explicitly.</h2>
+      <p><code>packArtifact(adapter, projectDir)</code> packs whatever an adapter reports. The built-in <code>nodeAdapter({ dir: 'build' })</code> packs a prebuilt application directory that already contains its production dependencies. It never runs package scripts.</p>
+      <p>An adapter is a plain object: a <code>name</code>, an optional <code>detect(projectDir)</code>, a required <code>artifact(projectDir)</code> returning <code>{ root, include?, exclude?, runtime? }</code>, and an optional <code>packed(result)</code>.</p>
+    </div>
+    <div class="code"><pre>import { packArtifact, nodeAdapter, push } from '@websnap/core'
+
+const snap = await packArtifact(nodeAdapter({ dir: 'build' }), '.')
+await push(snap.snapshot, 'ssh://deploy@host/srv/api', { activate: true })</pre></div>
+  </div>
+</section>
+
+<section class="band" id="actions">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">GitHub Actions</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">mgshuheb/websnap/action</code></h2>
+      <p>Hosted runners start with an empty store. Incremental transfer is decided by the destination, so pushes stay incremental either way; caching the store only avoids re-storing unchanged content during <code>pack</code>.</p>
+      <p>Outputs: <code>snapshot</code>, <code>pack-report</code> and <code>push-report</code>, as JSON.</p>
+    </div>
+    <div class="code"><span class="cap">.github/workflows/release.yml</span><pre>permissions:
+  contents: read
+steps:
+  - uses: actions/checkout@v4
+  - run: npm ci &amp;&amp; npm run build
+  - uses: actions/cache@v4      # optional: reuse content between runs
+    with:
+      path: ${{ runner.temp }}/websnap-store
+      key: websnap-${{ github.sha }}
+      restore-keys: websnap-
+  - uses: mgshuheb/websnap/action@v0.1.0
+    with:
+      version: 0.1.0
+      path: dist
+      store: ${{ runner.temp }}/websnap-store
+      signing-key: ${{ secrets.WEBSNAP_SIGNING_KEY }}
+      output: app.snap</pre></div>
+  </div>
+</section>
+
+<section class="band" id="signing">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Signing</span>
+      <h2 class="h1" style="margin-top:12px">Know who built it.</h2>
+      <p>Integrity checks prove the bytes match the snapshot. Signatures prove who produced it. Name a trusted key, or pass <code>--require-signature</code>, and verify, restore, pull and receive refuse anything without a valid signature from that key.</p>
+    </div>
+    <div class="code"><pre><span class="p">$ </span>websnap key generate --output release.key   <span class="c"># keep this secret</span>
+<span class="p">$ </span>websnap key public release.key              <span class="c"># ed25519:...</span>
+<span class="p">$ </span>websnap pack dist --name web --sign release.key
+<span class="p">$ </span>websnap pull ssh://ci@build/srv/artifacts web --trusted-key ed25519:...</pre></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="grid" style="gap:12px">
+      <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+      <p class="small muted">Build normally. Ship only what's missing.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
+    </div>
+    <nav class="links" aria-label="Footer">
+      <a href="https://github.com/mgshuheb/websnap">Source</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/snapshot.md">Snapshot format</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/transfer.md">Transfer protocol</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/SECURITY.md">Security policy</a>
+    </nav>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

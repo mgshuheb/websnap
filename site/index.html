@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebSnap</title>
+<meta name="description" content="WebSnap packages, verifies and distributes application build artifacts as content-addressed snapshots. A destination receives only the content it does not already have, checks every byte, and switches releases atomically.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+    <nav class="nav" aria-label="Site">
+      <a href="how-it-works.html">How it works</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="integrations.html">Integrations</a>
+      <a href="security.html">Security</a>
+      <a href="https://github.com/mgshuheb/websnap">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <div class="copy-col">
+      <span class="badge">v0.1.0 · Apache-2.0 · Rust</span>
+      <h1 class="display">Build normally.<br>Ship only what's missing.</h1>
+      <p class="lede">WebSnap turns a build directory into a content-addressed snapshot. A server receives only the content it does not already hold, checks every byte against its BLAKE3 identity, and switches to the new release with one atomic rename.</p>
+      <div class="code wrapcode"><pre><span class="p">$ </span>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</pre></div>
+      <div class="btns">
+        <a class="btn primary" href="#quick-start">Quick start</a>
+        <a class="btn" href="https://github.com/mgshuheb/websnap">Source on GitHub
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+      </div>
+    </div>
+
+    <figure class="panel" style="margin:0" aria-label="The next release of the Vite example being pushed">
+      <div class="row" style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
+        <span class="label">websnap push web /srv/app --activate</span>
+        <span class="badge ok" id="hero-state">✓ Verified, activated</span>
+      </div>
+      <div class="row files">
+        <div class="file" data-new><span class="name">assets/index-DjkNP2x6.js.map</span><span class="st">sent</span></div>
+        <div class="file" data-new><span class="name">assets/index-DjkNP2x6.js</span><span class="st">sent</span></div>
+        <div class="file"><span class="name">assets/logo-VRaDTQ3t.svg</span><span class="st">already on server</span></div>
+        <div class="file" data-new><span class="name">index.html</span><span class="st">sent</span></div>
+        <div class="file" data-new><span class="name">assets/describe--h2TpOp4.js.map</span><span class="st">sent</span></div>
+        <div class="file" data-new><span class="name">assets/describe--h2TpOp4.js</span><span class="st">sent</span></div>
+        <div class="file"><span class="name">assets/index-Dyw3hRhW.css</span><span class="st">already on server</span></div>
+      </div>
+      <div class="row" style="display:grid;gap:12px">
+        <div class="chunks tall" id="hero-chunks" data-total="22" data-missing="2,9,14,19,21" data-order="3,0,4,1,2" role="img" aria-label="22 objects: 17 already on the server, 5 sent"></div>
+        <div class="meter"><span id="hero-count">22 / 22 objects · 5 of 5 sent</span><span class="muted">1.22 MiB release</span></div>
+      </div>
+      <div class="row">
+        <dl class="kv">
+          <dt>Content reused</dt><dd>1.13 MiB</dd>
+          <dt>Payload sent</dt><dd>28.72 KiB in 5 objects</dd>
+          <dt>Protocol total</dt><dd>29.83 KiB</dd>
+          <dt>Activated</dt><dd>yes, atomically</dd>
+        </dl>
+      </div>
+      <figcaption class="row small muted">The repository's Vite example after a one-line edit to <code>src/describe.js</code>. The bundler renamed four files; the server already held everything else. Numbers from a real run.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band ink">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">The 1 GB challenge</span>
+      <h2 class="h1">A 1 GB release, then one edit.</h2>
+      <p class="muted">24,782 files over SSH on an emulated 20 ms, 100 Mbit/s link. Medians of three runs on a 4-core Linux machine, compared with rsync on the same data and link.</p>
+    </div>
+    <div class="grid g3">
+      <div class="stat"><span class="n">64.5 KiB</span><span>sent for the next release</span><span class="vs">rsync -az --delete: 767.4 KiB</span></div>
+      <div class="stat"><span class="n">0.83 s</span><span>to a verified, atomically activated release</span><span class="vs">rsync, in place, no switch: 1.14 s</span></div>
+      <div class="stat"><span class="n">49.8 s</span><span>cold distribution of the full 1 GB</span><span class="vs">rsync -az: 48.7 s · within 2.5%</span></div>
+    </div>
+    <p style="margin-top:32px"><a href="benchmarks.html" style="color:inherit">All results, the method and what was not measured</a></p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">How it works</span>
+      <h2 class="h1">Parts, then whole.</h2>
+      <p class="muted">Your build tool still builds. WebSnap takes the output apart into content-addressed pieces, moves the pieces the server lacks, and puts the whole back together before anyone sees it.</p>
+    </div>
+    <div class="steps">
+      <div class="step">
+        <span class="verb">pack</span>
+        <svg viewBox="0 0 240 96" fill="none" aria-hidden="true">
+          <g stroke="currentColor" stroke-width="1.5"><rect x="1" y="10" width="86" height="16"/><rect x="1" y="40" width="56" height="16"/><rect x="1" y="70" width="72" height="16"/></g>
+          <path d="M100 48h26m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>
+          <g fill="currentColor"><rect x="142" y="10" width="26" height="16"/><rect x="170" y="10" width="40" height="16"/><rect x="212" y="10" width="26" height="16"/><rect x="142" y="40" width="56" height="16"/><rect x="142" y="70" width="34" height="16"/><rect x="178" y="70" width="38" height="16"/></g>
+        </svg>
+        <p>Files are split with content-defined chunking. Each unique piece is stored once under its BLAKE3 hash. The snapshot identity is a hash of the tree: the same files give the same identity on any machine.</p>
+      </div>
+      <div class="step">
+        <span class="verb">push</span>
+        <svg viewBox="0 0 240 96" fill="none" aria-hidden="true">
+          <g fill="currentColor"><rect x="1" y="8" width="28" height="16"/><rect x="31" y="8" width="28" height="16"/><rect x="61" y="8" width="28" height="16"/><rect x="91" y="8" width="28" height="16"/><rect x="121" y="8" width="28" height="16"/><rect x="151" y="8" width="28" height="16"/><rect x="181" y="8" width="28" height="16"/><rect x="211" y="8" width="28" height="16"/></g>
+          <g fill="currentColor"><rect x="1" y="72" width="28" height="16"/><rect x="31" y="72" width="28" height="16"/><rect x="91" y="72" width="28" height="16"/><rect x="121" y="72" width="28" height="16"/><rect x="151" y="72" width="28" height="16"/><rect x="211" y="72" width="28" height="16"/></g>
+          <g fill="var(--signal)"><rect x="61" y="72" width="28" height="16"/><rect x="181" y="72" width="28" height="16"/></g>
+          <path d="M75 30v32m-6-6 6 6 6-6M195 30v32m-6-6 6 6 6-6" stroke="var(--signal)" stroke-width="1.5" stroke-linecap="square"/>
+        </svg>
+        <p>The server compares the manifest with its store and asks for exactly the objects it lacks, from any earlier release. No patch chains. Interrupted transfers resume where they stopped.</p>
+      </div>
+      <div class="step">
+        <span class="verb">activate</span>
+        <svg viewBox="0 0 240 96" fill="none" aria-hidden="true">
+          <g stroke="currentColor" stroke-width="1.5"><rect x="1" y="8" width="64" height="40"/><rect x="88" y="8" width="64" height="40"/></g>
+          <rect x="175" y="8" width="64" height="40" fill="currentColor"/>
+          <g font-family="'Geist Mono', ui-monospace, monospace" font-size="12" fill="currentColor"><text x="10" y="32">r1</text><text x="97" y="32">r2</text><text x="184" y="32" fill="var(--paper)">r3</text><text x="100" y="88">current</text></g>
+          <path d="M160 84h47V54m-6 6 6-6 6 6" stroke="var(--signal)" stroke-width="1.5" stroke-linecap="square"/>
+        </svg>
+        <p>The release is built in a staging directory while objects arrive, every byte verified. One rename of <code>current</code> makes it live. Older releases stay for instant rollback.</p>
+      </div>
+    </div>
+    <p style="margin-top:24px"><a href="how-it-works.html">The store, the protocol and release roots in detail</a></p>
+  </div>
+</section>
+
+<section class="band" id="quick-start">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="grid" style="gap:24px">
+      <div class="head" style="margin:0">
+        <span class="label">Quick start</span>
+        <h2 class="h1">Three commands after your build.</h2>
+        <p class="muted">The server needs <code>websnap</code> on its <code>PATH</code>. It keeps a content store and one directory per release under <code>/srv/app</code>; <code>/srv/app/current</code> points at the live one.</p>
+      </div>
+      <div class="code"><pre><span class="p">$ </span>npm run build                  <span class="c"># your normal build</span>
+<span class="p">$ </span>websnap pack dist --name web   <span class="c"># snapshot it</span>
+<span class="p">$ </span>websnap push web ssh://deploy@host/srv/app --activate</pre></div>
+      <p class="muted">After the next build, the same two commands send only new content. To go back, run <code>websnap rollback --root /srv/app</code> on the server.</p>
+      <div class="notice"><span class="glyph">!</span><p class="small">WebSnap is at 0.1.0 and no binary release has been published yet. Build the CLI from source with Cargo today. Prebuilt binaries and the npm packages <code>@websnap/core</code>, <code>@websnap/vite</code> and <code>@websnap/nextjs</code> come with the first release.</p></div>
+    </div>
+    <div class="term">
+      <div class="bar"><span class="label">Real output · examples/vite-react</span><span class="badge ok">✓ Passed</span></div>
+<pre><span class="cmd">$ websnap pack dist --name web</span>
+<span class="k">Snapshot:      </span> b3:cf7a7761…1221a8cff
+<span class="k">Files:         </span> 7 (1 directories, 0 symlinks)
+<span class="k">Artifact size: </span> 1.22 MiB
+<span class="k">Content reused:</span> 1.13 MiB
+<span class="k">Stored:        </span> <span class="v-hi">28.72 KiB in 5 new objects</span>
+<span class="k">Elapsed:       </span> 3 ms
+
+<span class="cmd">$ websnap push web /srv/app --activate</span>
+<span class="k">Snapshot:      </span> b3:cf7a7761…1221a8cff
+<span class="k">Artifact size: </span> 1.22 MiB
+<span class="k">Content reused:</span> 1.13 MiB
+<span class="k">Payload sent:  </span> <span class="v-hi">28.72 KiB in 5 objects</span>
+<span class="k">Protocol total:</span> 29.83 KiB
+<span class="k">Activated:     </span> yes
+<span class="k">Elapsed:       </span> 9 ms
+<span class="k">Verification:  </span> <span class="v-ok">passed</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Guarantees</span>
+      <h2 class="h1">Every byte checked. Every switch atomic.</h2>
+    </div>
+    <div class="grid g3">
+      <div class="card"><h3>Verified on every read</h3><p>Every object is checked against its BLAKE3 identity before it is stored, served or written. A damaged object is caught when it is read and fetched again.</p></div>
+      <div class="card"><h3>Atomic activation and rollback</h3><p>A release is complete and verified before one rename makes it live. A failed transfer leaves the running release untouched. Rollback is a rename too.</p></div>
+      <div class="card"><h3>Signed releases</h3><p>Ed25519 signatures cover the snapshot identity, which commits to every path, mode and byte. Require a trusted key on pull, restore and receive.</p></div>
+      <div class="card"><h3>Untrusted input by default</h3><p>Absolute paths, <code>..</code>, escaping links and case collisions are rejected before anything is written. Snapshots never carry commands to run.</p></div>
+      <div class="card"><h3>Any earlier release counts</h3><p>The server reuses content from every release it holds, not just the last one. There is no chain of patches to replay or break.</p></div>
+      <div class="card"><h3>No telemetry</h3><p>WebSnap collects and transmits nothing. SSH uses your system <code>ssh</code> client; HTTP retrieval requires HTTPS unless you opt out.</p></div>
+    </div>
+    <p style="margin-top:24px"><a href="security.html">Threat model and reporting</a></p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Integrations</span>
+      <h2 class="h1">Keep your build. Add a step.</h2>
+      <p class="muted">A CLI with JSON output, a Rust crate, a Node.js SDK with TypeScript types, plugins for Vite and Next.js, and a GitHub Action.</p>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Integration examples">
+      <button role="tab" id="t-vite" aria-controls="p-vite" aria-selected="true">Vite</button>
+      <button role="tab" id="t-next" aria-controls="p-next" aria-selected="false" tabindex="-1">Next.js</button>
+      <button role="tab" id="t-node" aria-controls="p-node" aria-selected="false" tabindex="-1">Node.js SDK</button>
+      <button role="tab" id="t-gha" aria-controls="p-gha" aria-selected="false" tabindex="-1">GitHub Actions</button>
+    </div>
+    <div class="tabpanel" role="tabpanel" id="p-vite" aria-labelledby="t-vite">
+      <div class="code"><span class="cap">vite.config.js</span><pre>import { defineConfig } from 'vite'
+import websnap from '@websnap/vite'
+
+export default defineConfig({
+  plugins: [websnap({ push: process.env.DEPLOY_TARGET, activate: true })],
+})</pre></div>
+      <p class="small muted">Without <code>push</code>, the plugin only snapshots the build output into the local store. It never changes the output.</p>
+    </div>
+    <div class="tabpanel" role="tabpanel" id="p-next" aria-labelledby="t-next" hidden>
+      <div class="code"><span class="cap">next.config.js</span><pre>const { withWebSnap } = require('@websnap/nextjs')
+module.exports = withWebSnap({})</pre></div>
+      <div class="code"><pre><span class="p">$ </span>next build
+<span class="p">$ </span>npx websnap-next . --push ssh://deploy@host/srv/app --activate
+<span class="c"># on the server</span>
+<span class="p">$ </span>node /srv/app/current/server.js</pre></div>
+    </div>
+    <div class="tabpanel" role="tabpanel" id="p-node" aria-labelledby="t-node" hidden>
+      <div class="code"><pre>import { pack, push } from '@websnap/core'
+
+const snap = await pack('./dist', { name: 'web' })
+const result = await push(snap.snapshot, 'ssh://deploy@host/srv/app', { activate: true })
+console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</pre></div>
+    </div>
+    <div class="tabpanel" role="tabpanel" id="p-gha" aria-labelledby="t-gha" hidden>
+      <div class="code"><span class="cap">.github/workflows/release.yml</span><pre>steps:
+  - uses: actions/checkout@v4
+  - run: npm ci &amp;&amp; npm run build
+  - uses: mgshuheb/websnap/action@v0.1.0
+    with:
+      version: 0.1.0
+      path: dist
+      signing-key: ${{ secrets.WEBSNAP_SIGNING_KEY }}
+      output: app.snap</pre></div>
+      <p class="small muted">The action references the first release tag, which has not been published yet.</p>
+    </div>
+    <p style="margin-top:24px"><a href="integrations.html">All integrations and adapters</a></p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Formats</span>
+      <h2 class="h1">One snapshot, several ways to carry it.</h2>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Form</th><th>What it is</th><th>Move it with</th></tr></thead>
+        <tbody>
+          <tr><td><code>.snap.json</code></td><td>A small reference descriptor: identity, size, signatures, runtime notes</td><td>Next to a store, as a build record</td></tr>
+          <tr><td><code>.snap</code></td><td>A portable bundle with the manifest and every object</td><td>Any static HTTPS host; <code>pull</code> fetches only missing objects with range requests</td></tr>
+          <tr><td><code>.snap.delta</code></td><td>An incremental bundle against releases the receiver already has</td><td>Files, object storage, air-gapped copies</td></tr>
+          <tr><td>Release root</td><td>A store, release directories and a <code>current</code> link</td><td><code>push</code> and <code>pull</code> over SSH or a local path</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="margin-top:16px">Both formats are specified and versioned: <a href="https://github.com/mgshuheb/websnap/blob/main/spec/snapshot.md">snapshot format</a> and <a href="https://github.com/mgshuheb/websnap/blob/main/spec/transfer.md">transfer protocol</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="grid" style="gap:12px">
+      <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+      <p class="small muted">Build normally. Ship only what's missing.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
+    </div>
+    <nav class="links" aria-label="Footer">
+      <a href="https://github.com/mgshuheb/websnap">Source</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/snapshot.md">Snapshot format</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/transfer.md">Transfer protocol</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/SECURITY.md">Security policy</a>
+    </nav>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How WebSnap works</title>
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+    <nav class="nav" aria-label="Site">
+      <a href="how-it-works.html" aria-current="page">How it works</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="integrations.html">Integrations</a>
+      <a href="security.html">Security</a>
+      <a href="https://github.com/mgshuheb/websnap">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="pagehead">
+  <div class="wrap">
+    <span class="label">How it works</span>
+    <h1 class="display">Parts, then whole.</h1>
+    <p class="lede">A snapshot is a tree of content-addressed objects. A server holds a store of them. A release is whatever that tree reconstructs to, verified before it goes live.</p>
+    <nav class="toc" aria-label="On this page"><a href="#pack">Pack</a><a href="#store">The store</a><a href="#push">Push</a><a href="#activate">Activate</a><a href="#bundles">Bundles over HTTPS</a></nav>
+  </div>
+</section>
+
+<section class="band" id="pack">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Pack</span>
+      <h2 class="h1" style="margin-top:12px">Content decides the pieces.</h2>
+      <p><code>websnap pack dist</code> walks the build output. Files up to 64 KiB become one object. Larger files are cut with FastCDC, a content-defined chunker: boundaries depend on the bytes around them, so an insertion near the start of a source map moves one or two boundaries instead of every one after it.</p>
+      <p>Each object is named by its BLAKE3 hash and stored once, compressed with zstd when that makes it smaller. The tree of paths, modes, link targets and object lists is written as a canonical CBOR manifest. The snapshot identity is the hash of that tree.</p>
+      <p>Timestamps, ownership and the machine you built on are not part of it. Two builds that produce the same files produce the same snapshot, anywhere.</p>
+    </div>
+    <div class="panel">
+      <div class="row"><span class="label">Chunking profile 1</span></div>
+      <div class="row">
+        <dl class="kv">
+          <dt>Single object</dt><dd>files ≤ 64 KiB</dd>
+          <dt>Minimum chunk</dt><dd>16 KiB</dd>
+          <dt>Average chunk</dt><dd>64 KiB</dd>
+          <dt>Maximum chunk</dt><dd>256 KiB</dd>
+          <dt>Hash</dt><dd>BLAKE3, 256 bits</dd>
+          <dt>Compression</dt><dd>zstd, per object, when smaller</dd>
+          <dt>Manifest</dt><dd>canonical CBOR</dd>
+        </dl>
+      </div>
+      <div class="row" style="display:grid;gap:12px">
+        <span class="small muted">A 1 MiB source map before and after a one-line edit. Only the chunks around the edit change.</span>
+        <div class="chunks" aria-hidden="true"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div>
+        <div class="chunks" aria-hidden="true"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="fly"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div>
+        <div class="meter"><span>15 / 16 chunks reused</span><span class="muted">illustration</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="store">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">The store</span>
+      <h2 class="h1" style="margin-top:12px">One copy of every object, from every release.</h2>
+      <p>The store is a directory of objects named by hash, plus manifests, snapshot descriptors, references, pins and a history of activations. Writes go to a temporary file first and are renamed into place, so a crash never leaves a half-written object under a valid name.</p>
+      <p>Every read is verified. A damaged object is detected the moment it is used. <code>websnap cache verify --repair</code> removes damaged objects so the next transfer fetches them again. Garbage collection takes an exclusive lock and keeps everything referenced, pinned or part of a transfer in progress.</p>
+    </div>
+<pre class="tree" aria-label="Store layout">store/
+├── objects/
+│   ├── 69/f0612fb5…6b8f2a4a.zst   <span class="muted">zstd</span>
+│   └── 00/e41d2f62…10be695        <span class="muted">raw</span>
+├── manifests/
+├── snapshots/        <span class="muted">.snap.json descriptors</span>
+├── refs/             <span class="muted">web → b3:cf7a…8cff</span>
+├── pins/
+├── transfers/        <span class="muted">in progress, kept by gc</span>
+└── history.jsonl</pre>
+  </div>
+</section>
+
+<section class="band" id="push">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Push</span>
+      <h2 class="h1" style="margin-top:12px">The receiver asks. The sender answers.</h2>
+      <p><code>websnap push</code> starts <code>websnap serve</code> on the destination through your system <code>ssh</code>, or opens a local path directly. The sender offers the snapshot descriptor. The receiver checks its signature policy, then compares the manifest with its store and sends <code>Want</code> frames listing exactly the objects it lacks.</p>
+      <p>The manifest itself travels as a zstd delta against a manifest the receiver already holds, so a release of 24,782 files costs kilobytes to describe. If the receiver already holds the whole snapshot, nothing but the offer and the result crosses the wire.</p>
+      <p>On slow links the sender compresses whole batches of objects together after measuring throughput over the first 16 MiB. Every object is verified on arrival and stored atomically, so an interrupted push resumes with only what is still missing.</p>
+    </div>
+    <div class="panel">
+      <div class="row" style="display:flex;justify-content:space-between"><span class="label">sender</span><span class="label">receiver</span></div>
+      <div class="row">
+        <svg viewBox="0 0 320 300" style="width:100%;max-width:400px;margin:0 auto" fill="none" role="img" aria-label="Protocol exchange: Hello both ways, Offer, Status, Manifest if needed, Want, Objects, Done, Result">
+          <g stroke="var(--line-strong)" stroke-width="1.5"><path d="M20 10v280M300 10v280"/></g>
+          <g font-family="'Geist Mono', ui-monospace, monospace" font-size="12" fill="currentColor">
+            <text x="110" y="30">Hello ⇄ Hello</text>
+            <text x="40" y="66">Offer(descriptor)</text>
+            <text x="190" y="102">Status</text>
+            <text x="40" y="138">Manifest (delta)</text>
+            <text x="190" y="174">Want … Want</text>
+            <text x="40" y="210" fill="var(--signal)">Objects / Packed</text>
+            <text x="40" y="246">Done</text>
+            <text x="190" y="282">Result</text>
+          </g>
+          <g stroke="currentColor" stroke-width="1.5" stroke-linecap="square">
+            <path d="M20 40h280M20 74h276m-6-6 6 6-6 6M300 110H24m6-6-6 6 6 6M20 146h276m-6-6 6 6-6 6M300 182H24m6-6-6 6 6 6M20 254h276m-6-6 6 6-6 6M300 290H24m6-6-6 6 6 6"/>
+          </g>
+          <path d="M20 218h276m-6-6 6 6-6 6" stroke="var(--signal)" stroke-width="1.5" stroke-linecap="square"/>
+        </svg>
+      </div>
+      <div class="row small muted">Frames from the <a href="https://github.com/mgshuheb/websnap/blob/main/spec/transfer.md">transfer protocol, version 1</a>. The manifest is sent only when the receiver does not have it.</div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="activate">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Activate</span>
+      <h2 class="h1" style="margin-top:12px">Built aside, switched in one rename.</h2>
+      <p>With <code>--activate</code>, the destination is a release root: a store, a directory per release and a <code>current</code> symbolic link. The receiver builds the new release in a staging directory while objects arrive, writing each file as soon as every object it needs is verified and stored.</p>
+      <p>A release root keeps its three most recent releases. Activation recycles the oldest of them: it hashes every file again, since timestamps and sizes prove nothing, rewrites only the files that differ and flushes only those. When the release is complete, one atomic rename points <code>current</code> at it.</p>
+      <p>Store objects are never hard-linked into a release, so editing a file on the server cannot alter history. <code>websnap rollback --root /srv/app</code> switches back to the previous release the same way.</p>
+    </div>
+<pre class="tree" aria-label="Release root layout">/srv/app/
+├── store/
+├── releases/
+│   ├── 3f9a…e1c0/     <span class="muted">recycled next</span>
+│   ├── c3dd…ae3a/     <span class="muted">previous, for rollback</span>
+│   └── cf7a…8cff/
+└── <span class="hl">current → releases/cf7a…8cff</span></pre>
+  </div>
+</section>
+
+<section class="band" id="bundles">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Bundles over HTTPS</span>
+      <h2 class="h1" style="margin-top:12px">No server process required.</h2>
+      <p><code>websnap export</code> writes a <code>.snap</code> bundle with an index. Put it on any static host or CDN that supports range requests. <code>websnap pull https://…/app.snap</code> reads the index, then fetches only the byte ranges of objects it lacks, verifying each one.</p>
+      <p>A <code>.snap.delta</code> holds only the objects missing from releases you name, for object storage or air-gapped copies.</p>
+    </div>
+    <div class="code"><pre><span class="p">$ </span>websnap export web --output app.snap
+<span class="p">$ </span>websnap pull https://cdn.example.com/app.snap
+<span class="p">$ </span>websnap restore &lt;snapshot&gt; --output ./app</pre></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="grid" style="gap:12px">
+      <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+      <p class="small muted">Build normally. Ship only what's missing.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
+    </div>
+    <nav class="links" aria-label="Footer">
+      <a href="https://github.com/mgshuheb/websnap">Source</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/snapshot.md">Snapshot format</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/transfer.md">Transfer protocol</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/SECURITY.md">Security policy</a>
+    </nav>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>
