@@ -5,9 +5,9 @@
 //! identity commits to the complete logical tree, so a valid signature
 //! authenticates every path, mode, link target and content byte.
 
-use zeroize::Zeroizing;
 use std::fs;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
