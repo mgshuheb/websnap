@@ -13,7 +13,7 @@ use websnap_core::sync::{self, ReceiveOptions, SyncReport};
 use websnap_core::{Descriptor, Error, ErrorKind, Manifest, ObjectId, PackOptions, RestoreOptions, Store, diff};
 
 mod output;
-use output::{Out, bytes};
+use output::{Out, bytes, printable};
 
 #[derive(Parser)]
 #[command(
@@ -448,7 +448,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             });
             if files && !out.json && !out.quiet {
                 for e in &m.entries {
-                    println!("{}", entry_line(e));
+                    println!("{}", printable(&entry_line(e)));
                 }
             }
         }
@@ -526,7 +526,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                         diff::Change::Modified => "M",
                         diff::Change::Metadata => "T",
                     };
-                    println!("{tag} {}", c.path);
+                    println!("{tag} {}", printable(&c.path));
                 }
                 println!(
                     "{} changed paths; {} new content in {} objects, {} shared",

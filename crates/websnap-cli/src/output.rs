@@ -1,6 +1,17 @@
 //! Terminal and JSON output.
 
+use std::borrow::Cow;
+
 use websnap_core::Error;
+
+/// Escapes control characters, so that names and messages from snapshots
+/// or peers cannot move the cursor, recolour the terminal or forge lines.
+pub fn printable(s: &str) -> Cow<'_, str> {
+    if !s.chars().any(char::is_control) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(s.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect())
+}
 
 pub struct Out {
     pub json: bool,
@@ -16,20 +27,20 @@ impl Out {
             let rows = rows();
             let width = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0) + 1;
             for (label, value) in rows {
-                println!("{:<width$} {value}", format!("{label}:"));
+                println!("{:<width$} {}", format!("{label}:"), printable(&value));
             }
         }
     }
 
     pub fn note(&self, msg: &str) {
         if !self.quiet && !self.json {
-            println!("{msg}");
+            println!("{}", printable(msg));
         }
     }
 
     pub fn warn(&self, msg: &str) {
         if !self.quiet {
-            eprintln!("warning: {msg}");
+            eprintln!("warning: {}", printable(msg));
         }
     }
 
@@ -38,7 +49,7 @@ impl Out {
             let v = serde_json::json!({"error": {"kind": e.kind().as_str(), "message": e.to_string(), "transient": e.is_transient()}});
             println!("{v}");
         }
-        eprintln!("error: {e}");
+        eprintln!("error: {}", printable(&e.to_string()));
     }
 }
 
@@ -54,4 +65,13 @@ pub fn bytes(n: u64) -> String {
         u += 1;
     }
     format!("{v:.2} {}", UNITS[u])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn escapes_control_characters() {
+        assert_eq!(super::printable("a/b.txt"), "a/b.txt");
+        assert_eq!(super::printable("x\u{1b}[31my\nf fake"), "x\\u{1b}[31my\\nf fake");
+    }
 }
