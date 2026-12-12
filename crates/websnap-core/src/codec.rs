@@ -64,25 +64,75 @@ pub fn worth_compressing(data: &[u8]) -> bool {
     if data.len() < 128 {
         return false;
     }
-    let sample: Vec<u8> = if data.len() <= 3 * SAMPLE {
-        data.to_vec()
+    let joined;
+    let sample: &[u8] = if data.len() <= 3 * SAMPLE {
+        data
     } else {
         let mid = data.len() / 2 - SAMPLE / 2;
-        [&data[..SAMPLE], &data[mid..mid + SAMPLE], &data[data.len() - SAMPLE..]].concat()
+        joined = [&data[..SAMPLE], &data[mid..mid + SAMPLE], &data[data.len() - SAMPLE..]].concat();
+        &joined
     };
-    if entropy(&sample) > 7.5 {
+    if entropy(sample) > 7.5 {
         return false;
     }
-    match zstd::bulk::compress(&sample, 1) {
+    match with_compressor(1, |c| c.compress(sample)) {
         Ok(c) => (c.len() as f64) < sample.len() as f64 * 0.92,
         Err(_) => false,
     }
 }
 
+/// The zstd encoding of `data` when storing it compressed is worthwhile.
+/// Small inputs are compressed once and judged by the result; larger ones
+/// are sampled first.
+pub fn compress_if_worthwhile(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 128 {
+        return None;
+    }
+    if data.len() <= 3 * SAMPLE {
+        if entropy(data) > 7.5 {
+            return None;
+        }
+        let enc = encode(Codec::Zstd, data);
+        return ((enc.len() as f64) < data.len() as f64 * 0.92).then_some(enc);
+    }
+    if !worth_compressing(data) {
+        return None;
+    }
+    let enc = encode(Codec::Zstd, data);
+    (enc.len() < data.len()).then_some(enc)
+}
+
+thread_local! {
+    static COMPRESSORS: std::cell::RefCell<Vec<(i32, zstd::bulk::Compressor<'static>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static DECOMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with this thread's reusable compression context for `level`.
+/// Output is identical to `zstd::bulk::compress`; reusing the context avoids
+/// reallocating its tables for every blob.
+fn with_compressor<T>(level: i32, f: impl FnOnce(&mut zstd::bulk::Compressor<'static>) -> T) -> T {
+    COMPRESSORS.with(|cell| {
+        let mut all = cell.borrow_mut();
+        let i = match all.iter().position(|(l, _)| *l == level) {
+            Some(i) => i,
+            None => {
+                let c = zstd::bulk::Compressor::new(level).expect("zstd context");
+                all.push((level, c));
+                all.len() - 1
+            }
+        };
+        f(&mut all[i].1)
+    })
+}
+
 pub fn encode(codec: Codec, data: &[u8]) -> Vec<u8> {
     match codec {
         Codec::Raw => data.to_vec(),
-        Codec::Zstd => zstd::bulk::compress(data, ZSTD_LEVEL).expect("zstd compression of an in-memory buffer"),
+        Codec::Zstd => {
+            with_compressor(ZSTD_LEVEL, |c| c.compress(data)).expect("zstd compression of an in-memory buffer")
+        }
         Codec::Lz4 => lz4_flex::block::compress(data),
     }
 }
@@ -93,7 +143,15 @@ pub fn decode(codec: Codec, payload: &[u8], raw_len: usize, id: ObjectId) -> Res
     let corrupt = |reason: String| Error::CorruptObject { id, reason };
     let out = match codec {
         Codec::Raw => payload.to_vec(),
-        Codec::Zstd => zstd::bulk::decompress(payload, raw_len).map_err(|e| corrupt(format!("zstd: {e}")))?,
+        Codec::Zstd => DECOMPRESSOR
+            .with(|cell| {
+                let mut d = cell.borrow_mut();
+                if d.is_none() {
+                    *d = Some(zstd::bulk::Decompressor::new()?);
+                }
+                d.as_mut().expect("initialized above").decompress(payload, raw_len)
+            })
+            .map_err(|e| corrupt(format!("zstd: {e}")))?,
         Codec::Lz4 => lz4_flex::block::decompress(payload, raw_len).map_err(|e| corrupt(format!("lz4: {e}")))?,
     };
     if out.len() != raw_len {

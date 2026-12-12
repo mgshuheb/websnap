@@ -310,13 +310,11 @@ impl Store {
         if self.has_blob(id) {
             return Ok(0);
         }
-        let compressed = compression == Compression::Auto && codec::worth_compressing(data);
-        if compressed {
-            let enc = codec::encode(Codec::Zstd, data);
-            if enc.len() < data.len() {
-                self.publish(&self.blob_base(id).with_extension("zst"), &enc)?;
-                return Ok(enc.len() as u64);
-            }
+        if compression == Compression::Auto
+            && let Some(enc) = codec::compress_if_worthwhile(data)
+        {
+            self.publish(&self.blob_base(id).with_extension("zst"), &enc)?;
+            return Ok(enc.len() as u64);
         }
         self.publish(&self.blob_base(id), data)?;
         Ok(data.len() as u64)
