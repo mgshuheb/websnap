@@ -6,7 +6,7 @@ set -euo pipefail
 args=(--json)
 if [[ -n "${IN_STORE:-}" ]]; then args+=(--store "$IN_STORE"); fi
 
-pack=(pack "$IN_PATH")
+pack=(pack)
 if [[ -n "${IN_NAME:-}" ]]; then pack+=(--name "$IN_NAME"); fi
 if [[ -n "${IN_OUTPUT:-}" ]]; then pack+=(--output "$IN_OUTPUT"); fi
 if [[ -n "${IN_DESCRIPTOR:-}" ]]; then pack+=(--descriptor "$IN_DESCRIPTOR"); fi
@@ -19,6 +19,11 @@ if [[ -n "${IN_KEY:-}" ]]; then
   printf '%s\n' "$IN_KEY" > "$key_file"
   pack+=(--sign "$key_file")
 fi
+# The key is in the file now; keep it out of every child's environment.
+unset IN_KEY
+# Positionals follow --, so a path or destination starting with - is never
+# read as an option.
+pack+=(-- "$IN_PATH")
 
 report="$(websnap "${args[@]}" "${pack[@]}")"
 snapshot="$(printf '%s' "$report" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).snapshot))')"
@@ -31,8 +36,9 @@ echo "Snapshot $snapshot"
 websnap "${args[@]}" verify "$snapshot" > /dev/null
 
 if [[ -n "${IN_DESTINATION:-}" ]]; then
-  push=(push "$snapshot" "$IN_DESTINATION")
+  push=(push)
   if [[ "${IN_ACTIVATE:-false}" == true ]]; then push+=(--activate); fi
+  push+=(-- "$snapshot" "$IN_DESTINATION")
   result="$(websnap "${args[@]}" "${push[@]}")"
   echo "push=$(printf '%s' "$result" | tr -d '\n')" >> "$GITHUB_OUTPUT"
   echo "$result"

@@ -3,8 +3,9 @@
 # its SHA-256 against the release's SHA256SUMS.
 set -euo pipefail
 
-bin_dir="${RUNNER_TEMP:-/tmp}/websnap-bin"
-mkdir -p "$bin_dir"
+# A fresh private directory: a predictable path under a shared /tmp could be
+# created first by another user.
+bin_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/websnap-bin.XXXXXX")"
 
 if [[ -n "${WEBSNAP_BINARY:-}" ]]; then
   cp "$WEBSNAP_BINARY" "$bin_dir/"
