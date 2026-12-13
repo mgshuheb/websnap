@@ -18,17 +18,14 @@
 package websnap
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -147,23 +144,16 @@ func (c *Client) run(ctx context.Context, out any, cmd []string, positional ...s
 		x.WaitDelay = 10 * time.Second
 	}
 	var stdout bytes.Buffer
+	var diag tail
 	x.Stdout = &stdout
-	stderr, err := x.StderrPipe()
-	if err != nil {
-		return err
-	}
+	// exec copies stderr and, with WaitDelay, stops waiting for it even if a
+	// child such as ssh keeps it open after cancellation.
+	x.Stderr = &lineWriter{line: func(l string) { c.stderrLine(l, &diag) }}
 	if err := x.Start(); err != nil {
 		return fmt.Errorf("websnap: cannot run %s: %w", bin, err)
 	}
-	var diag tail
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		c.readStderr(stderr, &diag)
-	}()
-	wg.Wait()
 	waitErr := x.Wait()
+	x.Stderr.(*lineWriter).flush()
 
 	line := lastJSONLine(stdout.Bytes())
 	var envelope struct {
@@ -203,25 +193,51 @@ func (c *Client) run(ctx context.Context, out any, cmd []string, positional ...s
 	return nil
 }
 
-// readStderr dispatches progress lines and keeps the rest for error messages.
-func (c *Client) readStderr(r io.Reader, diag *tail) {
-	s := bufio.NewScanner(r)
-	s.Buffer(make([]byte, 64*1024), 1024*1024)
-	for s.Scan() {
-		line := s.Text()
-		if c.Progress != nil && strings.HasPrefix(line, `{"`) {
-			var p Progress
-			if json.Unmarshal([]byte(line), &p) == nil && p.Phase != "" {
-				c.Progress(p)
-				continue
-			}
+// stderrLine dispatches a progress line, or passes a diagnostic to Log and
+// keeps it for error messages.
+func (c *Client) stderrLine(line string, diag *tail) {
+	if c.Progress != nil && strings.HasPrefix(line, `{"`) {
+		var p Progress
+		if json.Unmarshal([]byte(line), &p) == nil && p.Phase != "" {
+			c.Progress(p)
+			return
 		}
-		if c.Log != nil {
-			c.Log(line)
-		}
-		diag.add(line)
 	}
-	_, _ = io.Copy(io.Discard, r)
+	if c.Log != nil {
+		c.Log(line)
+	}
+	diag.add(line)
+}
+
+// lineWriter calls line for each complete line written to it. exec writes
+// to it from one goroutine at a time.
+type lineWriter struct {
+	buf  []byte
+	line func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		w.line(strings.TrimRight(string(w.buf[:i]), "\r"))
+		w.buf = w.buf[i+1:]
+	}
+	if len(w.buf) > 1<<20 {
+		// An unterminated line this long is not progress; keep its end.
+		w.buf = w.buf[len(w.buf)-1<<16:]
+	}
+	return len(p), nil
+}
+
+func (w *lineWriter) flush() {
+	if len(w.buf) > 0 {
+		w.line(strings.TrimRight(string(w.buf), "\r"))
+		w.buf = nil
+	}
 }
 
 func lastJSONLine(b []byte) []byte {
