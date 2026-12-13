@@ -34,6 +34,7 @@
 //! again), a little-endian u64 length, then the object in the bucket
 //! encoding (a zstd frame, or raw bytes).
 
+pub mod fleet;
 pub mod issue;
 pub mod tls;
 mod wire;
