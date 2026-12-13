@@ -208,7 +208,7 @@ th { text-align: left; font: 500 12px/16px var(--mono); text-transform: uppercas
 td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.n, th.n { text-align: right; font-family: var(--mono); font-size: 13px; white-space: nowrap; }
 tr.me td { font-weight: 500; }
-@media (min-width: 601px) { .stack td:nth-child(2) { white-space: nowrap; } }
+@media (min-width: 601px) { .stack td:nth-child(2) { white-space: nowrap; } .stack.compat { table-layout: fixed; width: 100%; } .stack.compat td:nth-child(2) { white-space: normal; } }
 @media (max-width: 600px) {
   table { font-size: 13px; }
   .stack thead { display: none; }

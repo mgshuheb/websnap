@@ -27,9 +27,119 @@
   <div class="wrap">
     <span class="label">Integrations</span>
     <h1 class="display">Keep your build. Add a step.</h1>
-    <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
+    <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js, Python or Go SDK, or one of the integrations below. The <a href="#compatibility">compatibility tables</a> list every target, the versions CI tests and how.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#hosting">Netlify, Vercel, Pages</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#compatibility">Compatibility</a><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#hosting">Netlify, Vercel, Pages</a><a href="#storage">Object storage</a><a href="#oci">OCI registries</a><a href="#peers">Nearby machines</a><a href="#actions">GitHub Actions</a><a href="#ci-systems">Other CI systems</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+  </div>
+</section>
+
+<section class="band" id="compatibility">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Compatibility</span>
+      <h2 class="h1">Everything WebSnap works with, and how we know.</h2>
+      <p class="lede">Supported means tested on every change in CI. Experimental means implemented and tested only against stand-ins or fixtures. Versions are the ones CI tests with; others in the stated range are expected to work.</p>
+    </div>
+    <h3 class="h2" style="margin-top:40px">Platforms</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">Linux x86_64 and arm64 (glibc)</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite, CLI acceptance scenarios and the Node.js SDK suite on both; Python and Go suites on x86_64</td></tr>
+        <tr><td data-l="Target">macOS on Intel and Apple silicon</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite and the Node.js SDK suite on both; Python and Go suites on Apple silicon</td></tr>
+        <tr><td data-l="Target">Windows x86_64</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite, Node.js, Python and Go suites; release roots switch a pointer file instead of a link</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">Languages</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target"><code>websnap</code> CLI</td><td data-l="Use">One static binary</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">CLI acceptance scenarios on every platform</td></tr>
+        <tr><td data-l="Target">Rust: <code>websnap-core</code></td><td data-l="Use">Rust 1.89+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Unit, integration and seeded fault-injection simulation tests</td></tr>
+        <tr><td data-l="Target">Node.js: <code>@websnap/core</code></td><td data-l="Use">Node.js 18+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">SDK suite on every platform; install test from the packed tarball</td></tr>
+        <tr><td data-l="Target">Python: <code>websnap</code></td><td data-l="Use">Python 3.9+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">pytest, mypy and ruff on Linux, macOS and Windows, and on 3.9</td></tr>
+        <tr><td data-l="Target">Go: <code>github.com/mgshuheb/websnap/go</code></td><td data-l="Use">Go 1.22+, drives the CLI</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested"><code>go test -race</code> on Linux, macOS and Windows</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">Build tools</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">Vite: <code>@websnap/vite</code></td><td data-l="Use">Vite 5+; tested with 8.4</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">React and Vue apps built, pushed and served in Chromium</td></tr>
+        <tr><td data-l="Target">webpack and Rspack: <code>@websnap/webpack</code></td><td data-l="Use">webpack 5, Rspack 1+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Plugin suite runs both bundlers</td></tr>
+        <tr><td data-l="Target">Next.js standalone: <code>@websnap/nextjs</code></td><td data-l="Use">Tested with Next.js 16.5</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">App built, pushed, started and served in Chromium</td></tr>
+        <tr><td data-l="Target">Any prebuilt Node.js app: <code>nodeAdapter</code></td><td data-l="Use">Node.js 18+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Example API pushed, started and checked over HTTP</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">Frameworks: <code>@websnap/frameworks</code></h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">Astro, static output</td><td data-l="Use">Tested with 7.5</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Real project built in CI, pushed, activated and served from the release</td></tr>
+        <tr><td data-l="Target">Angular, browser output</td><td data-l="Use">Tested with 22.3</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Same, from <code>dist/&lt;project&gt;/browser</code></td></tr>
+        <tr><td data-l="Target">SvelteKit with <code>adapter-node</code></td><td data-l="Use">Tested with Kit 3.5, adapter-node 6.0</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Same; the server started from the release after <code>npm ci --omit=dev</code></td></tr>
+        <tr><td data-l="Target">Nuxt server output</td><td data-l="Use">Tested with 4.7</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Same; Nitro bundles its dependencies</td></tr>
+        <tr><td data-l="Target">React Router with server rendering</td><td data-l="Use">Tested with 8.5</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Same; started with <code>react-router-serve</code></td></tr>
+        <tr><td data-l="Target">Astro server, Angular SSR, SvelteKit static, <code>nuxi generate</code>, React Router SPA</td><td data-l="Use">Same presets, detected automatically</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against fixture build outputs only</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">Destinations</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">Servers over SSH, local release roots</td><td data-l="Use">Any host with the <code>websnap</code> binary</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Acceptance scenarios; signed pushes between containers</td></tr>
+        <tr><td data-l="Target">Amazon S3, Cloudflare R2, MinIO and other S3-compatible stores</td><td data-l="Use"><code>s3://</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against moto's S3 server, not the hosted services</td></tr>
+        <tr><td data-l="Target">Azure Blob Storage</td><td data-l="Use"><code>azure://</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against Azurite, not Azure</td></tr>
+        <tr><td data-l="Target">Any HTTPS server, read-only</td><td data-l="Use"><code>https://…/refs/NAME.snap.json</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against a local web server</td></tr>
+        <tr><td data-l="Target">Portable files</td><td data-l="Use"><code>.snap</code>, <code>.snap.delta</code>, <code>file://</code> buckets</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Integration tests, including incremental bundles against several bases</td></tr>
+        <tr><td data-l="Target">Google Cloud Storage</td><td data-l="Use"><code>gs://</code>, HMAC keys or an OAuth access token</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against stand-ins of the XML API; not run against GCS</td></tr>
+        <tr><td data-l="Target">OCI registries</td><td data-l="Use"><code>oci://</code>: GHCR, Docker Hub, ECR, Harbor, <code>registry:2</code></td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">In CI against the distribution registry 2.8, anonymous and with basic auth; token exchange against a stand-in</td></tr>
+        <tr><td data-l="Target">Netlify, Vercel, Cloudflare Pages</td><td data-l="Use"><code>netlify://</code>, <code>vercel://</code>, <code>cloudflare-pages://</code></td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against mock servers of their public APIs only</td></tr>
+        <tr><td data-l="Target">Nearby machines on a LAN</td><td data-l="Use"><code>websnap share</code>, <code>--peer</code></td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Integration tests on loopback: sharing, lying and dead peers</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">Operations</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">Kubernetes</td><td data-l="Use">Helm chart</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">A kind cluster in CI following a bucket</td></tr>
+        <tr><td data-l="Target">Ansible</td><td data-l="Use"><code>mgshuheb.websnap</code> collection</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Modules and roles against systemd hosts and moto</td></tr>
+        <tr><td data-l="Target">Container image</td><td data-l="Use"><code>ghcr.io/mgshuheb/websnap</code>, amd64 and arm64</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Built in CI on amd64; signed pushes over SSH between containers</td></tr>
+        <tr><td data-l="Target">Activation hooks</td><td data-l="Use">Configured on the server</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Integration tests, including quarantine of releases whose hooks fail</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">CI systems</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">GitHub Actions</td><td data-l="Use"><code>mgshuheb/websnap/action</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Runs against an example app on every change</td></tr>
+        <tr><td data-l="Target">GitLab CI, Bitbucket Pipelines, CircleCI, Jenkins, Azure Pipelines, Buildkite</td><td data-l="Use">Recipes in <code>ci/</code></td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">The image and its <code>websnap-ci</code> helper are tested in CI; the recipes are not run on those systems</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">Desktop apps</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">Electron: <code>@websnap/electron</code></td><td data-l="Use">Tested with Electron 45.7</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">An example app started repeatedly inside Electron on Linux: updates, a refused foreign-signed release, rollback; not as a packaged installer</td></tr>
+        <tr><td data-l="Target">Tauri and other Rust apps: <code>websnap_core::channel</code></td><td data-l="Use">Tested with Tauri 2.13</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">The same sequence inside Tauri with WebKitGTK on Linux; not as a packaged installer, not on macOS or Windows</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="h2" style="margin-top:40px">Trust</h3>
+    <div class="scroll"><table class="stack compat">
+      <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
+      <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Target">Ed25519 signatures and signed release statements</td><td data-l="Use"><code>--sign</code>, <code>--trusted-key</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Unit and integration tests: rollback, freeze, channel and compatibility checks</td></tr>
+        <tr><td data-l="Target">Signing thresholds and trust roots with key rotation</td><td data-l="Use"><code>--threshold</code>, <code>cosign</code>, <code>websnap root</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Unit and integration tests: thresholds, co-signing, rotation, revocation, expiry</td></tr>
+      </tbody>
+    </table></div>
   </div>
 </section>
 
@@ -291,6 +401,54 @@ CLOUDFLARE_API_TOKEN=... websnap push web cloudflare-pages://ACCOUNT_ID/web</pre
   </div>
 </section>
 
+<section class="band" id="storage">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">S3, R2, MinIO, Google Cloud Storage, Azure</span>
+      <h2 class="h1" style="margin-top:12px">Publish to a bucket. Pull from it, or from any web server.</h2>
+      <p>Each object is its own key, so a push uploads only what the bucket lacks and a pull downloads only what the store lacks. Servers can follow a reference with <code>websnap sync</code>, activating each new release atomically.</p>
+      <p>Credentials come only from the environment: the standard <code>AWS_*</code> variables for S3-compatible stores and GCS HMAC keys, <code>GOOGLE_OAUTH_ACCESS_TOKEN</code> for a GCS access token, <code>AZURE_STORAGE_SAS_TOKEN</code> for Azure. Endpoints must use HTTPS.</p>
+    </div>
+    <div class="code"><span class="cap">Terminal</span><pre><span class="p">$ </span>websnap push production s3://releases/shop --sign release.key
+<span class="p">$ </span>GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" \
+    websnap push production gs://releases/shop
+<span class="p">$ </span>websnap push production azure://account/releases/shop
+<span class="p">$ </span>websnap sync s3://releases/shop production --root /srv/shop \
+    --trusted-key ed25519:... --every 60s</pre></div>
+  </div>
+</section>
+
+<section class="band" id="oci">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">OCI registries</span>
+      <h2 class="h1" style="margin-top:12px">Use the registry you already run.</h2>
+      <p><code>oci://registry/repository</code> stores each object as a small tagged OCI artifact, so GHCR, Docker Hub, ECR, Harbor or <code>registry:2</code> can hold releases. Every blob is checked against its SHA-256 digest and then its WebSnap identity.</p>
+      <p>Credentials: <code>WEBSNAP_OCI_USERNAME</code> and <code>WEBSNAP_OCI_PASSWORD</code>, exchanged for a token when the registry asks, or <code>WEBSNAP_OCI_TOKEN</code>. They are sent only to the registry and to an HTTPS token realm.</p>
+    </div>
+    <div class="code"><span class="cap">Terminal</span><pre>WEBSNAP_OCI_USERNAME=me WEBSNAP_OCI_PASSWORD=$GITHUB_TOKEN \
+  websnap push production oci://ghcr.io/me/shop --sign release.key
+websnap sync oci://ghcr.io/me/shop production --root /srv/shop \
+  --trusted-key ed25519:...</pre></div>
+  </div>
+</section>
+
+<section class="band" id="peers">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Nearby machines</span>
+      <h2 class="h1" style="margin-top:12px">Fetch each object from the bucket once per network.</h2>
+      <p>A machine that already holds a release serves its store with <code>websnap share</code>; the others list it with <code>--peer</code>. References and descriptors always come from the bucket after the usual signature checks, and every object a peer returns is verified, so a peer can slow a receiver down but not change what it installs.</p>
+      <p>A missing, wrong or unreachable peer falls back to the next and then to the bucket. Bucket credentials are never sent to peers. Peers are listed explicitly; there is no discovery.</p>
+    </div>
+    <div class="code"><span class="cap">Terminal</span><pre><span class="c"># on a machine that synced</span>
+websnap share --root /srv/shop --listen 10.0.0.5:8417
+<span class="c"># on the others</span>
+websnap sync s3://releases/shop production --root /srv/shop \
+  --peer http://10.0.0.5:8417 --peer http://10.0.0.6:8417</pre></div>
+  </div>
+</section>
+
 <section class="band" id="actions">
   <div class="wrap grid g2" style="align-items:start">
     <div class="prose">
@@ -316,6 +474,26 @@ steps:
       store: ${{ runner.temp }}/websnap-store
       signing-key: ${{ secrets.WEBSNAP_SIGNING_KEY }}
       output: app.snap</pre></div>
+  </div>
+</section>
+
+<section class="band" id="ci-systems">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">GitLab, Bitbucket, CircleCI, Jenkins, Azure Pipelines, Buildkite</span>
+      <h2 class="h1" style="margin-top:12px">The same step in any CI system.</h2>
+      <p>Each recipe in <a href="https://github.com/mgshuheb/websnap/tree/main/ci"><code>ci/</code></a> runs the WebSnap container image and its <code>websnap-ci</code> helper, configured through environment variables: <code>WEBSNAP_PATH</code>, <code>WEBSNAP_NAME</code>, <code>WEBSNAP_STORE</code>, <code>WEBSNAP_SIGNING_KEY</code> and <code>WEBSNAP_DESTINATION</code>. Cache the store directory between runs.</p>
+      <p>The image (linux/amd64 and linux/arm64) holds <code>websnap</code>, <code>websnap-ci</code>, an SSH client and CA certificates, has no entrypoint and runs under any uid.</p>
+    </div>
+    <div class="code"><span class="cap">.gitlab-ci.yml</span><pre>include:
+  - remote: https://raw.githubusercontent.com/mgshuheb/websnap/main/ci/gitlab/websnap.gitlab-ci.yml
+
+deploy:
+  extends: .websnap-deploy
+  needs: [build]
+  variables:
+    WEBSNAP_PATH: dist
+    WEBSNAP_DESTINATION: ssh://deploy@web1.example.com/srv/app</pre></div>
   </div>
 </section>
 
@@ -512,11 +690,22 @@ COPY dist/ /usr/share/nginx/html/</pre></div>
       <span class="label">Signing</span>
       <h2 class="h1" style="margin-top:12px">Know who built it.</h2>
       <p>Integrity checks prove the bytes match the snapshot. Signatures prove who produced it. Name a trusted key, or pass <code>--require-signature</code>, and verify, restore, pull and receive refuse anything without a valid signature from that key.</p>
+      <p>So that no single key can publish, require a threshold: <code>--sign</code> can be repeated and <code>websnap cosign</code> adds signatures from other machines. A trust root names the keys instead, with separate <code>root</code> and <code>release</code> roles and thresholds; receivers pin it once and follow signed rotations, including revocation of a lost key.</p>
     </div>
     <div class="code"><pre><span class="p">$ </span>websnap key generate --output release.key   <span class="c"># keep this secret</span>
 <span class="p">$ </span>websnap key public release.key              <span class="c"># ed25519:...</span>
 <span class="p">$ </span>websnap pack dist --name web --sign release.key
-<span class="p">$ </span>websnap pull ssh://ci@build/srv/artifacts web --trusted-key ed25519:...</pre></div>
+<span class="p">$ </span>websnap pull ssh://ci@build/srv/artifacts web --trusted-key ed25519:...
+
+<span class="c"># Two of three release keys, from a pinned trust root</span>
+<span class="p">$ </span>websnap root init -o root.json --expires 365d \
+    --root-key r1.pub --root-key r2.pub --root-threshold 2 \
+    --release-key alice.pub --release-key bob.pub --release-key carol.pub \
+    --release-threshold 2
+<span class="p">$ </span>websnap push production s3://releases/shop --sign alice.key
+<span class="p">$ </span>websnap cosign s3://releases/shop production --key bob.key
+<span class="p">$ </span>websnap sync s3://releases/shop production --root /srv/shop \
+    --trust-root root.json</pre></div>
   </div>
 </section>
 </main>
