@@ -584,11 +584,7 @@ fn a_refused_peer_is_tried_again() {
     let stop = control.clone();
     let server = std::thread::spawn(move || {
         let open = || {
-            websnap_core::Store::open_with(
-                t.join("publisher"),
-                websnap_core::store::Access::Shared,
-                Default::default(),
-            )
+            websnap_core::Store::open_with(t.join("publisher"), websnap_core::store::Access::Shared, Default::default())
         };
         serve(&open, listener, &control)
     });
