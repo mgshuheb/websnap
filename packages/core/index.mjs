@@ -14,6 +14,7 @@ export const {
   pull,
   sync,
   rollback,
+  current,
   tag,
   history,
   gc,

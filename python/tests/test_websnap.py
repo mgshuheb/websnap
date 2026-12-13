@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -94,10 +95,10 @@ def test_bundles(tmp_path, store):
     websnap.verify(b["snapshot"], store=other)
 
 
-@pytest.mark.skipif(WINDOWS, reason="atomic activation needs POSIX symlinks")
 def test_push_and_rollback(tmp_path, store):
     app(tmp_path / "src")
     site = tmp_path / "site"
+    assert websnap.current(site) is None
     a = websnap.pack(tmp_path / "src", store=store)
     first = websnap.push(a["snapshot"], str(site), store=store, activate=True)
     assert first["activated"] and first["previous"] is None
@@ -110,7 +111,12 @@ def test_push_and_rollback(tmp_path, store):
 
     rb = websnap.rollback(site)
     assert rb["snapshot"] == a["snapshot"] and not rb["materialized"]
-    assert (site / "current" / "assets" / "app.js").read_text() == 'console.log("app")'
+    # `current` is a symlink on POSIX systems and a pointer file on Windows.
+    cur = websnap.current(site)
+    assert cur is not None and cur["snapshot"] == a["snapshot"] and cur["previous"] == b["snapshot"]
+    assert (Path(cur["dir"]) / "assets" / "app.js").read_text() == 'console.log("app")'
+    if WINDOWS:
+        return
 
     # Server-side hooks: the after hook sees the activation, a failing before
     # hook keeps the current release.
@@ -214,7 +220,12 @@ def s3(monkeypatch):
         proc.wait()
 
 
-@pytest.mark.skipif(WINDOWS, reason="atomic activation needs POSIX symlinks")
+def release_file(root: Path, *parts: str) -> Path:
+    cur = websnap.current(root)
+    assert cur is not None
+    return Path(cur["dir"]).joinpath(*parts)
+
+
 def test_bucket_publish_and_sync(tmp_path, store, s3):
     app(tmp_path / "src")
     key = tmp_path / "release.key"
@@ -242,7 +253,7 @@ def test_bucket_publish_and_sync(tmp_path, store, s3):
     assert second["snapshot"] == b["snapshot"] and second["fetched"]["payload_bytes"] < 1000
     assert second["fetched"]["reused_bytes"] >= 300_000
     assert second["activated"]["previous"] == a["snapshot"]
-    assert (root / "current" / "assets" / "app.js").read_text().endswith("// v2")
+    assert release_file(root, "assets", "app.js").read_text().endswith("// v2")
 
     pulled = websnap.pull(s3, "production", store=tmp_path / "reader", **trust)
     assert pulled["snapshot"] == b["snapshot"]
@@ -255,7 +266,7 @@ def test_bucket_publish_and_sync(tmp_path, store, s3):
     websnap.push("production", s3, store=store, allow_http=True)
     with pytest.raises(websnap.AuthenticationError):
         websnap.sync(s3, "production", root, **trust)
-    assert (root / "current" / "assets" / "app.js").read_text().endswith("// v2")
+    assert release_file(root, "assets", "app.js").read_text().endswith("// v2")
 
 
 @pytest.mark.skipif(WINDOWS, reason="POSIX signals")

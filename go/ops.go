@@ -255,6 +255,14 @@ func (c *Client) Follow(ctx context.Context, source, snapshot, root string, ever
 	}
 }
 
+// Current returns the active release of a local release root, or nil before
+// the first activation. On Windows `current` is a pointer file rather than a
+// symbolic link; Dir is the directory to load on every platform.
+func (c *Client) Current(ctx context.Context, root string) (*CurrentRelease, error) {
+	var r *CurrentRelease
+	return r, c.run(ctx, &r, []string{"current", "--root", root})
+}
+
 // RollbackOptions configures Rollback. A nil *RollbackOptions uses the
 // defaults.
 type RollbackOptions struct {

@@ -99,6 +99,13 @@ peer as untrusted input. In particular:
   by the deploying user, not group- or world-writable and still match their
   hash; everything else is rewritten. Restored directories get mode 755 and
   files 644 (or 755 when executable) whatever the umask.
+- **Update channels.** Desktop update channels (`websnap_core::channel`,
+  `@websnap/electron`) refuse to open without trusted keys and required
+  signatures, since whoever can write the bucket could otherwise change the
+  application, and they fetch over HTTPS only unless plain HTTP is enabled
+  for local development. Their asset resolvers serve only regular files
+  inside the active release: encoded `..`, backslashes, drive letters and
+  NUL bytes are refused.
 - **Storage.** Store objects are never hard-linked into outputs, so modifying
   a restored file cannot alter stored history. Garbage collection takes an
   exclusive lock and preserves pinned snapshots, references and objects of

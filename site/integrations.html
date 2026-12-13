@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -253,6 +253,27 @@ command = ["/usr/sbin/nginx", "-t"]
 command = ["/usr/bin/systemctl", "reload", "nginx"]
 timeout = 30
 on_failure = "rollback"</pre></div>
+  </div>
+</section>
+
+<section class="band" id="desktop">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Electron and Tauri</span>
+      <h2 class="h1" style="margin-top:12px">Ship the next UI as a few changed files.</h2>
+      <p>An installed app follows a signed channel for the content it loads. Each installation keeps a release root in its data directory and downloads only the objects it lacks, then verifies the release, builds it beside the running one and activates it for the next start.</p>
+      <p><code>@websnap/electron</code> wraps this for Electron's main process and serves the active release through <code>protocol.handle</code>. Tauri and other Rust apps use <code>websnap_core::channel</code>. Channels refuse unsigned releases, and the asset resolvers never serve a file outside the release.</p>
+    </div>
+    <div class="code"><span class="cap">main.js</span><pre>const updater = createUpdater({
+  source: 'https://updates.example.com/app/refs/stable.snap.json',
+  root: path.join(app.getPath('userData'), 'content'),
+  trustedKeys: ['ed25519:...'],
+})
+
+const dir = await updater.contentDir(path.join(__dirname, 'dist'))
+protocol.handle('app', createAssetHandler({ dir: () =&gt; dir, net }))
+
+const { restartRequired } = await updater.update()</pre></div>
   </div>
 </section>
 

@@ -130,25 +130,14 @@ try {
   core = undefined
 }
 
-// Atomic activation needs POSIX symlinks; on Windows it is refused and the
-// release is pushed without it, then checked by restoring the snapshot.
-const activate = process.platform !== 'win32'
-
 test('with the real SDK, pushes and activates a release', { skip: !core && 'native binding not built' }, async () => {
   for (const [name, bundler] of bundlers) {
     const dir = project(`console.log(${JSON.stringify(name)})`)
     const store = path.join(dir, '.store')
-    const plugin = new WebSnapPlugin({ store, push: 'site', activate, name: 'web' })
+    const plugin = new WebSnapPlugin({ store, push: 'site', activate: true, name: 'web' })
     await build(bundler, dir, 'production', plugin)
-    let current = path.join(dir, 'site', 'current', 'main.js')
-    if (!activate) {
-      const id = (await core.inspect('web', { store })).descriptor.snapshot
-      await assert.rejects(core.push(id, path.join(dir, 'site'), { store, activate: true }), {
-        code: 'WEBSNAP_UNSUPPORTED',
-      })
-      await core.restore(id, path.join(dir, 'restored'), { store })
-      current = path.join(dir, 'restored', 'main.js')
-    }
+    // `current` is a symlink on POSIX systems and a pointer file on Windows.
+    const current = path.join((await core.current(path.join(dir, 'site'))).dir, 'main.js')
     assert.match(fs.readFileSync(current, 'utf8'), new RegExp(name))
     const info = await core.inspect('web', { store })
     assert.match(info.descriptor.snapshot, /^b3:/)

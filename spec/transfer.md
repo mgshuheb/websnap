@@ -150,6 +150,9 @@ named before the most recent activation (absent until there is one).
 that at every moment the two name the old and the new release; a web
 server can serve files that pages from the replaced release still request.
 Activating the release that is already current changes neither link.
+On Windows, where creating symbolic links needs a privilege, `current` and
+`previous` are regular files containing `releases/<hex>` and a newline,
+written to a temporary name, flushed and renamed over the old file.
 
 The reference implementation keeps the three most recently activated
 release directories (`--keep-releases` on `serve` and `rollback`). Once that

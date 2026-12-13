@@ -404,14 +404,6 @@ fn run_receiver<R: Read, W: Write>(
     if activate && opts.release_root.is_none() {
         return Err(Error::Unsupported("this receiver is not configured with a release root".into()));
     }
-    if activate && !cfg!(unix) {
-        // Fail before transferring anything rather than after.
-        return Err(Error::Unsupported(
-            "atomic release activation requires POSIX symlink semantics; push without activation and use \
-             `websnap restore --replace` on Windows"
-                .into(),
-        ));
-    }
     let mut report = SyncReport { snapshot: desc.snapshot, artifact_bytes: desc.size, ..Default::default() };
 
     let complete = store.has_snapshot(&desc.snapshot)

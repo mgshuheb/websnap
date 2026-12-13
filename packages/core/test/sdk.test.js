@@ -53,16 +53,17 @@ test('incremental push to a release root, then rollback', async () => {
   const site = path.join(root, 'site')
   app(src)
   const a = await ws.pack(src, { store })
-  if (process.platform === 'win32') {
-    // Atomic activation needs POSIX symlink semantics and is refused up front.
-    await assert.rejects(ws.push(a.snapshot, site, { store, activate: true }), { code: 'WEBSNAP_UNSUPPORTED' })
-    const r = await ws.push(a.snapshot, site, { store })
-    assert.equal(r.upToDate, false, 'nothing was transferred by the refused push')
-    return
-  }
+  assert.equal(await ws.current(site), null)
   const first = await ws.push(a.snapshot, site, { store, activate: true })
   assert.equal(first.activated, true)
-  assert.equal(fs.readlinkSync(path.join(site, 'current')).includes(a.snapshot.slice(3)), true)
+  // `current` is a symlink on POSIX systems and a pointer file on Windows;
+  // `current()` reads either.
+  const c = await ws.current(site)
+  assert.equal(c.snapshot, a.snapshot)
+  assert.equal(fs.readFileSync(path.join(c.dir, 'assets', 'app.js'), 'utf8'), 'console.log("app")')
+  if (process.platform !== 'win32') {
+    assert.equal(fs.readlinkSync(path.join(site, 'current')).includes(a.snapshot.slice(3)), true)
+  }
 
   app(src, '\n// v2')
   const b = await ws.pack(src, { store })
@@ -74,6 +75,8 @@ test('incremental push to a release root, then rollback', async () => {
   const rb = await ws.rollback(site)
   assert.equal(rb.snapshot, a.snapshot)
   assert.equal(rb.materialized, false)
+  assert.deepEqual(await ws.current(site), { snapshot: a.snapshot, dir: c.dir, previous: b.snapshot })
+  if (process.platform === 'win32') return
 
   // Server-side hooks run around the activation; a failure has its own code.
   const log = path.join(root, 'hooks.log')
@@ -84,7 +87,7 @@ test('incremental push to a release root, then rollback', async () => {
   assert.equal(fs.readFileSync(log, 'utf8'), `before_activate ${b.snapshot}\n`)
   fs.writeFileSync(hooks, '[[after_activate]]\ncommand = ["false"]\n')
   await assert.rejects(ws.rollback(site, a.snapshot, { hooks }), { code: 'WEBSNAP_HOOK' })
-  assert.equal(fs.readlinkSync(path.join(site, 'current')).includes(a.snapshot.slice(3)), true)
+  assert.equal((await ws.current(site)).snapshot, a.snapshot)
 })
 
 test('bundles: export, delta export, import', async () => {

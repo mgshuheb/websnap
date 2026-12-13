@@ -194,11 +194,11 @@ func TestBundles(t *testing.T) {
 }
 
 func TestPushAndRollback(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("atomic activation needs POSIX symlinks")
-	}
 	ctx, ws, dir := context.Background(), client(t), t.TempDir()
 	src, site := filepath.Join(dir, "src"), filepath.Join(dir, "site")
+	if cur, err := ws.Current(ctx, site); err != nil || cur != nil {
+		t.Fatalf("current before any activation: %v %v", cur, err)
+	}
 	app(t, src, "")
 	a, err := ws.Pack(ctx, src, nil)
 	must(t, err)
@@ -219,6 +219,14 @@ func TestPushAndRollback(t *testing.T) {
 	must(t, err)
 	if rb.Snapshot != a.Snapshot || rb.Materialized {
 		t.Fatalf("rollback %+v", rb)
+	}
+	cur, err := ws.Current(ctx, site)
+	must(t, err)
+	if cur == nil || cur.Snapshot != a.Snapshot || cur.Previous == nil || *cur.Previous != b.Snapshot {
+		t.Fatalf("current %+v", cur)
+	}
+	if _, err := os.Stat(filepath.Join(cur.Dir, "index.html")); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := ws.Rollback(ctx, site, b.Snapshot[:12], &websnap.RollbackOptions{KeepReleases: 2}); err != nil {
 		t.Fatal(err)
@@ -289,9 +297,6 @@ func TestBucket(t *testing.T) {
 	endpoint := os.Getenv("WEBSNAP_TEST_S3_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("WEBSNAP_TEST_S3_ENDPOINT is not set")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("atomic activation needs POSIX symlinks")
 	}
 	ctx, ws, dir := context.Background(), client(t), t.TempDir()
 	ws.Env = []string{"AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_REGION=us-east-1", "AWS_ENDPOINT_URL=" + endpoint}

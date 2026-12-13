@@ -26,6 +26,7 @@ from ._native import CancelToken
 from ._types import (
     ActivateResult,
     Authenticity,
+    CurrentRelease,
     DiffResult,
     ExportResult,
     GcResult,
@@ -44,13 +45,13 @@ from ._types import (
 
 __all__ = [
     "pack", "inspect", "verify", "restore", "diff", "export_bundle", "import_bundle",
-    "push", "pull", "sync", "rollback", "tag", "history", "gc",
+    "push", "pull", "sync", "rollback", "current", "tag", "history", "gc",
     "generate_key", "public_key", "version", "__version__",
     "CancelToken", "Progress",
     "WebSnapError", "IoError", "InvalidInputError", "NotFoundError", "IntegrityError", "LimitError",
     "UnsupportedError", "AuthenticationError", "ProtocolError", "TransportError", "ConflictError",
     "CancelledError", "HookError",
-    "ActivateResult", "Authenticity", "DiffResult", "ExportResult", "GcResult", "HistoryResult", "Id",
+    "ActivateResult", "Authenticity", "CurrentRelease", "DiffResult", "ExportResult", "GcResult", "HistoryResult", "Id",
     "ImportResult", "InspectResult", "KeyResult", "PackResult", "RestoreResult", "SyncResult", "TagResult",
     "TransferResult", "VerifyResult",
 ]  # fmt: skip
@@ -378,6 +379,13 @@ def sync(
         **_trust(trusted_keys, require_signature),
     }
     return cast(SyncResult, _call("sync", [source, snapshot, _path(root)], opts, progress, cancel))
+
+
+def current(root: Path) -> CurrentRelease | None:
+    """The active release of a local release root, or ``None`` before the first
+    activation. Load from its ``dir``: on Windows ``current`` is a pointer file,
+    not a link."""
+    return cast("CurrentRelease | None", _call("current", [_path(root)], {}))
 
 
 def rollback(

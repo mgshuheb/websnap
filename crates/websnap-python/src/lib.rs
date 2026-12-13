@@ -91,6 +91,10 @@ fn job(op: &str, args: Vec<Option<String>>) -> PyResult<Job> {
             let root = args.next().flatten().ok_or_else(|| PyTypeError::new_err("sync() needs `root`"))?;
             Box::new(move |o| websnap_ops::sync(&src, s.as_deref(), &root, o))
         }
+        "current" => {
+            let root = req("root")?;
+            Box::new(move |o| websnap_ops::current(&root, o))
+        }
         "rollback" => {
             let root = req("root")?;
             let s = args.next().flatten();

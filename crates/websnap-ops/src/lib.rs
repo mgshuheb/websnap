@@ -232,7 +232,7 @@ pub fn import_bundle(file: &str, o: &Options) -> Result<Value> {
 }
 
 /// Sends a snapshot to a release root (directory or `ssh://host/path`) or a
-/// bucket (`s3://`, `gs://`, `azure://`), transferring only missing content.
+/// bucket (`s3://`, `gs://`, `azure://`, `file://`), transferring only missing content.
 /// Options: `activate` (release roots), `name`, `retry`.
 pub fn push(snapshot: &str, destination: &str, o: &Options) -> Result<Value> {
     let store = o.store(Access::Shared)?;
@@ -308,7 +308,7 @@ pub fn pull(source: &str, snapshot: Option<&str>, o: &Options) -> Result<Value> 
 pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Result<Value> {
     let (b, key, expected, name) = bucket_source(source, snapshot, o, "syncing")?.ok_or_else(|| {
         Error::InvalidArgument(
-            "sync follows a bucket (s3://, gs://, azure://) or a descriptor URL (https://.../refs/NAME.snap.json)"
+            "sync follows a bucket (s3://, gs://, azure://, file://) or a descriptor URL (https://.../refs/NAME.snap.json)"
                 .into(),
         )
     })?;
@@ -337,6 +337,16 @@ pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Re
         store.gc(GcOptions { dry_run: false, keep_last: Some(keep) })?;
     }
     Ok(to_value(&u))
+}
+
+/// The active release of a local release root: `{snapshot, dir, previous}`,
+/// or null when nothing has been activated. `dir` is the directory to load.
+pub fn current(root: &str, _: &Options) -> Result<Value> {
+    let rr = ReleaseRoot::new(root);
+    Ok(match rr.current()? {
+        None => Value::Null,
+        Some(id) => json!({"snapshot": id, "dir": rr.release_dir(&id), "previous": rr.previous_release()?}),
+    })
 }
 
 /// Makes a retained snapshot (default: the previously active one) the

@@ -3,7 +3,6 @@ mod common;
 use std::io::Write;
 
 use common::*;
-#[cfg(unix)]
 use websnap_core::deploy::ReleaseRoot;
 use websnap_core::protocol::{Conn, Hello, Message, WireObject};
 use websnap_core::sync::{self, ReceiveOptions};
@@ -193,7 +192,6 @@ fn signature_policy_is_enforced_by_receiver() {
     sync::push_local(&src, &dst, &m.snapshot_id(), &opts, false).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn activation_and_rollback() {
     let t = TempDir::new("deploy");
@@ -215,14 +213,14 @@ fn activation_and_rollback() {
     assert!(r.activated);
     assert_eq!(root.current().unwrap(), Some(m1.snapshot_id()));
     sync::push_local(&src, &dst, &m2.snapshot_id(), &opts, true).unwrap();
-    assert_eq!(scan_id(&t.join("site/current")), m2.snapshot_id());
+    assert_eq!(scan_id(&root.current_dir().unwrap().unwrap()), m2.snapshot_id());
 
     // Rolling back reuses the materialized release; nothing is transferred.
     let prev = root.previous(&dst).unwrap().unwrap();
     assert_eq!(prev, m1.snapshot_id());
     let a = root.activate(&dst, &prev, false).unwrap();
     assert!(!a.materialized);
-    assert_eq!(scan_id(&t.join("site/current")), m1.snapshot_id());
+    assert_eq!(scan_id(&root.current_dir().unwrap().unwrap()), m1.snapshot_id());
     // A tampered release is not activated silently.
     std::fs::write(root.release_dir(&m2.snapshot_id()).join("index.html"), b"defaced").unwrap();
     assert!(root.activate(&dst, &m2.snapshot_id(), false).is_err());
@@ -381,7 +379,7 @@ fn activation_recycles_the_oldest_release_and_distrusts_its_contents() {
     }
     assert_eq!(r.recycled, Some(ids[0]));
     assert!(r.written_bytes < dst.get_manifest(&dst.get_descriptor(&ids[3]).unwrap().manifest).unwrap().stats().bytes);
-    assert_eq!(scan_id(&t.join("site/current")), ids[3]);
+    assert_eq!(scan_id(&root.current_dir().unwrap().unwrap()), ids[3]);
     assert_eq!(std::fs::read(outside.join("secret")).unwrap(), b"keep me");
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2, "nothing written through the planted symlink");
     assert_eq!(releases().len(), 3);
@@ -405,10 +403,9 @@ fn activation_recycles_the_oldest_release_and_distrusts_its_contents() {
     let r = root.activate(&dst, &ids[4], false).unwrap();
     assert!(r.recycled.is_none());
     assert_eq!(releases(), vec![ids[4].to_hex()]);
-    assert_eq!(scan_id(&t.join("site/current")), ids[4]);
+    assert_eq!(scan_id(&root.current_dir().unwrap().unwrap()), ids[4]);
 }
 
-#[cfg(unix)]
 #[test]
 fn activation_builds_the_release_while_objects_arrive() {
     let t = TempDir::new("streamed");
@@ -451,7 +448,7 @@ fn activation_builds_the_release_while_objects_arrive() {
     assert_eq!(root.current().unwrap(), None);
     let r = sync::push_local(&src, &dst, &big.snapshot_id(), &opts, true).unwrap();
     assert!(r.activated && r.reused_bytes > 0);
-    assert_eq!(scan_id(&t.join("site/current")), big.snapshot_id());
+    assert_eq!(scan_id(&root.current_dir().unwrap().unwrap()), big.snapshot_id());
 
     // With two releases kept, later activations recycle the older one while
     // the transfer runs.
@@ -459,7 +456,7 @@ fn activation_builds_the_release_while_objects_arrive() {
         sample_app(&t.join(&format!("v{v}")), v);
         let (m, _) = create_snapshot(&src, &t.join(&format!("v{v}")), &PackOptions::default()).unwrap();
         sync::push_local(&src, &dst, &m.snapshot_id(), &opts, true).unwrap();
-        assert_eq!(scan_id(&t.join("site/current")), m.snapshot_id());
+        assert_eq!(scan_id(&root.current_dir().unwrap().unwrap()), m.snapshot_id());
         let n = std::fs::read_dir(t.join("site/releases"))
             .unwrap()
             .filter(|e| !e.as_ref().unwrap().file_name().to_string_lossy().starts_with('.'))
@@ -470,7 +467,6 @@ fn activation_builds_the_release_while_objects_arrive() {
     assert!(dst.verify_all(false).unwrap().corrupt.is_empty());
 }
 
-#[cfg(unix)]
 #[test]
 fn previous_link_names_the_replaced_release_and_is_never_recycled() {
     let t = TempDir::new("previous");

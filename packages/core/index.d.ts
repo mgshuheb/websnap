@@ -224,6 +224,14 @@ export interface ActivateResult {
   elapsedMs: number
 }
 
+export interface CurrentRelease {
+  snapshot: Id
+  /** The release directory. */
+  dir: string
+  /** The release `current` replaced, if any. */
+  previous: Id | null
+}
+
 export interface RollbackOptions extends StoreOptions {
   /** Release directories to keep, the current one included. Default 3. */
   keepReleases?: number
@@ -286,14 +294,20 @@ export declare function diff(oldSnapshot: string, newSnapshot: string, options?:
 export declare function exportBundle(snapshot: string, output: string, options?: ExportOptions): Promise<ExportResult>
 /** Imports a `.snap` or `.snap.delta` bundle, verifying every object. */
 export declare function importBundle(file: string, options?: StoreOptions & TrustOptions): Promise<ImportResult>
-/** Sends a snapshot to a release root (a local directory or `ssh://host/path`) or a bucket (`s3://`, `gs://`, `azure://`). */
+/** Sends a snapshot to a release root (a local directory or `ssh://host/path`) or a bucket (`s3://`, `gs://`, `azure://`, `file://`). */
 export declare function push(snapshot: string, destination: string, options?: PushOptions): Promise<TransferResult>
-/** Fetches a snapshot from a release root, a bucket (`s3://`, `gs://`, `azure://` with a reference name), a descriptor URL (`https://.../refs/NAME.snap.json`) or a published bundle (`https://.../app.snap`). */
+/** Fetches a snapshot from a release root, a bucket (`s3://`, `gs://`, `azure://`, `file://` with a reference name), a descriptor URL (`https://.../refs/NAME.snap.json`) or a published bundle (`https://.../app.snap`). */
 export declare function pull(source: string, snapshot?: string | null, options?: PullOptions): Promise<TransferResult>
 /** Brings the release root `root` to the snapshot a bucket reference (or descriptor URL) names, fetching only what it lacks and activating it atomically. */
 export declare function sync(source: string, snapshot: string | null | undefined, root: string, options?: SyncOptions): Promise<SyncResult>
 /** Activates a retained release of a local release root; by default the previous one. */
 export declare function rollback(root: string, snapshot?: string | null, options?: RollbackOptions): Promise<ActivateResult>
+/**
+ * The active release of a local release root, or `null` before the first
+ * activation. Load the application or site from `dir`: on Windows, `current`
+ * is a pointer file rather than a link.
+ */
+export declare function current(root: string, options?: StoreOptions): Promise<CurrentRelease | null>
 /** Names a retained snapshot. */
 export declare function tag(name: string, snapshot: string, options?: StoreOptions): Promise<{ name: string; snapshot: Id }>
 /** Lists snapshot history and references. */

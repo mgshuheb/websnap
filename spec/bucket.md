@@ -3,7 +3,9 @@
 Status: draft for v0.1. A *bucket* is any key-value object store that can
 serve keys over HTTPS: S3 and S3-compatible stores (Cloudflare R2, Google
 Cloud Storage through its XML API, MinIO), Azure Blob Storage, or a static
-directory behind a web server or CDN. A bucket holds snapshots as
+directory behind a web server or CDN. The reference implementation also
+writes the same layout to a local directory named `file:///absolute/path`,
+for upload with other tools. A bucket holds snapshots as
 individually addressed objects, so a publisher uploads only objects the
 bucket lacks and a reader downloads only objects it lacks. No WebSnap server
 runs next to the bucket.

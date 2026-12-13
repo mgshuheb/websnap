@@ -297,6 +297,12 @@ pub fn rollback(
     run(options, progress, cancel, move |o| websnap_ops::rollback(&root, snapshot.as_deref(), o))
 }
 
+/// The active release of a local release root, or null.
+#[napi(ts_return_type = "Promise<CurrentRelease | null>")]
+pub fn current(root: String, options: Option<Value>) -> AsyncTask<Work> {
+    run(options, None, None, move |o| websnap_ops::current(&root, o))
+}
+
 /// Names a retained snapshot.
 #[napi(ts_return_type = "Promise<{ name: string; snapshot: string }>")]
 pub fn tag(

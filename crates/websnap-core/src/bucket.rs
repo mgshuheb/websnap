@@ -10,6 +10,8 @@
 //! - `gs://bucket/prefix`: Google Cloud Storage through its S3-compatible
 //!   XML API, with HMAC keys in the same variables.
 //! - `azure://account/container/prefix`: Azure Blob Storage with a SAS token.
+//! - `file:///path`: a local directory, for example one to upload to a
+//!   static host or CDN afterwards.
 //! - `https://host/prefix/refs/<name>.snap.json`: read-only, any web server.
 
 use std::borrow::Cow;
@@ -41,7 +43,7 @@ pub enum Mutability {
 }
 
 /// A key-value store holding a bucket layout.
-pub trait Bucket: Sync {
+pub trait Bucket: Send + Sync {
     /// Reads `key`, or `None` if it does not exist. Fails if the object is
     /// larger than `limit` bytes.
     fn get(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>>;
@@ -53,7 +55,7 @@ pub trait Bucket: Sync {
 
 /// Whether `location` names a bucket that can be published to.
 pub fn is_bucket(location: &str) -> bool {
-    ["s3://", "gs://", "azure://"].iter().any(|p| location.starts_with(p))
+    ["s3://", "gs://", "azure://", "file://"].iter().any(|p| location.starts_with(p))
 }
 
 /// Whether `location` is the HTTPS URL of a bucket descriptor.
@@ -62,7 +64,8 @@ pub fn is_descriptor_url(location: &str) -> bool {
         && location.split(['?', '#']).next().is_some_and(|p| p.ends_with(".snap.json"))
 }
 
-/// Opens a bucket named by an `s3://`, `gs://` or `azure://` location.
+/// Opens a bucket named by an `s3://`, `gs://`, `azure://` or `file://`
+/// location.
 pub fn open(location: &str, http: &HttpOptions) -> Result<Box<dyn Bucket>> {
     if let Some(rest) = location.strip_prefix("s3://") {
         Ok(Box::new(S3Bucket::new(rest, None, http)?))
@@ -70,9 +73,26 @@ pub fn open(location: &str, http: &HttpOptions) -> Result<Box<dyn Bucket>> {
         Ok(Box::new(S3Bucket::new(rest, Some("https://storage.googleapis.com"), http)?))
     } else if let Some(rest) = location.strip_prefix("azure://") {
         Ok(Box::new(AzureBucket::new(rest, http)?))
+    } else if location.starts_with("file://") {
+        Ok(Box::new(DirBucket::new(file_url_path(location)?)))
     } else {
-        Err(Error::InvalidArgument(format!("{location} is not an s3://, gs:// or azure:// location")))
+        Err(Error::InvalidArgument(format!("{location} is not an s3://, gs://, azure:// or file:// location")))
     }
+}
+
+/// The local directory a `file://` location names. Only absolute paths on
+/// this machine are accepted (`file:///srv/bucket`, `file:///C:/bucket`).
+fn file_url_path(location: &str) -> Result<PathBuf> {
+    let bad = || {
+        Error::InvalidArgument(format!(
+            "{location}: a file:// location is an absolute local path, such as file:///srv/updates"
+        ))
+    };
+    let url = url::Url::parse(location).map_err(|_| bad())?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(bad());
+    }
+    url.to_file_path().map_err(|()| bad())
 }
 
 /// Opens the bucket a descriptor URL belongs to and returns the
@@ -655,7 +675,7 @@ impl Bucket for HttpBucket {
 
     fn put(&self, _: &str, _: &[u8], _: &str, _: Mutability) -> Result<()> {
         Err(Error::Unsupported(format!(
-            "{} is read-only over plain HTTP; publish with s3://, gs:// or azure://",
+            "{} is read-only over plain HTTP; publish with s3://, gs://, azure:// or file://",
             self.display
         )))
     }
@@ -731,6 +751,14 @@ mod tests {
         assert!(split_location("b/a b").is_err());
         assert!(is_bucket("s3://b") && is_bucket("gs://b/p") && is_bucket("azure://a/c"));
         assert!(!is_bucket("https://x/y.snap"));
+        assert!(is_bucket("file:///srv/b"));
+        #[cfg(unix)]
+        assert_eq!(file_url_path("file:///srv/my%20bucket").unwrap(), Path::new("/srv/my bucket"));
+        #[cfg(windows)]
+        assert_eq!(file_url_path("file:///C:/updates").unwrap(), Path::new("C:\\updates"));
+        for bad in ["file://host/srv/b", "file://relative", "file:///srv/b?x=1"] {
+            assert!(file_url_path(bad).is_err(), "{bad}");
+        }
         assert!(is_descriptor_url("https://cdn.example.com/app/refs/main.snap.json?sig=1"));
         assert!(!is_descriptor_url("https://cdn.example.com/app.snap"));
     }

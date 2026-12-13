@@ -61,7 +61,8 @@ websnap push web ssh://deploy@host/srv/app --activate
 The destination needs `websnap` on its `PATH` (or set
 `WEBSNAP_REMOTE_COMMAND`). It keeps a content store and one directory per
 release under `/srv/app`, and `/srv/app/current` points at the active one
-(`/srv/app/previous` at the one it replaced).
+(`/srv/app/previous` at the one it replaced). `websnap current --root
+/srv/app` prints both.
 After the next build, `push` sends only new content:
 
 ```sh
@@ -119,10 +120,10 @@ websnap restore <snapshot> --output ./app
 | Integrity | BLAKE3 identities, verification on every read, corruption detection and repair, atomic publication |
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
-| Activation | atomic switch of a `current` link, instant rollback, server-side hooks before and after the switch |
+| Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, all with cancellation and progress |
-| Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, any HTTPS server |
-| Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection |
+| Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, signed update channels for desktop apps |
+| Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
 
 ## Examples
 
@@ -333,6 +334,9 @@ websnap push production s3://releases/shop
 websnap push production gs://releases/shop
 AZURE_STORAGE_SAS_TOKEN=... websnap push production azure://account/releases/shop
 
+# A local or mounted directory in the same layout, to upload with any tool.
+websnap push production file:///srv/out/shop
+
 # Pull on a server, with the signature required.
 websnap pull s3://releases/shop production --trusted-key release.pub
 websnap pull https://cdn.example.com/shop/refs/production.snap.json --trusted-key release.pub
@@ -453,6 +457,82 @@ websnap sync s3://releases/shop production --root /srv/shop --hooks /etc/websnap
   option of `sync` and `rollback`.
 - Activating the release that is already current runs no hooks.
 
+### Desktop apps (Electron, Tauri)
+
+An installed app can follow a signed channel for the content it loads: its
+web UI, plugins or models. Each installation keeps a release root in its
+data directory and downloads only the objects it lacks, so a release that
+changes a few files costs a few files. Releases are verified, built beside
+the running one and activated atomically for the next start. The app binary
+itself is still updated by its normal updater.
+
+Publish with a signing key, to a bucket or to a directory you upload to any
+static host:
+
+```sh
+websnap pack dist --name stable --sign release.key
+websnap push stable s3://updates/app            # or file:///srv/out/app, then upload
+```
+
+In Electron's main process, with `@websnap/electron`:
+
+```js
+const { app, net, protocol, BrowserWindow } = require('electron')
+const path = require('node:path')
+const { createUpdater, createAssetHandler } = require('@websnap/electron')
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }])
+
+const updater = createUpdater({
+  source: 'https://updates.example.com/app/refs/stable.snap.json',
+  root: path.join(app.getPath('userData'), 'content'),
+  trustedKeys: ['ed25519:...'],
+})
+
+app.whenReady().then(async () => {
+  // Chosen once per process: the shipped content until the first update.
+  const dir = await updater.contentDir(path.join(__dirname, 'dist'))
+  protocol.handle('app', createAssetHandler({ dir: () => dir, net }))
+  new BrowserWindow().loadURL('app://ui/index.html')
+
+  const { restartRequired } = await updater.update()
+  if (restartRequired) {
+    // Offer a restart, or let the next launch pick the release up.
+  }
+})
+```
+
+`update` activates at most one release per process and refuses unsigned
+or foreign-signed releases; `check` reads only the signed descriptor, and
+`rollback` returns to the previous release. Package the native module
+outside the asar archive (`asarUnpack: ["**/*.node"]` in electron-builder).
+
+In a Tauri app, or any Rust application, use `websnap_core::channel` (the
+`http` feature, on by default):
+
+```rust
+use websnap_core::channel::{resolve_asset, Channel};
+use websnap_core::sign::TrustPolicy;
+
+let trust = TrustPolicy::from_specs(&["ed25519:...".into()], true)?;
+let channel = Channel::open(
+    "https://updates.example.com/app/refs/stable.snap.json",
+    None,
+    app_data_dir.join("content"),
+    trust,
+)?;
+let dir = channel.current()?.map(|r| r.dir).unwrap_or(bundled_dir);
+// In a custom protocol handler: never serves files outside `dir`.
+let file = resolve_asset(&dir, request.uri().path());
+// In the background; it applies from the next start.
+std::thread::spawn(move || channel.update());
+```
+
+`resolve_asset` percent-decodes the path, maps `/` to `index.html` and
+refuses `..`, backslashes, drive letters and anything that is not a regular
+file inside the release. The same channel API serves Capacitor and other
+shells that load a directory of web content.
+
 ## Performance
 
 Measured on a 4-core Linux machine with a synthetic 1 GB web release
@@ -486,7 +566,7 @@ the whole release (1.3–2.7 s for 1 GB here). Cold distribution is within
 |---|---|---|---|---|---|
 | Linux x86-64, ARM64 (glibc) | yes | yes | yes | yes | yes |
 | macOS x86-64, ARM64 | yes | yes | yes | yes | yes |
-| Windows x86-64 | yes | yes | yes | yes | no; use `restore --replace` |
+| Windows x86-64 | yes | yes | yes | yes | yes, with pointer files |
 
 Snapshots record regular files, directories, relative symbolic links within
 the artifact and the executable bit. Ownership, timestamps, extended

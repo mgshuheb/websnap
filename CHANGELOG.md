@@ -24,12 +24,14 @@ First release.
 - Atomic reconstruction through a verified staging directory; detection of
   path collisions on case-insensitive filesystems.
 - Release roots with atomic activation, reuse of unchanged files from the
-  active release, and rollback (POSIX systems). The three most recently
+  active release, and rollback. The three most recently
   activated release directories are kept; activation recycles the oldest,
   rewriting only files that differ after hashing every kept file. Pushes
   with activation build the release while objects arrive. A `previous`
   link names the release `current` replaced, so a web server can still
-  serve files that pages from it request during a switch.
+  serve files that pages from it request during a switch. On Windows,
+  `current` and `previous` are small pointer files replaced by an atomic
+  rename instead of symbolic links.
 - Ed25519 signing and trust policies.
 - Cooperative cancellation and progress reporting.
 
@@ -44,6 +46,8 @@ First release.
   pushed and pulled snapshots.
 - Retrieval of published bundles over HTTPS with coalesced, parallel range
   requests, fetching only missing objects.
+- `file:///absolute/path` names a bucket in a local or mounted directory, for
+  publishing update channels to a file share or for tests.
 
 ### Interfaces
 
@@ -105,6 +109,17 @@ First release.
   error kind, `hook` (exit status 9). The SDKs, the Ansible modules and the
   `follow` role (`websnap_follow_hooks`) accept hooks too. Snapshots still
   carry no commands.
+- Update channels for desktop applications: `websnap_core::channel::Channel`
+  (for Tauri and other Rust applications) and `@websnap/electron` follow a
+  signed reference, install only missing content into a release root in the
+  application's data directory, activate it for the next start and roll back.
+  Channels refuse unsigned releases. `resolveAsset` and `resolve_asset` map
+  request paths to files inside a release for custom protocols, refusing
+  traversal; `createAssetHandler` serves a release through
+  `protocol.handle`.
+- `websnap current --root DIR` and the SDK functions `current` (Node.js,
+  Python) and `Client.Current` (Go) report the active release of a release
+  root and its directory.
 - After a push with `--activate`, results report the release that was
   current before (`previous`, protocol `Result` key 3).
 - Container image (`linux/amd64`, `linux/arm64`) with the `websnap-ci`
@@ -140,7 +155,10 @@ First release.
 
 ### Compatibility
 
-- Atomic activation of release roots is not available on Windows; use
-  `websnap restore --replace` there.
+- On Windows, release roots use pointer files rather than symbolic links, so
+  a web server pointed at `current` must read the pointer (or use
+  `websnap current`) to find the release directory. An old release
+  directory that a running program still uses is left in place and removed
+  by a later activation.
 - Ownership, timestamps, extended attributes, ACLs, hard links, device files
   and sockets are not represented in snapshots.

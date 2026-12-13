@@ -9,6 +9,8 @@
 pub mod bucket;
 pub mod bundle;
 pub mod cbor;
+#[cfg(feature = "http")]
+pub mod channel;
 pub mod chunk;
 pub mod codec;
 pub mod control;

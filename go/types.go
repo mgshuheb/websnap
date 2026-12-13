@@ -161,6 +161,14 @@ type TransferResult struct {
 	ElapsedMs uint64  `json:"elapsed_ms"`
 }
 
+// CurrentRelease is the active release of a release root.
+type CurrentRelease struct {
+	Snapshot string `json:"snapshot"`
+	// Dir is the release directory to load or serve.
+	Dir      string  `json:"dir"`
+	Previous *string `json:"previous"`
+}
+
 // ActivateResult describes an activation.
 type ActivateResult struct {
 	Snapshot string  `json:"snapshot"`

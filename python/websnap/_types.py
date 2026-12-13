@@ -132,6 +132,13 @@ class TransferResult(TypedDict):
     elapsed_ms: int
 
 
+class CurrentRelease(TypedDict):
+    snapshot: Id
+    dir: str
+    """The release directory: load the application or site from here."""
+    previous: Optional[Id]
+
+
 class ActivateResult(TypedDict):
     snapshot: Id
     previous: Optional[Id]

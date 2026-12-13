@@ -58,6 +58,7 @@ const ops = {
   pull: 2,
   sync: 3,
   rollback: 2,
+  current: 1,
   tag: 2,
   history: 0,
   gc: 0,

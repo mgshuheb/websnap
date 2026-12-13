@@ -138,7 +138,7 @@ enum Command {
     /// Send a snapshot to a release root (local directory or ssh://host/path)
     Push {
         snapshot: String,
-        /// Release root (directory, ssh://host/path) or bucket (s3://, gs://, azure://)
+        /// Release root (directory, ssh://host/path) or bucket (s3://, gs://, azure://, file://)
         destination: String,
         /// Publish it as the destination's current release (release roots only)
         #[arg(long)]
@@ -151,7 +151,7 @@ enum Command {
         allow_http: bool,
     },
     /// Fetch a snapshot into the store from a release root (local or
-    /// ssh://), a bucket (s3://, gs://, azure:// or https://.../refs/NAME.snap.json)
+    /// ssh://), a bucket (s3://, gs://, azure://, file:// or https://.../refs/NAME.snap.json)
     /// or a published bundle (https://.../app.snap)
     Pull {
         source: String,
@@ -176,6 +176,14 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         hooks: Option<PathBuf>,
     },
+    /// Show the active release of a release root and its directory
+    ///
+    /// On Windows `current` is a pointer file rather than a symbolic link;
+    /// this prints the directory to load on every platform.
+    Current {
+        #[arg(long, value_name = "DIR")]
+        root: PathBuf,
+    },
     /// Keep a release root at the snapshot a bucket reference names
     ///
     /// Fetches only the objects the release root's store lacks, activates the
@@ -183,7 +191,7 @@ enum Command {
     /// --every, keeps checking the reference and activates each new snapshot;
     /// it stops cleanly on SIGTERM or Ctrl-C.
     Sync {
-        /// Bucket (s3://, gs://, azure://) or descriptor URL (https://.../refs/NAME.snap.json)
+        /// Bucket (s3://, gs://, azure://, file://) or descriptor URL (https://.../refs/NAME.snap.json)
         source: String,
         /// For a bucket, the reference name or snapshot identity to follow; for a URL, an identity the snapshot must match
         snapshot: Option<String>,
@@ -866,6 +874,23 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 ]
             });
         }
+        Command::Current { root } => {
+            let rr = ReleaseRoot::new(&root);
+            match rr.current()? {
+                None => out.emit(json!(null), || vec![("Active", "none".to_string())]),
+                Some(id) => {
+                    let dir = rr.release_dir(&id);
+                    let previous = rr.previous_release()?;
+                    out.emit(json!({"snapshot": id, "dir": dir, "previous": previous}), || {
+                        vec![
+                            ("Active", id.to_string()),
+                            ("Directory", dir.display().to_string()),
+                            ("Previous", previous.map(|p| p.to_string()).unwrap_or_else(|| "none".into())),
+                        ]
+                    })
+                }
+            }
+        }
         Command::Sync { source, snapshot, root, every, dry_run, keep_releases, hooks, trust, allow_http } => {
             let mode = match (every, dry_run) {
                 (_, true) => SyncMode::DryRun,
@@ -1037,7 +1062,7 @@ fn run_sync(
         (b, key, snapshot, name)
     } else {
         return Err(Error::InvalidArgument(
-            "sync follows a bucket (s3://, gs://, azure://) or a descriptor URL (https://.../refs/NAME.snap.json)"
+            "sync follows a bucket (s3://, gs://, azure://, file://) or a descriptor URL (https://.../refs/NAME.snap.json)"
                 .into(),
         ));
     };

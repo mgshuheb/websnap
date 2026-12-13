@@ -209,18 +209,11 @@ test('real SDK packs an SSR build and pushes it to a release root', async (t) =>
   })
   const store = path.join(dir, '.store')
   const dest = path.join(dir, 'releases')
-  // Atomic activation needs POSIX symlinks; Windows refuses it, so push
-  // without it there and check the files by restoring the snapshot.
-  const activate = process.platform !== 'win32'
-  const r = await frameworks.packFramework(dir, { store, name: 'web', push: dest, activate })
+  const r = await frameworks.packFramework(dir, { store, name: 'web', push: dest, activate: true })
   assert.match(r.snapshot, /^b3:[0-9a-f]{64}$/)
-  assert.equal(r.pushed.activated, activate)
-  let current = path.join(dest, 'current')
-  if (!activate) {
-    await assert.rejects(ws.push(r.snapshot, dest, { store, activate: true }), { code: 'WEBSNAP_UNSUPPORTED' })
-    current = path.join(dir, 'restored')
-    await ws.restore(r.snapshot, current, { store })
-  }
+  assert.equal(r.pushed.activated, true)
+  // `current` is a symlink on POSIX systems and a pointer file on Windows.
+  const current = (await ws.current(dest)).dir
   assert.equal(fs.readFileSync(path.join(current, 'handler.js'), 'utf8'), 'export {}')
   assert.ok(fs.existsSync(path.join(current, 'package-lock.json')))
   const desc = await ws.inspect(r.snapshot, { store })

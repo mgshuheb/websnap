@@ -9,6 +9,10 @@
 //!
 //! Activation replaces the `current` symlink with a rename, which POSIX
 //! guarantees is atomic: readers see either the old or the new release.
+//! On Windows, where creating symbolic links needs a privilege, `current`
+//! and `previous` are small files holding the line `releases/<hex>`,
+//! replaced the same way; applications find the release with
+//! [`ReleaseRoot::current_dir`].
 //! `previous` is updated first, so a web server can fall back to it for
 //! files referenced by pages served just before the switch; the release it
 //! names is never recycled or removed.
@@ -132,18 +136,40 @@ impl ReleaseRoot {
         self.read_link("current")
     }
 
+    /// The directory of the currently active release, if any: what an
+    /// application or server should load. Works on every platform.
+    pub fn current_dir(&self) -> Result<Option<PathBuf>> {
+        Ok(self.current()?.map(|id| self.release_dir(&id)))
+    }
+
     /// The snapshot the `previous` link names: the release that was current
     /// before the current one was activated.
     pub fn previous_release(&self) -> Result<Option<ObjectId>> {
         self.read_link("previous")
     }
 
+    #[cfg(unix)]
     fn read_link(&self, name: &str) -> Result<Option<ObjectId>> {
         let link = self.root.join(name);
         match fs::read_link(&link) {
             Ok(t) => Ok(t.file_name().and_then(|n| n.to_str()).and_then(ObjectId::from_hex)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(Error::io("read link", &link)(e)),
+        }
+    }
+
+    /// Reads a pointer file written by [`ReleaseRoot::set_link`].
+    #[cfg(not(unix))]
+    fn read_link(&self, name: &str) -> Result<Option<ObjectId>> {
+        let link = self.root.join(name);
+        match fs::read(&link) {
+            Ok(b) if b.len() <= 256 => {
+                let line = String::from_utf8_lossy(&b);
+                Ok(line.trim().rsplit(['/', '\\']).next().and_then(ObjectId::from_hex))
+            }
+            Ok(_) => Err(Error::Conflict(format!("{} is not a release pointer", link.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::io("read", &link)(e)),
         }
     }
 
@@ -399,9 +425,18 @@ impl ReleaseRoot {
         let excess = dirs.len().saturating_sub(self.keep);
         let mut removed = Vec::new();
         for d in dirs.into_iter().filter(|d| d != current && Some(*d) != previous).take(excess) {
-            let p = self.release_dir(&d);
-            fs::remove_dir_all(&p).map_err(Error::io("remove", &p))?;
-            removed.push(d);
+            // The switch has happened. The directory is first renamed out of
+            // the way, so a removal that fails part way never leaves a
+            // partial release under its name. One that can't be moved now
+            // (on Windows, one a running program still uses) is removed by a
+            // later activation; leftovers of a failed removal go with stale
+            // staging directories.
+            let doomed = self.root.join("releases").join(format!("{STAGING_PREFIX}old-{}", d.to_hex()));
+            let _ = fs::remove_dir_all(&doomed);
+            if fs::rename(self.release_dir(&d), &doomed).is_ok() {
+                let _ = fs::remove_dir_all(&doomed);
+                removed.push(d);
+            }
         }
         Ok(removed)
     }
@@ -430,7 +465,6 @@ impl ReleaseRoot {
 
     /// Makes `snapshot` current. `replaced`, the release that was current,
     /// becomes `previous` first, unless only one release is kept.
-    #[cfg(unix)]
     fn switch(&self, snapshot: &ObjectId, replaced: Option<ObjectId>) -> Result<()> {
         match replaced {
             Some(old) if old == *snapshot => {}
@@ -447,27 +481,31 @@ impl ReleaseRoot {
         self.set_link("current", snapshot)
     }
 
-    /// Atomically points the link `name` at a release directory.
-    #[cfg(unix)]
+    /// Atomically points the link `name` at a release directory: a
+    /// symbolic link on Unix, a pointer file elsewhere.
     fn set_link(&self, name: &str, snapshot: &ObjectId) -> Result<()> {
         let mut rnd = [0u8; 6];
         getrandom::fill(&mut rnd).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
         let tmp = self.root.join(format!(".{name}-{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-        let target = Path::new("releases").join(snapshot.to_hex());
-        std::os::unix::fs::symlink(&target, &tmp).map_err(Error::io("create symlink", &tmp))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(Path::new("releases").join(snapshot.to_hex()), &tmp)
+            .map_err(Error::io("create symlink", &tmp))?;
+        #[cfg(not(unix))]
+        {
+            use std::io::Write;
+            let mut f = fs::File::create_new(&tmp).map_err(Error::io("create", &tmp))?;
+            f.write_all(format!("releases/{}\n", snapshot.to_hex()).as_bytes()).and_then(|()| f.sync_all()).map_err(
+                |e| {
+                    let _ = fs::remove_file(&tmp);
+                    Error::io("write", &tmp)(e)
+                },
+            )?;
+        }
         let link = self.root.join(name);
         fs::rename(&tmp, &link).map_err(|e| {
             let _ = fs::remove_file(&tmp);
             Error::io("activate", &link)(e)
         })?;
         crate::store::sync_dir(&self.root)
-    }
-
-    #[cfg(not(unix))]
-    fn switch(&self, _: &ObjectId, _: Option<ObjectId>) -> Result<()> {
-        Err(Error::Unsupported(
-            "atomic release activation requires POSIX symlink semantics; use `websnap restore --replace` on Windows"
-                .into(),
-        ))
     }
 }

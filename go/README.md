@@ -52,6 +52,7 @@ _, err = ws.Rollback(ctx, "/srv/shop", "", nil) // back to the previous release
 | `Push`, `Pull` | Transfer to and from release roots (`ssh://` or directories), buckets and HTTPS |
 | `Sync`, `Follow` | Bring a release root to a bucket reference, once or continuously |
 | `Rollback` | Activate the previous (or a named) release |
+| `Current` | The active release of a release root and its directory, or nil |
 | `Tag`, `Pin`, `Unpin`, `Remove`, `History`, `GC` | Manage the content store |
 | `GenerateKey`, `PublicKey`, `Sign` | Ed25519 signing keys and signatures |
 
