@@ -296,3 +296,38 @@ test('deploy publishes to a hosting platform, uploading only what it lacks', asy
     server.close()
   }
 })
+
+test('distribute publishes to a bucket and reports each node', { skip: process.platform === 'win32' }, async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const a = await ws.pack(src, { store })
+  const fleet = path.join(root, 'fleet.toml')
+  fs.writeFileSync(
+    fleet,
+    '[fleet]\nname = "web"\n\n[distribution]\nroot = "/srv/app"\nretries = 0\n\n' +
+      '[[nodes]]\nname = "node-1"\naddress = "127.0.0.1:8418"\n\n' +
+      '[[nodes]]\nname = "node-2"\naddress = "127.0.0.1:8419"\n',
+  )
+  const bucket = 'file://' + path.join(root, 'bucket')
+  // No host is reachable: an SSH command that always fails.
+  const saved = process.env.WEBSNAP_SSH
+  process.env.WEBSNAP_SSH = 'false'
+  try {
+    const r = await ws.distribute(a.snapshot, fleet, { store, origin: bucket, direct: true })
+    assert.equal(r.snapshot, a.snapshot)
+    assert.equal(r.fleet, 'web')
+    assert.equal(r.mesh, false)
+    assert.equal(r.nodes, 2)
+    assert.equal(r.failed, 2)
+    assert.deepEqual(r.nodeResults.map((n) => n.name).sort(), ['node-1', 'node-2'])
+    assert.ok(r.nodeResults.every((n) => !n.ok && n.role === 'direct' && typeof n.error === 'string'))
+    // The snapshot was published to the bucket first.
+    assert.ok(fs.existsSync(path.join(root, 'bucket', 'snapshots', a.snapshot.slice(3) + '.snap.json')))
+    await assert.rejects(ws.distribute(a.snapshot, fleet, { store }), { code: 'WEBSNAP_INVALID_INPUT' })
+  } finally {
+    if (saved === undefined) delete process.env.WEBSNAP_SSH
+    else process.env.WEBSNAP_SSH = saved
+  }
+})

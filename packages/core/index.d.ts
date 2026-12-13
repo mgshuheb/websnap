@@ -233,6 +233,64 @@ export interface PullOptions extends StoreOptions, TrustOptions {
   allowHttp?: boolean
 }
 
+export interface DistributeOptions extends StoreOptions {
+  /**
+   * A bucket to publish the snapshot to and have nodes sync from. Without
+   * it, this machine serves the snapshot as the fleet's `[origin]` node,
+   * with `credentials`, until every node is done.
+   */
+  origin?: string
+  /** This machine's mesh credentials directory (ca.pem, node.pem, node.key), as the `[origin]` node. */
+  credentials?: string
+  /** Address to serve on as the `[origin]` node. Default: its address in the fleet file. */
+  listen?: string
+  /** Every node syncs from the source alone, without the mesh. */
+  direct?: boolean
+  /** Nodes updated at once. Default: the fleet file's `parallel`. */
+  parallel?: number
+  /** Allow a plain `http://` bucket (local development only). */
+  allowHttp?: boolean
+}
+
+export interface DistributeNodeResult {
+  name: string
+  region?: string | null
+  /** `seed`, `peer` or `direct`. */
+  role: string
+  ok: boolean
+  error?: string | null
+  attempts: number
+  elapsedMs: number
+  changed: boolean
+  /** Bytes the node received from the source (bucket or origin node). */
+  originBytes: number
+  /** Bytes the node received from other nodes. */
+  peerBytes: number
+  /** Of `peerBytes`, those from nodes in another region. */
+  crossRegionBytes: number
+  reusedBytes: number
+  reassigned: number
+  verificationFailures: number
+}
+
+export interface DistributeResult {
+  snapshot: string
+  fleet: string
+  mesh: boolean
+  nodes: number
+  completed: number
+  failed: number
+  seeds: string[]
+  originBytes: number
+  peerBytes: number
+  crossRegionBytes: number
+  reusedBytes: number
+  reassigned: number
+  verificationFailures: number
+  elapsedMs: number
+  nodeResults: DistributeNodeResult[]
+}
+
 export interface TransferResult {
   snapshot: Id
   artifactBytes: number
@@ -391,6 +449,14 @@ export declare function deploy(snapshot: string, destination: string, options?: 
 export declare function pull(source: string, snapshot?: string | null, options?: PullOptions): Promise<TransferResult>
 /** Brings the release root `root` to the snapshot a bucket reference (or descriptor URL) names, fetching only what it lacks and activating it atomically. */
 export declare function sync(source: string, snapshot: string | null | undefined, root: string, options?: SyncOptions): Promise<SyncResult>
+/**
+ * Updates every node of a fleet file (TOML) to a snapshot from the store,
+ * running `websnap sync` on each over SSH (`WEBSNAP_SSH`, `WEBSNAP_REMOTE_COMMAND`).
+ * Through the mesh, a few seeds fetch from the source and the other nodes
+ * mostly from each other; each node must run `websnap mesh serve`.
+ * Resolves to the report also when nodes failed: check `failed`.
+ */
+export declare function distribute(snapshot: string, fleet: string, options?: DistributeOptions): Promise<DistributeResult>
 /** Activates a retained release of a local release root; by default the previous one. */
 export declare function rollback(root: string, snapshot?: string | null, options?: RollbackOptions): Promise<ActivateResult>
 /**

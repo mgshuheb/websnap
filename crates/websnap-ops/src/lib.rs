@@ -433,6 +433,46 @@ pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Re
     Ok(to_value(&u))
 }
 
+/// Updates every node of the fleet file `fleet` to `snapshot` from the
+/// store, running `websnap sync` on each over SSH, through the mesh unless
+/// `direct`. Options: `origin` (a bucket to publish to and sync from;
+/// otherwise this machine serves as the fleet's `[origin]` node with the
+/// `credentials` directory, on `listen`), `direct`, `parallel`,
+/// `allow_http`. Resolves to the report, also when nodes failed (`failed`).
+pub fn distribute(snapshot: &str, fleet: &str, o: &Options) -> Result<Value> {
+    use websnap_core::mesh::fleet::{self, Deploy, Fleet};
+    let mut f = Fleet::load(Path::new(fleet))?;
+    if o.bool("direct", false)? {
+        f.distribution.mesh = false;
+    }
+    if let Some(p) = o.u64("parallel")? {
+        f.distribution.parallel = (p as usize).max(1);
+    }
+    let dir = o.str("store")?.map(PathBuf::from).unwrap_or_else(remote::default_store_dir);
+    let sopts = o.store_options()?;
+    let open = || Store::open_with(&dir, Access::Shared, sopts.clone());
+    let id = open()?.resolve(snapshot)?;
+    let http = o.http()?;
+    let origin = o.str("origin")?;
+    let listen = o.str("listen")?;
+    let creds;
+    let how = match &origin {
+        Some(location) => Deploy::Bucket { location, http: &http },
+        None => {
+            let c = o.str("credentials")?.ok_or_else(|| {
+                Error::InvalidArgument(
+                    "pass `origin` (a bucket), or `credentials` to serve as the [origin] node".into(),
+                )
+            })?;
+            creds = websnap_core::mesh::tls::Credentials::load(c)?;
+            Deploy::OriginNode { credentials: &creds, listen: listen.as_deref() }
+        }
+    };
+    let runner = fleet::ssh_runner(websnap_core::ssh::SshOptions::default());
+    let r = fleet::distribute_snapshot(&f, &open, &id, how, &runner, &o.control, &|_| {})?;
+    Ok(to_value(&r))
+}
+
 /// The active release of a local release root: `{snapshot, dir, previous}`,
 /// or null when nothing has been activated. `dir` is the directory to load.
 pub fn current(root: &str, _: &Options) -> Result<Value> {

@@ -297,6 +297,19 @@ pub fn sync(
     run(options, progress, cancel, move |o| websnap_ops::sync(&source, snapshot.as_deref(), &root, o))
 }
 
+/// Updates every node of a fleet to a snapshot over SSH, through the mesh
+/// unless `direct`.
+#[napi(ts_return_type = "Promise<DistributeResult>")]
+pub fn distribute(
+    snapshot: String,
+    fleet: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    run(options, progress, cancel, move |o| websnap_ops::distribute(&snapshot, &fleet, o))
+}
+
 /// Makes a retained snapshot (default: the previously active one) the
 /// current release of a local release root.
 #[napi(ts_return_type = "Promise<ActivateResult>")]

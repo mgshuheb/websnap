@@ -58,6 +58,7 @@ const ops = {
   deploy: 2,
   pull: 2,
   sync: 3,
+  distribute: 2,
   rollback: 2,
   current: 1,
   tag: 2,

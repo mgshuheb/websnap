@@ -14,6 +14,7 @@ export const {
   deploy,
   pull,
   sync,
+  distribute,
   rollback,
   current,
   tag,
