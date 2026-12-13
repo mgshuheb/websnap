@@ -64,6 +64,15 @@ peer as untrusted input. In particular:
   long withholding a newer root keeps a receiver on revoked keys. Root keys
   should be kept offline. This borrows from The Update Framework but is not
   TUF: there are no delegations and no snapshot or timestamp roles.
+- **LAN peers.** `--peer` servers (`websnap share`) are asked only for
+  content-addressed objects and manifests; references, descriptors and
+  trust roots come from the origin. Everything a peer returns is checked
+  against its identity before use, then verified again on import, so a
+  hostile peer can withhold content but not substitute it. Plain HTTP is
+  accepted only for private, loopback and link-local addresses and `.local`
+  names. Peers see which objects are requested and never receive the
+  origin's credentials. `share` serves nothing else, accepts at most 64
+  connections, and locks the store only while answering a request.
 - **No embedded execution.** Snapshots carry no hooks or commands. Runtime
   metadata recorded by integrations is informational and is never executed.
 - **Activation hooks.** Commands run around activation come only from a

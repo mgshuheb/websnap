@@ -82,6 +82,16 @@ Over plain HTTPS the bucket's base URL is the descriptor URL without its
 `refs/…` or `snapshots/…` suffix, so a bucket served by any web server can be
 read with only the descriptor's URL.
 
+## Peers
+
+A receiver that holds a snapshot may serve the content-addressed keys of
+its store, `objects/…` and `manifests/…`, over HTTP, encoded as above, to
+other receivers. It MUST NOT serve `refs/`, `snapshots/` or `roots/` keys.
+A receiver reading through peers reads every other key from the bucket,
+checks each object a peer returns against the identity in its key, and
+falls back to the next peer, then the bucket, on a miss, an error or a
+mismatch. Peer credentials are never the bucket's.
+
 ## Deletion
 
 Version 1 defines no garbage collection for buckets. Objects are never

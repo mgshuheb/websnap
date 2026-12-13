@@ -48,6 +48,12 @@ First release.
 - `sync` quarantines a release whose activation hooks failed and skips it
   until the reference moves (`--retry-quarantined` to try again); `--every`
   reports a repeated failure once.
+- `.snap.delta` bundles carry the manifest as a delta against a base
+  manifest when that is smaller (57,878 bytes instead of 1,531,093 for a
+  one-file change to a 24,782-file release).
+- `websnap share` serves a store's content to other machines, and `--peer`
+  on `pull` and `sync` fetches content-addressed objects from them before
+  the bucket, verifying everything they return.
 - `WEBSNAP_BUCKET_CONCURRENCY` sets the number of parallel bucket requests.
 - Cooperative cancellation and progress reporting.
 

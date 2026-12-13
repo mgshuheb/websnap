@@ -433,6 +433,27 @@ stolen key. It borrows root rotation and thresholds from The Update
 Framework but is not TUF: there are no delegations and no separate snapshot
 or timestamp roles.
 
+#### Fetching from nearby machines
+
+A machine that already holds a release can serve its store to others on the
+same network, so a fleet fetches each object from the bucket once:
+
+```sh
+websnap share --root /srv/shop --listen 10.0.0.5:8417     # on a machine that synced
+websnap sync s3://releases/shop production --root /srv/shop \
+  --peer http://10.0.0.5:8417 --peer http://10.0.0.6:8417  # on the others
+```
+
+`share` serves content-addressed objects and manifests only, read-only;
+references and descriptors always come from the bucket, after the usual
+signature and release checks. Each object a peer returns is checked against
+its identity before use, and a missing, wrong or unreachable peer falls
+back to the next one and then to the bucket, so a peer can slow a receiver
+down but not change what it installs. Peers on private, loopback and
+link-local addresses may use plain `http://`; others need `https://`.
+Bucket credentials are never sent to peers, and peers learn which objects
+a receiver asks for. Peers are listed explicitly; there is no discovery.
+
 Transfers make up to 16 requests at a time; `WEBSNAP_BUCKET_CONCURRENCY`
 (1 to 64) changes that, for example under a provider's rate limit.
 
