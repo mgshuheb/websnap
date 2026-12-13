@@ -49,8 +49,9 @@ from source (this needs a Rust toolchain):
 pip install "websnap @ git+https://github.com/mgshuheb/websnap.git#subdirectory=python"
 ```
 
-The Go package drives the CLI and needs nothing else:
-`go get github.com/mgshuheb/websnap/go@main`.
+The Go package and the Ruby gem drive the CLI and need nothing else:
+`go get github.com/mgshuheb/websnap/go@main`, or in a Gemfile,
+`gem "websnap", git: "https://github.com/mgshuheb/websnap", glob: "ruby/websnap.gemspec"`.
 
 ## Quick start
 
@@ -123,7 +124,7 @@ websnap restore <snapshot> --output ./app
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
 | Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch |
-| Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, all with cancellation and progress |
+| Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, Ruby gem, all with cancellation and progress |
 | Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments, signed update channels for desktop apps |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
 
@@ -188,6 +189,24 @@ The package runs the `websnap` binary with argument lists and decodes its JSON
 output into typed results. It needs no cgo. Cancelling the context stops the
 command cleanly, and errors match sentinels such as `websnap.ErrIntegrity`
 with `errors.Is`. See [`go/`](go/README.md).
+
+### Ruby
+
+```ruby
+ws = Websnap::Client.new # websnap on PATH
+snap = ws.pack("dist", name: "web", signing_key: "release.key")
+ws.push("web", "s3://releases/shop")
+
+# On a server: follow the reference until the token is cancelled.
+stop = Websnap::Cancellation.new
+ws.follow("s3://releases/shop", "web", root: "/srv/shop", every: 30, cancel: stop,
+          trusted_keys: ["ed25519:..."], require_signature: true) { |r| puts "serving #{r[:snapshot]}" }
+```
+
+The gem is pure Ruby: it runs the `websnap` binary with argument lists and
+returns its JSON output as Hashes. A `Websnap::Cancellation` or `timeout:`
+stops a command cleanly, and errors are `Websnap::Error` subclasses such as
+`IntegrityError` and `AuthenticationError`. See [`ruby/`](ruby/README.md).
 
 ### Vite
 
@@ -502,8 +521,8 @@ websnap push web netlify://my-site.netlify.app --preview --branch feature-x
   and `_redirects` are sent with the deployment; Pages Functions
   (`_worker.js`, `_routes.json`) are refused and stay with Wrangler.
 - Symbolic links are published as the files they point to.
-- The SDKs expose this as `deploy` (Node.js and Python) and `Client.Deploy`
-  (Go), and the GitHub Action takes a hosting platform as its
+- The SDKs expose this as `deploy` (Node.js, Python and Ruby) and
+  `Client.Deploy` (Go), and the GitHub Action takes a hosting platform as its
   `destination`, with a `preview` input.
 
 ### Kubernetes
@@ -608,8 +627,8 @@ websnap sync s3://releases/shop production --root /srv/shop --hooks /etc/websnap
   with `WEBSNAP_ROLLBACK_FROM` set, and fails the command. `ignore` prints a
   warning and goes on.
 - A failed hook exits with status 9. A push reports it as an error of kind
-  `hook`, which the SDKs raise as `HookError` (Python), `ErrHook` (Go) and
-  `WEBSNAP_HOOK` (Node.js). They also take the hooks file as the `hooks`
+  `hook`, which the SDKs raise as `HookError` (Python), `Websnap::HookError`
+  (Ruby), `ErrHook` (Go) and `WEBSNAP_HOOK` (Node.js). They also take the hooks file as the `hooks`
   option of `sync` and `rollback`.
 - Activating the release that is already current runs no hooks.
 - `sync` quarantines a release whose hooks failed (`state/quarantine.json`
@@ -738,11 +757,11 @@ but needed 1.5 GiB of memory to produce, and zsync and casync moved
 
 ## Supported platforms
 
-| Platform | CLI | Node.js SDK | Python (3.9+) | Go (1.22+) | Atomic release activation |
-|---|---|---|---|---|---|
-| Linux x86-64, ARM64 (glibc) | yes | yes | yes | yes | yes |
-| macOS x86-64, ARM64 | yes | yes | yes | yes | yes |
-| Windows x86-64 | yes | yes | yes | yes | yes, with pointer files |
+| Platform | CLI | Node.js SDK | Python (3.9+) | Go (1.22+) | Ruby (3.1+) | Atomic release activation |
+|---|---|---|---|---|---|---|
+| Linux x86-64, ARM64 (glibc) | yes | yes | yes | yes | yes | yes |
+| macOS x86-64, ARM64 | yes | yes | yes | yes | yes | yes |
+| Windows x86-64 | yes | yes | yes | yes | yes | yes, with pointer files |
 
 Snapshots record regular files, directories, relative symbolic links within
 the artifact and the executable bit. Ownership, timestamps, extended

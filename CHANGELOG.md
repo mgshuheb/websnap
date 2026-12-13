@@ -117,6 +117,11 @@ First release.
   with no cgo. Errors match `ErrIntegrity`, `ErrNotFound` and the other
   kinds with `errors.Is`. Context cancellation stops commands cleanly, and
   `Follow` keeps a release root at a bucket reference.
+- Ruby gem `websnap` (`ruby/`, Ruby 3.1+): pure Ruby over the CLI, with no
+  dependencies beyond the standard library. Results are Hashes, failures
+  raise `Websnap::Error` subclasses per kind, and every method takes a
+  cancellation token and a timeout. CI tests it on Linux, macOS and Windows.
+  It is not published to RubyGems; Bundler installs it from the repository.
 - Every command stops cleanly on SIGINT or SIGTERM, exiting with status 130
   and leaving stores, outputs and release roots as they were; a second signal
   exits at once.
@@ -149,14 +154,14 @@ First release.
   their runtimes on Linux against signed releases.
 - Publishing to Netlify (`netlify://SITE`), Vercel (`vercel://[TEAM/]PROJECT`)
   and Cloudflare Pages (`cloudflare-pages://ACCOUNT_ID/PROJECT`) with
-  `websnap push`, `deploy` (Node.js, Python) and `Client.Deploy` (Go). Each
+  `websnap push`, `deploy` (Node.js, Python, Ruby) and `Client.Deploy` (Go). Each
   platform's content digests are computed from the verified snapshot and
   only the files it lacks are uploaded; the command waits until the
   deployment is live. `--preview` and `--branch` create preview deployments.
   API tokens come from `NETLIFY_AUTH_TOKEN`, `VERCEL_TOKEN` and
   `CLOUDFLARE_API_TOKEN`. The GitHub Action gains a `preview` input.
 - `websnap current --root DIR` and the SDK functions `current` (Node.js,
-  Python) and `Client.Current` (Go) report the active release of a release
+  Python, Ruby) and `Client.Current` (Go) report the active release of a release
   root and its directory.
 - After a push with `--activate`, results report the release that was
   current before (`previous`, protocol `Result` key 3).

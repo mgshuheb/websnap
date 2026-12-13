@@ -349,7 +349,7 @@
     <div class="head">
       <span class="label">Integrations</span>
       <h2 class="h1">Keep your build. Add a step.</h2>
-      <p class="muted">A CLI with JSON output; Rust, Node.js, Python and Go SDKs; plugins for Vite, webpack, Rspack and Next.js; presets for Astro, SvelteKit, Nuxt, React Router and Angular; and recipes for GitHub Actions and six other CI systems.</p>
+      <p class="muted">A CLI with JSON output; Rust, Node.js, Python, Go and Ruby SDKs; plugins for Vite, webpack, Rspack and Next.js; presets for Astro, SvelteKit, Nuxt, React Router and Angular; and recipes for GitHub Actions and six other CI systems.</p>
     </div>
     <div class="tabs" role="tablist" aria-label="Integration examples">
       <button role="tab" id="t-vite" aria-controls="p-vite" aria-selected="true">Vite</button>
@@ -397,7 +397,7 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</
     <div class="grid g3" style="margin-top:16px">
       <div class="card"><h3>Build tools</h3><p><a href="integrations.html#vite">Vite</a>, <a href="integrations.html#webpack">webpack and Rspack</a>, <a href="integrations.html#nextjs">Next.js</a>, <a href="integrations.html#adapters">any prebuilt Node.js app</a></p></div>
       <div class="card"><h3>Frameworks</h3><p><a href="integrations.html#frameworks">Astro, SvelteKit, Nuxt, React Router, Angular</a></p></div>
-      <div class="card"><h3>Languages</h3><p><a href="integrations.html#cli">CLI</a>, Rust, <a href="integrations.html#node">Node.js</a>, <a href="integrations.html#python">Python</a>, <a href="integrations.html#go">Go</a></p></div>
+      <div class="card"><h3>Languages</h3><p><a href="integrations.html#cli">CLI</a>, Rust, <a href="integrations.html#node">Node.js</a>, <a href="integrations.html#python">Python</a>, <a href="integrations.html#go">Go</a>, <a href="integrations.html#ruby">Ruby</a></p></div>
       <div class="card"><h3>Servers and storage</h3><p><a href="integrations.html#cli">SSH</a>, <a href="integrations.html#storage">S3, R2, MinIO, Google Cloud Storage, Azure, any HTTPS server</a>, <a href="integrations.html#oci">OCI registries</a>, <a href="integrations.html#peers">nearby machines</a></p></div>
       <div class="card"><h3>Static hosting</h3><p><a href="integrations.html#hosting">Netlify, Vercel, Cloudflare Pages</a></p></div>
       <div class="card"><h3>Operations</h3><p><a href="integrations.html#kubernetes">Kubernetes (Helm)</a>, <a href="integrations.html#ansible">Ansible</a>, <a href="integrations.html#ci-systems">container image</a>, <a href="integrations.html#hooks">activation hooks</a></p></div>
@@ -425,7 +425,7 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</
           <tr><td data-l="Target">Servers over SSH, local release roots</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Acceptance scenarios; signed pushes between containers</td></tr>
           <tr><td data-l="Target">S3, Cloudflare R2, MinIO, Azure Blob Storage, any HTTPS server</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against the moto and Azurite emulators and a local web server, not the hosted services</td></tr>
           <tr><td data-l="Target">Kubernetes (Helm), Ansible, container image, GitHub Action</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">A kind cluster, systemd hosts and an example app in CI</td></tr>
-          <tr><td data-l="Target">Node.js, Python and Go SDKs; Vite, webpack, Rspack, Next.js, prebuilt Node.js apps</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">SDK suites on Linux, macOS and Windows; Vite and Next.js apps built and served in Chromium; an example API started and checked</td></tr>
+          <tr><td data-l="Target">Node.js, Python, Go and Ruby SDKs; Vite, webpack, Rspack, Next.js, prebuilt Node.js apps</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">SDK suites on Linux, macOS and Windows; Vite and Next.js apps built and served in Chromium; an example API started and checked</td></tr>
           <tr><td data-l="Target">GitLab CI, Bitbucket Pipelines, CircleCI, Jenkins, Azure Pipelines, Buildkite</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">The image and its <code>websnap-ci</code> helper in CI; the recipes are not run on those systems</td></tr>
           <tr><td data-l="Target">Netlify, Vercel, Cloudflare Pages</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against mock servers of their public APIs only</td></tr>
           <tr><td data-l="Target">Google Cloud Storage</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">The S3-compatible XML API with HMAC keys or an OAuth access token, against stand-ins; not run against GCS</td></tr>

@@ -27,9 +27,9 @@
   <div class="wrap">
     <span class="label">Integrations</span>
     <h1 class="display">Keep your build. Add a step.</h1>
-    <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js, Python or Go SDK, or one of the integrations below. The <a href="#compatibility">compatibility tables</a> list every target, the versions CI tests and how.</p>
+    <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js, Python, Go or Ruby SDK, or one of the integrations below. The <a href="#compatibility">compatibility tables</a> list every target, the versions CI tests and how.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#compatibility">Compatibility</a><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#hosting">Netlify, Vercel, Pages</a><a href="#storage">Object storage</a><a href="#oci">OCI registries</a><a href="#peers">Nearby machines</a><a href="#actions">GitHub Actions</a><a href="#ci-systems">Other CI systems</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#compatibility">Compatibility</a><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#ruby">Ruby</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#hosting">Netlify, Vercel, Pages</a><a href="#storage">Object storage</a><a href="#oci">OCI registries</a><a href="#peers">Nearby machines</a><a href="#actions">GitHub Actions</a><a href="#ci-systems">Other CI systems</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -45,9 +45,9 @@
       <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
       <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
       <tbody>
-        <tr><td data-l="Target">Linux x86_64 and arm64 (glibc)</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite, CLI acceptance scenarios and the Node.js SDK suite on both; Python and Go suites on x86_64</td></tr>
-        <tr><td data-l="Target">macOS on Intel and Apple silicon</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite and the Node.js SDK suite on both; Python and Go suites on Apple silicon</td></tr>
-        <tr><td data-l="Target">Windows x86_64</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite, Node.js, Python and Go suites; release roots switch a pointer file instead of a link</td></tr>
+        <tr><td data-l="Target">Linux x86_64 and arm64 (glibc)</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go, Ruby</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite, CLI acceptance scenarios and the Node.js SDK suite on both; Python, Go and Ruby suites on x86_64</td></tr>
+        <tr><td data-l="Target">macOS on Intel and Apple silicon</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go, Ruby</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite and the Node.js SDK suite on both; Python, Go and Ruby suites on Apple silicon</td></tr>
+        <tr><td data-l="Target">Windows x86_64</td><td data-l="Use">CLI, Rust crate, Node.js, Python, Go, Ruby</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite, Node.js, Python, Go and Ruby suites; release roots switch a pointer file instead of a link</td></tr>
       </tbody>
     </table></div>
     <h3 class="h2" style="margin-top:40px">Languages</h3>
@@ -60,6 +60,7 @@
         <tr><td data-l="Target">Node.js: <code>@websnap/core</code></td><td data-l="Use">Node.js 18+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">SDK suite on every platform; install test from the packed tarball</td></tr>
         <tr><td data-l="Target">Python: <code>websnap</code></td><td data-l="Use">Python 3.9+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">pytest, mypy and ruff on Linux, macOS and Windows, and on 3.9</td></tr>
         <tr><td data-l="Target">Go: <code>github.com/mgshuheb/websnap/go</code></td><td data-l="Use">Go 1.22+, drives the CLI</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested"><code>go test -race</code> on Linux, macOS and Windows</td></tr>
+        <tr><td data-l="Target">Ruby: <code>websnap</code> gem</td><td data-l="Use">Ruby 3.1+, drives the CLI; installed from the repository with Bundler</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Minitest suite on Linux, macOS and Windows, and on 3.1; the gem is built</td></tr>
       </tbody>
     </table></div>
     <h3 class="h2" style="margin-top:40px">Build tools</h3>
@@ -227,6 +228,27 @@ _, err = ws.Push(ctx, "web", "s3://releases/shop", nil)
 <span class="c">// on each server</span>
 err = ws.Follow(ctx, "s3://releases/shop", "web", "/srv/shop",
     30*time.Second, opts, onChange)</pre></div>
+  </div>
+</section>
+
+<section class="band" id="ruby">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Ruby</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">require "websnap"</code></h2>
+      <p>Pure Ruby over the <code>websnap</code> binary, for Ruby 3.1 and later, with no dependencies beyond the standard library. Commands run with argument lists, never a shell. A <code>Websnap::Cancellation</code> or a <code>timeout:</code> stops a command at its next checkpoint, leaving everything as it was.</p>
+      <p>Results are Hashes with symbol keys. Errors are <code>Websnap::Error</code> subclasses such as <code>IntegrityError</code>, <code>AuthenticationError</code> and <code>NotFoundError</code>, each with a stable <code>kind</code>. Until the gem is on RubyGems, Bundler installs it from the repository.</p>
+    </div>
+    <div class="code"><span class="cap">deploy.rb</span><pre>require "websnap"
+
+ws = Websnap::Client.new
+ws.pack("dist", name: "web", signing_key: "release.key")
+ws.push("web", "s3://releases/shop")
+
+<span class="c"># on each server</span>
+r = ws.sync("s3://releases/shop", "web", root: "/srv/shop",
+            trusted_keys: ["ed25519:..."], require_signature: true)
+puts r[:changed], r[:snapshot]</pre></div>
   </div>
 </section>
 
