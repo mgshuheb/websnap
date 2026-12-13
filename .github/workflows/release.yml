@@ -114,7 +114,12 @@ jobs:
           merge-multiple: true
       - name: Source archive, npm tarballs, SBOM and checksums
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          # A manual run from a branch has no tag; Helm needs a semantic version.
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "websnap-cli") | .version')"
+          fi
           git archive --format=tar.gz --prefix="websnap-$version/" -o "dist/websnap-$version-source.tar.gz" HEAD
           npm ci --no-audit --no-fund --ignore-scripts
           cp dist/binding.js dist/binding.d.ts packages/core/
