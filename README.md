@@ -378,10 +378,16 @@ accepted sequence per bucket and channel is kept in the store
 start, and update channels always require one. With `--expires`, publish
 again before it runs out: the same snapshot gets the next sequence number.
 
+Publish from a machine that reads the bucket itself, not through a CDN
+cache: the next sequence number comes from the reference it reads.
+
 This guards against rollback, freeze and channel substitution with a single
 signing key. It is not The Update Framework: there are no separate roles,
 signature thresholds or delegations, and keys are rotated by changing the
 trusted keys.
+
+Transfers make up to 16 requests at a time; `WEBSNAP_BUCKET_CONCURRENCY`
+(1 to 64) changes that, for example under a provider's rate limit.
 
 The bucket layout is specified in [spec/bucket.md](spec/bucket.md).
 Objects are uploaded with `Cache-Control` set: content is immutable and

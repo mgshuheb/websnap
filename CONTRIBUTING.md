@@ -13,6 +13,10 @@ cargo build --workspace
 cargo test --workspace            # unit, integration and format-vector tests
 tests/acceptance.sh target/debug/websnap
 
+# Seeded fault-injection simulation of a publisher and receivers sharing a
+# failing bucket; a failure prints the seed to replay with WEBSNAP_SIM_SEED.
+WEBSNAP_SIM_SEEDS=200 WEBSNAP_SIM_STEPS=120 cargo test --release -p websnap-core --test simulation
+
 npm ci
 npm run build -w @websnap/core    # native Node.js binding
 npm test -w @websnap/core

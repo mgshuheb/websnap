@@ -41,6 +41,7 @@ First release.
 - `sync` quarantines a release whose activation hooks failed and skips it
   until the reference moves (`--retry-quarantined` to try again); `--every`
   reports a repeated failure once.
+- `WEBSNAP_BUCKET_CONCURRENCY` sets the number of parallel bucket requests.
 - Cooperative cancellation and progress reporting.
 
 ### Distribution
@@ -168,6 +169,14 @@ First release.
   and restored with parallel chunk reads.
 - zstd contexts are reused per thread; small blobs are compressed once.
 - Fewer system calls per stored object.
+
+### Testing
+
+- A seeded fault-injection simulation: a publisher and three receivers share
+  a bucket that fails reads and writes, corrupts, truncates and drops
+  objects, serves stale references and interrupts transfers. After every
+  step a receiver is on a verified release or unchanged and never goes back;
+  once faults stop, all converge. Failures print the seed to replay.
 
 ### Compatibility
 

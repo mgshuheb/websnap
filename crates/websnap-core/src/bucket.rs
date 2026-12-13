@@ -34,8 +34,19 @@ const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const MUTABLE: &str = "no-cache";
 const DESCRIPTOR_LIMIT: u64 = 1 << 20;
-/// Concurrent requests per transfer.
+/// Concurrent requests per transfer, unless `WEBSNAP_BUCKET_CONCURRENCY`
+/// (1 to 64) says otherwise.
 const CONCURRENCY: usize = 16;
+
+fn concurrency() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("WEBSNAP_BUCKET_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or(CONCURRENCY, |n| n.clamp(1, 64))
+    })
+}
 
 /// Whether a key may change after it is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,12 +190,12 @@ fn get_descriptor(bucket: &dyn Bucket, key: &str) -> Result<Option<Descriptor>> 
     bucket.get(key, DESCRIPTOR_LIMIT)?.map(|b| Descriptor::from_json(&b)).transpose()
 }
 
-/// Runs `f` over `items` on up to `CONCURRENCY` threads, stopping at the
+/// Runs `f` over `items` on up to `WEBSNAP_BUCKET_CONCURRENCY` (default 16) threads, stopping at the
 /// first error or cancellation.
 fn parallel<T: Sync>(store: &Store, items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
     let next = AtomicUsize::new(0);
     let failed: Mutex<Option<Error>> = Mutex::new(None);
-    let threads = CONCURRENCY.min(items.len());
+    let threads = concurrency().min(items.len());
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
