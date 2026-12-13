@@ -670,7 +670,7 @@ outside the asar archive (`asarUnpack: ["**/*.node"]` in electron-builder).
 `examples/desktop/electron` is a complete app; CI starts it repeatedly inside
 Electron (`e2e/electron.sh`) against a bucket that receives signed releases
 and checks what the window rendered after each start, a refused foreign-signed
-release and a rollback. It runs unpackaged; packaged builds are not tested.
+release and a rollback.
 
 In a Tauri app, or any Rust application, use `websnap_core::channel` (the
 `http` feature, on by default):
@@ -692,6 +692,11 @@ let file = resolve_asset(&dir, request.uri().path());
 // In the background; it applies from the next start.
 std::thread::spawn(move || channel.update());
 ```
+
+`examples/desktop/tauri` is a complete Tauri 2 app that serves its release
+through an `app://` protocol; CI runs it under WebKitGTK (`e2e/tauri.sh`)
+through the same sequence as the Electron app. Neither is tested as a
+packaged installer build.
 
 `resolve_asset` percent-decodes the path, maps `/` to `index.html` and
 refuses `..`, backslashes, drive letters and anything that is not a regular
