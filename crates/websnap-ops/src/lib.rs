@@ -134,6 +134,10 @@ impl Options {
         let given = !r.keys.is_empty() || r.expires_in.is_some() || !r.platforms.is_empty() || r.min_receiver.is_some();
         Ok(given.then_some(r))
     }
+    /// `bucket` with the `peers` option's peers in front of it.
+    fn with_peers(&self, bucket: Box<dyn bucket::Bucket>) -> Result<Box<dyn bucket::Bucket>> {
+        websnap_core::peer::with_peers(bucket, &self.strs("peers")?, self.bool("allow_http", false)?)
+    }
     fn http(&self) -> Result<HttpOptions> {
         Ok(HttpOptions::from_env(self.bool("allow_http", false)?))
     }
@@ -346,11 +350,13 @@ fn bucket_source(source: &str, snapshot: Option<&str>, o: &Options, what: &str) 
         })?;
         let key = bucket::descriptor_key(spec)?;
         let name = key.starts_with("refs/").then(|| spec.to_string());
-        Ok(Some((bucket::open(source, &o.http()?)?, key, None, name)))
+        Ok(Some((o.with_peers(bucket::open(source, &o.http()?)?)?, key, None, name)))
     } else if bucket::is_descriptor_url(source) {
         let (b, key) = bucket::open_descriptor_url(source, &o.http()?)?;
         let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json")).map(String::from);
-        Ok(Some((b, key, snapshot.map(String::from), name)))
+        Ok(Some((o.with_peers(b)?, key, snapshot.map(String::from), name)))
+    } else if !o.strs("peers")?.is_empty() {
+        Err(Error::InvalidArgument("`peers` applies to buckets and descriptor URLs".into()))
     } else {
         Ok(None)
     }

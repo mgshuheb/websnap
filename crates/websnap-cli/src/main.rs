@@ -191,6 +191,10 @@ enum Command {
         snapshot: Option<String>,
         #[command(flatten)]
         trust: TrustArgs,
+        /// Fetch content-addressed objects from this peer first (`websnap share`;
+        /// repeatable; buckets and descriptor URLs only). What peers return is verified
+        #[arg(long, value_name = "URL")]
+        peer: Vec<String>,
         /// Allow plain http:// URLs (local development only)
         #[arg(long)]
         allow_http: bool,
@@ -248,9 +252,26 @@ enum Command {
         retry_quarantined: bool,
         #[command(flatten)]
         trust: TrustArgs,
+        /// Fetch content-addressed objects from this peer first (`websnap share`;
+        /// repeatable; buckets and descriptor URLs only). What peers return is verified
+        #[arg(long, value_name = "URL")]
+        peer: Vec<String>,
         /// Allow plain http:// URLs (local development only)
         #[arg(long)]
         allow_http: bool,
+    },
+    /// Serve the store's content to other machines pulling the same releases
+    ///
+    /// Read-only, content-addressed objects and manifests only: receivers name
+    /// this server with --peer and verify everything it returns. References,
+    /// descriptors and keys are never served. Runs until SIGTERM or Ctrl-C.
+    Share {
+        /// Release root whose store to serve (default: the --store store)
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+        /// Address and port to listen on; use the LAN address to serve other machines
+        #[arg(long, value_name = "ADDR:PORT", default_value = "127.0.0.1:8417")]
+        listen: String,
     },
     /// Speak the transfer protocol on stdin/stdout (invoked by push and pull over SSH)
     Serve {
@@ -1122,7 +1143,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let r = with_retries(out, || transfer_push(g, &store, &id, &destination, &send))?;
             emit_sync(out, &r);
         }
-        Command::Pull { source, snapshot, trust, allow_http }
+        Command::Pull { source, snapshot, trust, peer, allow_http }
             if bucket::is_bucket(&source) || bucket::is_descriptor_url(&source) =>
         {
             let store = open_store(g, Access::Shared, true)?;
@@ -1139,13 +1160,17 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json")).map(String::from);
                 (b, key, snapshot, name)
             };
+            let source = websnap_core::peer::with_peers(source, &peer, allow_http)?;
             let policy = policy(&trust)?;
             let r = with_retries(out, || {
                 bucket::fetch(&store, source.as_ref(), &key, expected.as_deref(), name.as_deref(), &policy)
             })?;
             emit_sync(out, &r);
         }
-        Command::Pull { source, snapshot, trust, allow_http }
+        Command::Pull { peer, .. } if !peer.is_empty() => {
+            return Err(Error::InvalidArgument("--peer applies to buckets and descriptor URLs".into()));
+        }
+        Command::Pull { source, snapshot, trust, allow_http, .. }
             if source.starts_with("http://") || source.starts_with("https://") =>
         {
             let store = open_store(g, Access::Shared, true)?;
@@ -1218,6 +1243,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             hooks,
             retry_quarantined,
             trust,
+            peer,
             allow_http,
         } => {
             let mode = match (every, dry_run) {
@@ -1226,8 +1252,30 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 (None, false) => SyncMode::Once,
             };
             let hooks = load_hooks(hooks.as_deref())?;
-            let sync = SyncArgs { keep: keep_releases, hooks, retry_quarantined, allow_http };
+            let sync = SyncArgs { keep: keep_releases, hooks, retry_quarantined, allow_http, peers: peer };
             run_sync(g, out, &source, snapshot, &root, mode, sync, &trust)?;
+        }
+        Command::Share { root, listen } => {
+            let dir = match &root {
+                Some(r) => r.join("store"),
+                None => store_dir(g),
+            };
+            if !dir.join("objects").is_dir() {
+                return Err(Error::InvalidArgument(format!("{} is not a store", dir.display())));
+            }
+            let listener = std::net::TcpListener::bind(&listen)
+                .map_err(|e| Error::Transport(format!("cannot listen on {listen}: {e}")))?;
+            let addr = listener.local_addr().map_err(|e| Error::Transport(e.to_string()))?;
+            out.emit(json!({"listening": addr.to_string(), "store": dir}), || {
+                vec![("Serving", dir.display().to_string()), ("Peer URL", format!("http://{addr}"))]
+            });
+            let opts = store_opts(g, true);
+            let control = opts.control.clone();
+            let open = || Store::open_with(&dir, Access::Shared, opts.clone());
+            match websnap_core::peer::serve(&open, listener, &control) {
+                Err(e) if e.kind() == ErrorKind::Cancelled => {}
+                r => r?,
+            }
         }
         Command::Serve { root, trust, keep_releases, hooks } => {
             let hooks = load_hooks(hooks.as_deref())?;
@@ -1372,6 +1420,7 @@ struct SyncArgs {
     hooks: Option<std::sync::Arc<Hooks>>,
     retry_quarantined: bool,
     allow_http: bool,
+    peers: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1385,7 +1434,7 @@ fn run_sync(
     sync: SyncArgs,
     trust: &TrustArgs,
 ) -> Result<(), Error> {
-    let SyncArgs { keep, hooks, retry_quarantined, allow_http } = sync;
+    let SyncArgs { keep, hooks, retry_quarantined, allow_http, peers } = sync;
     let http = websnap_core::http::HttpOptions::from_env(allow_http);
     let (target, key, expected, name) = if bucket::is_bucket(source) {
         let spec = snapshot.ok_or_else(|| {
@@ -1404,6 +1453,7 @@ fn run_sync(
                 .into(),
         ));
     };
+    let target = websnap_core::peer::with_peers(target, &peers, allow_http)?;
     let check = &policy(trust)?;
     if let SyncMode::DryRun = mode {
         let rr = ReleaseRoot::new(root);

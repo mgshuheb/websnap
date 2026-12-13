@@ -465,3 +465,92 @@ fn trust_roots_thresholds_rotation_and_state() {
     bucket::publish(&publisher, &b, &m1.snapshot_id(), Some("stable"), &good).unwrap();
     assert!(seq(&t.join("bucket/refs/stable.snap.json")) > before);
 }
+
+#[test]
+fn peers_serve_verified_content_and_fall_back_to_the_origin() {
+    use websnap_core::peer::{PeerBucket, serve};
+    let t = TempDir::new("bucket-peers");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    write(&src, "assets/big.bin", &noise(2 << 20, 9));
+    let publisher = store_at(&t.join("publisher"));
+    let (m1, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    let origin_dir = t.join("bucket");
+    bucket::publish(&publisher, &DirBucket::new(&origin_dir), &m1.snapshot_id(), Some("main"), &Default::default())
+        .unwrap();
+
+    // A neighbour that already fetched the release shares its store.
+    let neighbour = t.join("neighbour");
+    bucket::fetch(
+        &store_at(&neighbour),
+        &DirBucket::new(&origin_dir),
+        "refs/main.snap.json",
+        None,
+        None,
+        &TrustPolicy::default(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let share = format!("http://{}", listener.local_addr().unwrap());
+    let control = websnap_core::control::Control::new();
+    let stop = control.clone();
+    let server = std::thread::spawn(move || {
+        let open =
+            || websnap_core::Store::open_with(&neighbour, websnap_core::store::Access::Shared, Default::default());
+        serve(&open, listener, &control)
+    });
+
+    // A peer that answers every request with the wrong bytes.
+    let liar = TcpListener::bind("127.0.0.1:0").unwrap();
+    let liar_url = format!("http://{}", liar.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for c in liar.incoming() {
+            let mut c = c.unwrap();
+            let mut line = String::new();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope");
+        }
+    });
+    // A peer nobody listens on.
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_url = format!("http://{}", dead.local_addr().unwrap());
+    drop(dead);
+
+    let peers = vec![dead_url, liar_url, share];
+    let b = PeerBucket::new(Box::new(DirBucket::new(&origin_dir)), &peers, false).unwrap();
+    let reader = store_at(&t.join("reader"));
+    let r = bucket::fetch(&reader, &b, "refs/main.snap.json", None, None, &TrustPolicy::default()).unwrap();
+    assert_eq!(r.snapshot, m1.snapshot_id());
+    assert!(b.peer_bytes() > 2 << 20, "{}", b.peer_bytes());
+    assert!(b.origin_bytes() < 4096, "only the descriptor comes from the origin: {}", b.origin_bytes());
+    restore(&reader, &m1, &t.join("out"), &RestoreOptions::default()).unwrap();
+    assert_eq!(scan_id(&t.join("out")), m1.snapshot_id());
+
+    // What the neighbour lacks comes from the origin.
+    write(&src, "assets/new.bin", &noise(1 << 20, 10));
+    let (m2, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    bucket::publish(&publisher, &DirBucket::new(&origin_dir), &m2.snapshot_id(), Some("main"), &Default::default())
+        .unwrap();
+    let b = PeerBucket::new(Box::new(DirBucket::new(&origin_dir)), &peers[2..], false).unwrap();
+    bucket::fetch(&reader, &b, "refs/main.snap.json", None, None, &TrustPolicy::default()).unwrap();
+    assert!(b.origin_bytes() > 1 << 20);
+    assert!(reader.has_snapshot(&m2.snapshot_id()));
+
+    // Peers serve no references.
+    assert!(ureq_get(&format!("{}/refs/main.snap.json", peers[2])).starts_with("HTTP/1.1 404"));
+    stop.cancel();
+    assert_eq!(server.join().unwrap().unwrap_err().kind(), ErrorKind::Cancelled);
+}
+
+fn ureq_get(url: &str) -> String {
+    let addr = url.trim_start_matches("http://").split('/').next().unwrap();
+    let path = &url[url.find(addr).unwrap() + addr.len()..];
+    let mut c = std::net::TcpStream::connect(addr).unwrap();
+    write!(c, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut c, &mut out).unwrap();
+    out
+}

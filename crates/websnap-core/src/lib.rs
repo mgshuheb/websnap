@@ -26,6 +26,8 @@ pub mod http;
 pub mod id;
 pub mod manifest;
 pub mod pack;
+#[cfg(feature = "http")]
+pub mod peer;
 pub mod protocol;
 pub mod release;
 pub mod remote;
