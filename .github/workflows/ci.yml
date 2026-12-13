@@ -171,7 +171,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh e2e/ansible.sh action/*.sh
+      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh e2e/ansible.sh e2e/rails.sh action/*.sh
       - name: Build the image
         run: docker build -t websnap:ci .
       - name: Signed pushes over SSH between containers
@@ -359,6 +359,27 @@ jobs:
           unformatted="$(gofmt -l .)"
           if [[ -n "$unformatted" ]]; then echo "gofmt: $unformatted"; exit 1; fi
           if [[ "$RUNNER_OS" == Windows ]]; then go test -count=1 -v ./...; else go test -count=1 -race -v ./...; fi
+
+
+  rails:
+    name: rails and capistrano
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '3.4'
+          bundler: '4.0.18'
+      - run: cargo build --release --locked -p websnap-cli
+      - name: OpenSSH server and Capistrano
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server
+          gem install --no-document capistrano -v 3.20.1
+      # Builds examples/rails, deploys it with cap over SSH, serves it with puma.
+      - run: e2e/rails.sh
 
   ruby:
     name: ruby ${{ matrix.ruby }} (${{ matrix.os }})

@@ -1,0 +1,6 @@
+require "capistrano/setup"
+
+# websnap replaces capistrano/deploy and the git plugin: it packs the built
+# application here and sends each server only what it lacks.
+require "websnap/capistrano"
+install_plugin Websnap::Capistrano

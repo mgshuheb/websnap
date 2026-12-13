@@ -38,3 +38,14 @@ examples/desktop/tauri/gen/
 
 # Ruby
 /ruby/*.gem
+/examples/rails/.bundle/
+/examples/rails/vendor/bundle/
+/examples/rails/public/assets/
+/examples/rails/log/*
+/examples/rails/tmp/*
+/examples/rails/storage/*
+!/examples/rails/log/.keep
+!/examples/rails/tmp/.keep
+!/examples/rails/storage/.keep
+/examples/rails/config/master.key
+/examples/rails/config/credentials.yml.enc
