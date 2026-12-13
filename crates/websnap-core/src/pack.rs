@@ -50,6 +50,8 @@ pub struct PackOptions {
     /// Patterns that override exclusions (including the defaults).
     pub include: Vec<String>,
     pub default_excludes: bool,
+    /// Exact relative paths left out, whatever the other options say.
+    pub skip: Vec<String>,
 }
 
 impl Default for PackOptions {
@@ -60,6 +62,7 @@ impl Default for PackOptions {
             exclude: Vec::new(),
             include: Vec::new(),
             default_excludes: true,
+            skip: Vec::new(),
         }
     }
 }
@@ -396,6 +399,9 @@ pub(crate) fn name_bytes(name: &std::ffi::OsStr, ctx: &Path) -> Result<Vec<u8>> 
 }
 
 fn is_excluded(rel: &str, opts: &PackOptions) -> bool {
+    if opts.skip.iter().any(|s| s == rel) {
+        return true;
+    }
     let matches = |p: &str| {
         if p.contains('/') {
             glob_match(p.trim_end_matches('/').as_bytes(), rel.as_bytes())

@@ -73,7 +73,24 @@ pub struct Hook {
 pub struct Hooks {
     pub before_activate: Vec<Hook>,
     pub after_activate: Vec<Hook>,
+    /// Paths linked into every release from `<root>/shared/`, so that what
+    /// the application writes there outlives the release.
+    pub shared: Vec<Shared>,
 }
+
+/// A path in each release that is a symbolic link to the same path under
+/// `<root>/shared/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shared {
+    /// Relative, `/`-separated, without `.` or `..` components.
+    pub path: String,
+    /// A directory, created under `shared/` when missing; otherwise a file,
+    /// which must exist there before activation.
+    pub dir: bool,
+}
+
+/// Shared paths a hooks file may name.
+const MAX_SHARED: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,6 +99,10 @@ struct FileHooks {
     before_activate: Vec<FileHook>,
     #[serde(default)]
     after_activate: Vec<FileHook>,
+    #[serde(default)]
+    shared_dirs: Vec<String>,
+    #[serde(default)]
+    shared_files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -175,14 +196,34 @@ impl Hooks {
         let all = |v: Vec<FileHook>, event: &str| -> Result<Vec<Hook>> {
             v.into_iter().enumerate().map(|(i, h)| convert(h, event, i)).collect()
         };
+        let shared = f
+            .shared_dirs
+            .into_iter()
+            .map(|path| (path, true))
+            .chain(f.shared_files.into_iter().map(|path| (path, false)))
+            .map(|(path, dir)| shared_path(&path).map(|()| Shared { path, dir }))
+            .collect::<Result<Vec<_>>>()?;
+        if shared.len() > MAX_SHARED {
+            return Err(Error::InvalidArgument(format!("at most {MAX_SHARED} shared paths")));
+        }
+        for (i, a) in shared.iter().enumerate() {
+            let inside = |b: &Shared| b.path == a.path || b.path.starts_with(&format!("{}/", a.path));
+            if let Some(b) = shared.iter().enumerate().find(|(j, b)| *j != i && inside(b)).map(|(_, b)| b) {
+                return Err(Error::InvalidArgument(format!(
+                    "shared path {:?} overlaps {:?}; name each path once and none inside another",
+                    a.path, b.path
+                )));
+            }
+        }
         Ok(Hooks {
             before_activate: all(f.before_activate, "before_activate")?,
             after_activate: all(f.after_activate, "after_activate")?,
+            shared,
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.before_activate.is_empty() && self.after_activate.is_empty()
+        self.before_activate.is_empty() && self.after_activate.is_empty() && self.shared.is_empty()
     }
 
     /// Runs the before-activation hooks; the first failure is returned.
@@ -216,17 +257,20 @@ impl Hook {
 
     fn run(&self, ev: &Event) -> Result<()> {
         let fail = |reason: String| Error::Hook(format!("{} hook `{}` {reason}", ev.name, self.name()));
+        // Hooks run in the root, so a relative root would name the wrong place.
+        let root = std::path::absolute(ev.root).map_err(Error::io("resolve", ev.root))?;
+        let release = std::path::absolute(ev.release).map_err(Error::io("resolve", ev.release))?;
         let mut cmd = Command::new(&self.command[0]);
         cmd.args(&self.command[1..])
-            .current_dir(ev.root)
+            .current_dir(&root)
             // Shells trust an inherited PWD that names the working directory,
             // so hooks see the root as given rather than with links resolved.
-            .env("PWD", ev.root)
+            .env("PWD", &root)
             .env("WEBSNAP_EVENT", ev.name)
-            .env("WEBSNAP_ROOT", ev.root)
+            .env("WEBSNAP_ROOT", &root)
             .env("WEBSNAP_SNAPSHOT", ev.snapshot.to_string())
             .env("WEBSNAP_PREVIOUS", ev.previous.map(|p| p.to_string()).unwrap_or_default())
-            .env("WEBSNAP_RELEASE", ev.release)
+            .env("WEBSNAP_RELEASE", &release)
             .stdin(Stdio::null())
             .stdout(stderr_stdio()?)
             .stderr(Stdio::inherit());
@@ -244,6 +288,21 @@ impl Hook {
             None => Err(fail(format!("timed out after {} s and was stopped", self.timeout.as_secs()))),
         }
     }
+}
+
+/// Checks a shared path: relative, `/`-separated, plain components only.
+fn shared_path(p: &str) -> Result<()> {
+    let bad = |reason: &str| Err(Error::InvalidArgument(format!("shared path {p:?}: {reason}")));
+    if p.is_empty() || p.len() > 1024 {
+        return bad("must be between 1 and 1024 bytes");
+    }
+    if p.starts_with('/') || p.contains('\\') || p.contains('\0') || p.contains(':') {
+        return bad("must be a relative path with / separators");
+    }
+    if p.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+        return bad("must not contain empty, . or .. components");
+    }
+    Ok(())
 }
 
 /// Waits for `child` up to `timeout`. On timeout the hook's process group is
@@ -334,9 +393,23 @@ mod tests {
             "[[before_activate]]\ncommand = [\"x\"]\non_failure = \"ignore\"",
             "[[on_push]]\ncommand = [\"x\"]",
             "command = \"x\"",
+            "shared_dirs = [\"\"]",
+            "shared_dirs = [\"/var/log\"]",
+            "shared_dirs = [\"../log\"]",
+            "shared_dirs = [\"a//b\"]",
+            "shared_dirs = [\"a/./b\"]",
+            "shared_dirs = [\"C:x\"]",
+            "shared_dirs = [\"log\"]\nshared_files = [\"log/x\"]",
+            "shared_dirs = [\"log\", \"log\"]",
+            "shared_files = \"config/master.key\"",
         ] {
             assert!(matches!(Hooks::parse(bad), Err(Error::InvalidArgument(_))), "{bad}");
         }
+        let h =
+            Hooks::parse("shared_dirs = [\"log\", \"public/system\"]\nshared_files = [\"config/master.key\"]").unwrap();
+        assert!(!h.is_empty());
+        assert_eq!(h.shared.len(), 3);
+        assert!(h.shared[1].dir && !h.shared[2].dir && h.shared[2].path == "config/master.key");
     }
 
     #[cfg(unix)]

@@ -196,3 +196,58 @@ fn a_release_whose_hooks_failed_is_quarantined() {
     assert_eq!(r.current().unwrap(), Some(s.ids[2]));
     assert_eq!(r.quarantined().unwrap(), None);
 }
+
+#[test]
+fn shared_paths_outlive_releases() {
+    let s = site("hooks-shared", 4);
+    let site_dir = s.t.join("site");
+    // `assets/emptydir` is in every snapshot; the link replaces it.
+    let text = "shared_dirs = [\"log\", \"assets/emptydir\"]\nshared_files = [\"config.txt\"]\n\
+         [[before_activate]]\ncommand = [\"sh\", \"-c\", 'test -d \"$WEBSNAP_RELEASE/log\" && \
+         test -f \"$WEBSNAP_RELEASE/config.txt\" && echo \"$WEBSNAP_SNAPSHOT\" >> \"$WEBSNAP_RELEASE/log/hooks.log\"']\n";
+    let h = Arc::new(Hooks::parse(text).unwrap());
+    let opts = ReceiveOptions { release_root: Some(site_dir.clone()), hooks: Some(h.clone()), ..Default::default() };
+    let rr = ReleaseRoot::new(&site_dir).with_hooks(Some(h.clone()));
+
+    // A shared file must exist first; the failed activation leaves nothing.
+    let e = sync::push_local(&s.src, &s.dst, &s.ids[0], &opts, true).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    assert!(e.to_string().contains("config.txt"), "{e}");
+    assert_eq!(rr.current().unwrap(), None);
+    assert!(!rr.release_dir(&s.ids[0]).exists());
+
+    fs::write(site_dir.join("shared/config.txt"), "secret").unwrap();
+    for id in &s.ids {
+        sync::push_local(&s.src, &s.dst, id, &opts, true).unwrap();
+        let dir = rr.release_dir(id);
+        assert_eq!(fs::read_link(dir.join("log")).unwrap(), std::path::Path::new("../../shared/log"));
+        assert_eq!(
+            fs::read_link(dir.join("assets/emptydir")).unwrap(),
+            std::path::Path::new("../../../shared/assets/emptydir")
+        );
+        assert_eq!(fs::read_to_string(dir.join("config.txt")).unwrap(), "secret");
+        fs::write(dir.join("assets/emptydir/upload.bin"), id.to_string()).unwrap();
+    }
+    // The fourth activation recycled the first release directory: its links
+    // were removed, never followed.
+    let shared_log = fs::read_to_string(site_dir.join("shared/log/hooks.log")).unwrap();
+    assert_eq!(shared_log.lines().count(), 4);
+    assert_eq!(fs::read_to_string(site_dir.join("shared/assets/emptydir/upload.bin")).unwrap(), s.ids[3].to_string());
+    assert!(!rr.release_dir(&s.ids[0]).exists());
+
+    // A release directory with its links passes re-verification; one modified
+    // elsewhere does not.
+    rr.activate(&s.dst, &s.ids[2], false).unwrap();
+    assert_eq!(rr.current().unwrap(), Some(s.ids[2]));
+    fs::write(rr.release_dir(&s.ids[3]).join("index.html"), "changed").unwrap();
+    let e = rr.activate(&s.dst, &s.ids[3], false).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Integrity, "{e}");
+    // Rebuilt from the store, the first release gets its links again.
+    rr.activate(&s.dst, &s.ids[0], false).unwrap();
+    assert!(fs::symlink_metadata(rr.release_dir(&s.ids[0]).join("log")).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(site_dir.join("shared/log/hooks.log")).unwrap().lines().count(), 6);
+
+    // Without shared paths configured, the links count as modifications.
+    let e = ReleaseRoot::new(&site_dir).activate(&s.dst, &s.ids[2], false).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Integrity, "{e}");
+}

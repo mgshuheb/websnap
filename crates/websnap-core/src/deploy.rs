@@ -25,13 +25,20 @@
 //!
 //! With [`Hooks`] configured, commands run before the switch (a failure
 //! leaves the current release active) and after it; see [`crate::hooks`].
+//!
+//! A hooks file may also name shared paths: each release gets a relative
+//! symbolic link at that path to the same path under `<root>/shared/`, made
+//! before the before-activation hooks run, replacing whatever the snapshot
+//! has there. What an application writes through them (logs, uploads, a
+//! database) outlives the release. Verification of an existing release
+//! directory leaves shared paths out.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::hooks::{Event, Hooks, OnFailure};
+use crate::hooks::{Event, Hooks, OnFailure, Shared};
 
 use crate::pack::{PackOptions, scan};
 use crate::restore::{ReuseSource, TreeBuilder};
@@ -267,16 +274,35 @@ impl ReleaseRoot {
     ) -> Result<ActivateReport> {
         let _lock = self.lock()?;
         let dir = self.release_dir(snapshot);
+        let shared = self.shared();
         if !trust_existing {
-            let opts = PackOptions { default_excludes: false, ..Default::default() };
-            let (m, _) = scan(&dir, &opts)?;
-            if m.snapshot_id() != *snapshot {
-                return Err(Error::CorruptObject {
-                    id: *snapshot,
-                    reason: format!("release directory {} was modified; remove it to rebuild", dir.display()),
-                });
+            let opts = PackOptions {
+                default_excludes: false,
+                skip: shared.iter().map(|s| s.path.clone()).collect(),
+                ..Default::default()
+            };
+            // A tree that is not a valid snapshot was modified too.
+            let modified = |detail: String| Error::CorruptObject {
+                id: *snapshot,
+                reason: format!("release directory {} was modified{detail}; remove it to rebuild", dir.display()),
+            };
+            let (m, _) = scan(&dir, &opts).map_err(|e| match e {
+                Error::InvalidPath { .. } => modified(format!(" ({e})")),
+                e => e,
+            })?;
+            let expected = if shared.is_empty() {
+                *snapshot
+            } else {
+                let desc = store.get_descriptor(snapshot)?;
+                let mut manifest = store.get_manifest(&desc.manifest)?;
+                manifest.entries.retain(|e| !shared.iter().any(|s| under(&e.path, &s.path)));
+                manifest.snapshot_id()
+            };
+            if m.snapshot_id() != expected {
+                return Err(modified(String::new()));
             }
         }
+        self.link_shared(&dir)?;
         let previous = self.current()?;
         self.before_hooks(snapshot, previous)?;
         self.switch(snapshot, previous)?;
@@ -402,6 +428,9 @@ impl ReleaseRoot {
 
     /// Publishes a fully built and synced staging directory and switches to it.
     pub(crate) fn complete(&self, store: &Store, mut act: Activation, written_bytes: u64) -> Result<ActivateReport> {
+        // Links go in before publication, so a release directory is never
+        // seen without them; a failure leaves no release directory.
+        self.link_shared(&act.staging)?;
         fs::rename(&act.staging, &act.target).map_err(Error::io("publish", &act.target))?;
         act.published = true;
         if store.durable() {
@@ -421,6 +450,67 @@ impl ReleaseRoot {
             removed,
             elapsed_ms: act.start.elapsed().as_millis() as u64,
         })
+    }
+
+    fn shared(&self) -> &[Shared] {
+        self.hooks.as_ref().map(|h| &h.shared[..]).unwrap_or(&[])
+    }
+
+    /// Replaces each shared path in the release directory `dir` with a
+    /// relative link to `<root>/shared/<path>`, creating shared directories
+    /// as needed. Nothing is followed: a parent that is not a real directory
+    /// of the release fails the activation.
+    fn link_shared(&self, dir: &Path) -> Result<()> {
+        let shared = self.shared();
+        if shared.is_empty() {
+            return Ok(());
+        }
+        if !cfg!(unix) {
+            return Err(Error::Unsupported(
+                "shared paths need symbolic links, which this platform does not offer".into(),
+            ));
+        }
+        for s in shared {
+            let source = self.root.join("shared").join(&s.path);
+            if s.dir {
+                fs::create_dir_all(&source).map_err(Error::io("create directory", &source))?;
+            } else if !source.is_file() {
+                return Err(Error::InvalidArgument(format!(
+                    "shared file {} does not exist; create it before activating",
+                    source.display()
+                )));
+            }
+            let parts: Vec<&str> = s.path.split('/').collect();
+            let mut parent = dir.to_path_buf();
+            for p in &parts[..parts.len() - 1] {
+                parent.push(p);
+                if !parent.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    return Err(Error::InvalidPath {
+                        path: s.path.clone(),
+                        reason: format!("shared path needs the directory {} in the release", parent.display()),
+                    });
+                }
+            }
+            // From the link's directory up to the root: one level per
+            // component of the path, plus `releases/<hex>`.
+            let mut target = PathBuf::new();
+            for _ in 0..parts.len() + 1 {
+                target.push("..");
+            }
+            target.push("shared");
+            target.push(&s.path);
+            let link = dir.join(&s.path);
+            match link.symlink_metadata() {
+                Ok(m) if m.file_type().is_symlink() && fs::read_link(&link).is_ok_and(|t| t == target) => continue,
+                Ok(m) if m.is_dir() => fs::remove_dir_all(&link).map_err(Error::io("remove", &link))?,
+                Ok(_) => fs::remove_file(&link).map_err(Error::io("remove", &link))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io("inspect", &link)(e)),
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &link).map_err(Error::io("link", &link))?;
+        }
+        Ok(())
     }
 
     /// Activations of one root run one at a time: they move, patch and
@@ -552,4 +642,9 @@ impl ReleaseRoot {
         })?;
         crate::store::sync_dir(&self.root)
     }
+}
+
+/// Whether the manifest path `p` is `dir` or lies inside it.
+fn under(p: &[u8], dir: &str) -> bool {
+    p.strip_prefix(dir.as_bytes()).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
