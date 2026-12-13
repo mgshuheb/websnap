@@ -2,15 +2,17 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/readme/banner-dark.png">
-  <img alt="websnap. Build normally. Ship only what's missing. Content-addressed snapshots of your build output: a server receives only the objects it lacks, verifies every byte and switches releases atomically." src="site/readme/banner-light.png" width="880">
+  <img alt="websnap. Ship the change. Not the application. An open-source incremental software distribution engine: transfer what changed, reconstruct what is needed, and verify every release." src="site/readme/banner-light.png" width="880">
 </picture>
 
-WebSnap packages, verifies and distributes application build artifacts as
-content-addressed snapshots. A destination receives only the content it does
-not already have, checks every byte, and switches to the new release
-atomically.
+**Ship the change. Not the application.**
 
-**Build normally. Ship only what's missing.**
+WebSnap is an open-source incremental software distribution engine. Transfer
+what changed, reconstruct what is needed, and verify every release.
+
+It packages application build artifacts as content-addressed snapshots. A
+destination receives only the content it does not already have, checks every
+byte, and switches to the new release atomically.
 
 - Transfer only missing application content, reusing anything the destination
   holds from any earlier release, with no patch chains.

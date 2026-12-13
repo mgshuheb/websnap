@@ -43,6 +43,7 @@
       <div class="card"><span class="badge ok">✓ Path safety</span><h3>No escapes</h3><p>Manifests may only contain normalized relative paths. Absolute paths, <code>..</code> components, NUL bytes and links that resolve outside the artifact are rejected before anything is written. Names that collide on case-insensitive or normalizing filesystems are detected.</p></div>
       <div class="card"><span class="badge ok">✓ Limits</span><h3>Bounded resources</h3><p>Manifest size, entry count, path length, object size and decoder recursion are bounded. Decompression is bounded by the declared length.</p></div>
       <div class="card"><span class="badge ok">✓ Authenticity</span><h3>Ed25519 signatures</h3><p>Signatures cover the snapshot identity, which commits to every path, mode, link target and byte. A trusted key or <code>--require-signature</code> makes a valid signature mandatory for verify, restore, pull and receive.</p></div>
+      <div class="card"><span class="badge ok">✓ Freshness</span><h3>No rollback, no freeze</h3><p>A bucket reference carries a signed release statement: channel, a growing sequence number, issue time and optional expiry, platforms and minimum receiver version. Receivers refuse an older release than they accepted, an expired one and one copied from another channel, before fetching anything. One signing role, not The Update Framework.</p></div>
       <div class="card"><span class="badge ok">✓ No execution</span><h3>Data, never code</h3><p>Snapshots carry no hooks or commands. Runtime metadata recorded by integrations is informational and is never executed. Activation hooks come only from a file the server operator names, and run without a shell.</p></div>
       <div class="card"><span class="badge ok">✓ Transports</span><h3>Your SSH, HTTPS by default</h3><p>SSH uses the system client in batch mode with your host key checking; remote arguments are restricted to a conservative character set. HTTP retrieval requires <code>https://</code> unless <code>--allow-http</code> is given. Credentials are never logged.</p></div>
       <div class="card"><span class="badge ok">✓ Storage</span><h3>History stays intact</h3><p>Store objects are never hard-linked into outputs, so modifying a restored file cannot alter stored history. Garbage collection takes an exclusive lock and preserves pinned snapshots, references and in-progress transfers.</p></div>
@@ -78,7 +79,7 @@
   <div class="wrap">
     <div class="grid" style="gap:12px">
       <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
-      <p class="small muted">Build normally. Ship only what's missing.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
+      <p class="small muted">Ship the change. Not the application.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
     </div>
     <nav class="links" aria-label="Footer">
       <a href="https://github.com/mgshuheb/websnap">Source</a>

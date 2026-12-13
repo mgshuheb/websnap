@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WebSnap</title>
-<meta name="description" content="WebSnap packages, verifies and distributes application build artifacts as content-addressed snapshots. A destination receives only the content it does not already have, checks every byte, and switches releases atomically.">
+<meta name="description" content="WebSnap is an open-source incremental software distribution engine. Transfer what changed, reconstruct what is needed, and verify every release.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin>
@@ -29,8 +29,9 @@
   <div class="wrap">
     <div class="copy-col">
       <span class="badge">v0.1.0 · Apache-2.0 · Rust</span>
-      <h1 class="display">Build normally.<br>Ship only what's missing.</h1>
-      <p class="lede">WebSnap turns a build directory into a content-addressed snapshot. A server receives only the content it does not already hold, checks every byte against its BLAKE3 identity, and switches to the new release with one atomic rename.</p>
+      <h1 class="display">Ship the change.<br>Not the application.</h1>
+      <p class="lede">An open-source incremental software distribution engine. Transfer what changed, reconstruct what is needed, and verify every release.</p>
+      <p>WebSnap turns a build directory into a content-addressed snapshot. A server receives only the content it does not already hold, checks every byte against its BLAKE3 identity, and switches to the new release with one atomic rename.</p>
       <div class="code wrapcode"><pre><span class="p">$ </span>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</pre></div>
       <div class="btns">
         <a class="btn primary" href="#quick-start">Quick start</a>
@@ -396,6 +397,36 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</
   </div>
 </section>
 
+<section class="band" id="targets">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Where it runs</span>
+      <h2 class="h1">Supported, experimental, planned.</h2>
+      <p class="lede">Supported means tested on every change in CI. Experimental means implemented and tested only against stand-ins. Planned means not implemented.</p>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Target</th><th>Status</th><th>How it is tested</th></tr></thead>
+        <tbody>
+          <tr><td data-l="Target">Linux x86_64 and arm64, macOS Intel and Apple silicon</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite and the CLI acceptance scenarios on each platform</td></tr>
+          <tr><td data-l="Target">Windows x86_64</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite; release roots switch a pointer file instead of a link</td></tr>
+          <tr><td data-l="Target">Servers over SSH, local release roots</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Acceptance scenarios; signed pushes between containers</td></tr>
+          <tr><td data-l="Target">S3, Cloudflare R2, MinIO, Azure Blob Storage, any HTTPS server</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against the moto and Azurite emulators and a local web server, not the hosted services</td></tr>
+          <tr><td data-l="Target">Kubernetes (Helm), Ansible, container image, GitHub Action</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">A kind cluster, systemd hosts and an example app in CI</td></tr>
+          <tr><td data-l="Target">Node.js, Python and Go SDKs; Vite, webpack, Rspack, Next.js</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">SDK suites; Vite and Next.js apps built and served in Chromium</td></tr>
+          <tr><td data-l="Target">Netlify, Vercel, Cloudflare Pages</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against mock servers of their public APIs only</td></tr>
+          <tr><td data-l="Target">Google Cloud Storage</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Uses the S3-compatible path with HMAC keys; not run against GCS</td></tr>
+          <tr><td data-l="Target">Electron and Tauri update channels</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against <code>file://</code> buckets, not inside a packaged app</td></tr>
+          <tr><td data-l="Target">Astro, SvelteKit, Nuxt, React Router, Angular presets</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against fixture build outputs, not real framework builds</td></tr>
+          <tr><td data-l="Target">OCI registries as a bucket</td><td data-l="Status"><span class="badge">Planned</span></td><td data-l="Tested">Not implemented</td></tr>
+          <tr><td data-l="Target">Fetching from nearby receivers on a LAN</td><td data-l="Status"><span class="badge">Planned</span></td><td data-l="Tested">Not implemented</td></tr>
+          <tr><td data-l="Target">Signing roles, thresholds and key rotation</td><td data-l="Status"><span class="badge">Planned</span></td><td data-l="Tested">Not implemented; today one key signs snapshots and release statements</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
 <section class="band">
   <div class="wrap">
     <div class="head">
@@ -422,7 +453,7 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</
   <div class="wrap">
     <div class="grid" style="gap:12px">
       <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
-      <p class="small muted">Build normally. Ship only what's missing.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
+      <p class="small muted">Ship the change. Not the application.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
     </div>
     <nav class="links" aria-label="Footer">
       <a href="https://github.com/mgshuheb/websnap">Source</a>
