@@ -319,6 +319,18 @@ struct PackArgs {
     /// Also write a reference descriptor (.snap.json)
     #[arg(long, value_name = "FILE")]
     descriptor: Option<PathBuf>,
+    /// Record a runtime requirement in the descriptor, such as ruby=3.3
+    /// (repeatable; informational, never executed)
+    #[arg(long, value_name = "KEY=VALUE", value_parser = parse_runtime)]
+    runtime: Vec<(String, String)>,
+}
+
+fn parse_runtime(s: &str) -> Result<(String, String), String> {
+    let (k, v) = s.split_once('=').ok_or("expected KEY=VALUE")?;
+    if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
+        return Err("the key must be letters, digits, '_', '-' or '.'".into());
+    }
+    Ok((k.to_string(), v.to_string()))
 }
 
 #[derive(Args)]
@@ -738,6 +750,11 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             };
             let (manifest, report) = websnap_core::create_snapshot(&store, &a.dir, &opts)?;
             let snapshot = manifest.snapshot_id();
+            if !a.runtime.is_empty() {
+                let mut d = store.get_descriptor(&snapshot)?;
+                d.runtime = a.runtime.into_iter().collect();
+                store.put_descriptor(&d)?;
+            }
             if let Some(key) = &a.sign {
                 let key = SecretKey::load(key)?;
                 let mut d = store.get_descriptor(&snapshot)?;
