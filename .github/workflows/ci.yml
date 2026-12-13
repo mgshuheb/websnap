@@ -234,7 +234,13 @@ jobs:
           fi
           bin="$RUNNER_TEMP/venv/bin"; [[ -d "$bin" ]] || bin="$RUNNER_TEMP/venv/Scripts"
           echo "$bin" >> "$GITHUB_PATH"
-      - run: python -m pip install --quiet maturin==1.16.0 pytest==8.4.2 'moto[server]==5.2.7' boto3==1.44.23
+      - name: Build and test tools
+        run: |
+          python -m pip install --quiet maturin==1.16.0 pytest==8.4.2
+          # moto needs Python 3.10; the bucket tests skip without it.
+          if python -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+            python -m pip install --quiet 'moto[server]==5.2.7' boto3==1.44.23
+          fi
       - name: Build and install the wheel
         run: |
           (cd python && maturin build --release --locked --out "$RUNNER_TEMP/wheels")
