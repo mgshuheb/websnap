@@ -122,6 +122,19 @@ First release.
   raise `Websnap::Error` subclasses per kind, and every method takes a
   cancellation token and a timeout. CI tests it on Linux, macOS and Windows.
   It is not published to RubyGems; Bundler installs it from the repository.
+- Rails preset and Capistrano plugin in the Ruby gem. `Websnap::Rails` and
+  the `websnap-rails` command pack a built Rails application (vendored gems
+  and precompiled assets in; logs, tmp, storage, development databases and
+  keys out), record its versions and start command, and write the server's
+  hooks file: shared paths, `db:migrate` before the switch, and an optional
+  restart and health check that switch back on failure. They run none of
+  the application's code. `Websnap::Capistrano` replaces
+  `capistrano/deploy`: one pack on the deploying machine, incremental pushes
+  to every server, and an atomic switch in `deploy:publishing`;
+  `deploy:rollback` uses websnap's rollback. CI deploys a Rails 8.1
+  application with Capistrano over SSH and serves it with puma.
+- `websnap pack --runtime KEY=VALUE` records informational runtime
+  requirements in the descriptor.
 - Every command stops cleanly on SIGINT or SIGTERM, exiting with status 130
   and leaving stores, outputs and release roots as they were; a second signal
   exits at once.
@@ -143,6 +156,10 @@ First release.
   error kind, `hook` (exit status 9). The SDKs, the Ansible modules and the
   `follow` role (`websnap_follow_hooks`) accept hooks too. Snapshots still
   carry no commands.
+- Shared paths: a hooks file's `shared_dirs` and `shared_files` are linked
+  into every release from `<root>/shared/`, before the before hooks run, so
+  logs, uploads and databases outlive releases. Verification of existing
+  releases leaves them out. Not available on Windows.
 - Update channels for desktop applications: `websnap_core::channel::Channel`
   (for Tauri and other Rust applications) and `@websnap/electron` follow a
   signed reference, install only missing content into a release root in the

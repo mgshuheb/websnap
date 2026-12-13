@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js, Python, Go or Ruby SDK, or one of the integrations below. The <a href="#compatibility">compatibility tables</a> list every target, the versions CI tests and how.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#compatibility">Compatibility</a><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#ruby">Ruby</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#hosting">Netlify, Vercel, Pages</a><a href="#storage">Object storage</a><a href="#oci">OCI registries</a><a href="#peers">Nearby machines</a><a href="#actions">GitHub Actions</a><a href="#ci-systems">Other CI systems</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#compatibility">Compatibility</a><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#ruby">Ruby</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#rails">Rails</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#hosting">Netlify, Vercel, Pages</a><a href="#storage">Object storage</a><a href="#oci">OCI registries</a><a href="#peers">Nearby machines</a><a href="#actions">GitHub Actions</a><a href="#ci-systems">Other CI systems</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -74,12 +74,13 @@
         <tr><td data-l="Target">Any prebuilt Node.js app: <code>nodeAdapter</code></td><td data-l="Use">Node.js 18+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Example API pushed, started and checked over HTTP</td></tr>
       </tbody>
     </table></div>
-    <h3 class="h2" style="margin-top:40px">Frameworks: <code>@websnap/frameworks</code></h3>
+    <h3 class="h2" style="margin-top:40px">Frameworks</h3>
     <div class="scroll"><table class="stack compat">
       <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
       <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
       <tbody>
-        <tr><td data-l="Target">Astro, static output</td><td data-l="Use">Tested with 7.5</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Real project built in CI, pushed, activated and served from the release</td></tr>
+        <tr><td data-l="Target">Ruby on Rails with Capistrano</td><td data-l="Use">Tested with Rails 8.1, Capistrano 3.20; <code>websnap</code> gem</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Real application built in CI, deployed with <code>cap</code> over SSH and served by puma: shared database, migrations, transfer size, both kinds of rollback</td></tr>
+        <tr><td data-l="Target">Astro, static output</td><td data-l="Use">Tested with 7.5; <code>@websnap/frameworks</code> for these</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Real project built in CI, pushed, activated and served from the release</td></tr>
         <tr><td data-l="Target">Angular, browser output</td><td data-l="Use">Tested with 22.3</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Same, from <code>dist/&lt;project&gt;/browser</code></td></tr>
         <tr><td data-l="Target">SvelteKit with <code>adapter-node</code></td><td data-l="Use">Tested with Kit 3.5, adapter-node 6.0</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Same; the server started from the release after <code>npm ci --omit=dev</code></td></tr>
         <tr><td data-l="Target">Nuxt server output</td><td data-l="Use">Tested with 4.7</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Same; Nitro bundles its dependencies</td></tr>
@@ -112,6 +113,7 @@
         <tr><td data-l="Target">Ansible</td><td data-l="Use"><code>mgshuheb.websnap</code> collection</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Modules and roles against systemd hosts and moto</td></tr>
         <tr><td data-l="Target">Container image</td><td data-l="Use"><code>ghcr.io/mgshuheb/websnap</code>, amd64 and arm64</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Built in CI on amd64; signed pushes over SSH between containers</td></tr>
         <tr><td data-l="Target">Activation hooks</td><td data-l="Use">Configured on the server</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Integration tests, including quarantine of releases whose hooks fail</td></tr>
+        <tr><td data-l="Target">Shared paths</td><td data-l="Use">In the hooks file; Linux and macOS</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Integration tests through recycling, re-verification and rollback; the Rails deployment</td></tr>
       </tbody>
     </table></div>
     <h3 class="h2" style="margin-top:40px">CI systems</h3>
@@ -317,6 +319,26 @@ module.exports = {
   </div>
 </section>
 
+<section class="band" id="rails">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Rails and Capistrano</span>
+      <h2 class="h1" style="margin-top:12px">Pack once. Send only what changed.</h2>
+      <p>The <code>websnap</code> gem's Rails preset packs a built application with its vendored gems and precompiled assets, and leaves out logs, <code>tmp/</code>, <code>storage/</code> and keys. It reads the project and never runs its code.</p>
+      <p>Its Capistrano plugin replaces <code>capistrano/deploy</code>: one pack on your machine, then each server receives only the objects it lacks and switches atomically. The server's hooks file shares <code>log</code>, <code>storage</code> and <code>config/master.key</code> between releases, migrates before the switch and switches back if the health check fails.</p>
+    </div>
+    <div class="code"><span class="cap">Capfile</span><pre>require "capistrano/setup"
+require "websnap/capistrano"
+install_plugin Websnap::Capistrano
+
+<span class="c"># config/deploy.rb</span>
+set :deploy_to, "/srv/shop"
+set :websnap_build, [%w[bin/rails assets:precompile]]
+set :websnap_restart, %w[sudo systemctl restart shop]
+set :websnap_health_url, "http://127.0.0.1:3000/up"</pre></div>
+  </div>
+</section>
+
 <section class="band" id="adapters">
   <div class="wrap grid g2" style="align-items:start">
     <div class="prose">
@@ -377,8 +399,11 @@ await push(snap.snapshot, 'ssh://deploy@host/srv/api', { activate: true })</pre>
       <h2 class="h1" style="margin-top:12px">Reload, purge or check, configured on the server.</h2>
       <p>A hooks file passed with <code>--hooks</code> to <code>serve</code>, <code>sync</code> or <code>rollback</code> lists commands to run before and after each switch. Snapshots never carry commands, so a push can't run anything the server didn't configure.</p>
       <p>Commands run without a shell and under a timeout, with the release, snapshot and previous snapshot as variables. A failed <code>before_activate</code> hook keeps the current release. An <code>after_activate</code> hook can fail the command, roll back to the previous release or be ignored.</p>
+      <p>Shared paths are linked into every release from the root's <code>shared/</code> directory, so logs, uploads and databases outlive the release that wrote them.</p>
     </div>
-    <div class="code"><span class="cap">/etc/websnap/app.hooks.toml</span><pre>[[before_activate]]
+    <div class="code"><span class="cap">/etc/websnap/app.hooks.toml</span><pre>shared_dirs = ["log", "storage"]
+
+[[before_activate]]
 command = ["/usr/sbin/nginx", "-t"]
 
 [[after_activate]]

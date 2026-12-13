@@ -123,10 +123,10 @@ websnap restore <snapshot> --output ./app
 | Integrity | BLAKE3 identities, verification on every read, corruption detection and repair, atomic publication |
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
-| Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch |
+| Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch, shared paths that outlive releases |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, Ruby gem, all with cancellation and progress |
 | Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments, signed update channels for desktop apps |
-| Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
+| Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, a Rails preset and Capistrano plugin, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
 
 ## Examples
 
@@ -636,6 +636,82 @@ websnap sync s3://releases/shop production --root /srv/shop --hooks /etc/websnap
   without fetching anything until the reference names another release, so a
   broken release is not activated and rolled back again and again. The
   error is reported once. `--retry-quarantined` tries it again.
+
+The same file can name shared paths: what an application writes there
+outlives its release.
+
+```toml
+shared_dirs = ["log", "tmp", "storage"]   # created under <root>/shared/ when missing
+shared_files = ["config/master.key"]      # must exist under <root>/shared/
+```
+
+- Each release directory gets a relative symbolic link at each shared path
+  to the same path under `<root>/shared/`, replacing whatever the snapshot
+  has there. Links are made before the release is published and before the
+  `before_activate` hooks run, so a migration already sees the shared
+  database.
+- A shared file that doesn't exist stops the activation, and the current
+  release stays active. Paths are relative, without `.` or `..`, and none
+  lies inside another; a parent directory must be in the snapshot.
+- Re-verifying an existing release leaves shared paths out. Recycling a
+  release directory removes its links without following them.
+- Shared paths need symbolic links, so they are not available on Windows.
+
+### Rails and Capistrano
+
+The `websnap` gem (see [`ruby/`](ruby/README.md)) has a Rails preset and a
+Capistrano plugin. Build as usual, with gems installed for deployment, then
+pack or deploy:
+
+```sh
+bundle config set --local deployment true
+bundle config set --local without "development test"
+bundle install && RAILS_ENV=production bin/rails assets:precompile
+
+websnap-rails pack . --name shop --push ssh://deploy@web1/srv/shop
+websnap-rails hooks --restart "sudo systemctl restart shop" > shop.hooks.toml   # for the server
+```
+
+The preset packs the application with its vendored gems and precompiled
+assets, and leaves out logs, `tmp/`, `storage/`, development databases,
+`config/master.key` and `config/credentials/*.key`. It records the Rails,
+Ruby and Bundler versions, the start command and the platform of native gems
+in the descriptor (`websnap pack --runtime`). It reads the project's files
+and never runs its code. With `--no-vendor`, gems stay out and the server's
+hooks install them into a shared `vendor/bundle`. Gems vendored on the build
+machine have to match the servers' platform and Ruby.
+
+The hooks file shares `log`, `tmp`, `storage`, `public/system` and
+`config/master.key`, runs `bin/rails db:migrate` in the new release before
+the switch, and can restart the application and check a health URL after it,
+switching back on failure.
+
+With Capistrano, the plugin replaces `capistrano/deploy` and the git
+plugin:
+
+```ruby
+# Capfile
+require "capistrano/setup"
+require "websnap/capistrano"
+install_plugin Websnap::Capistrano
+
+# config/deploy.rb
+set :deploy_to, "/srv/shop"
+set :websnap_build, [%w[bin/rails assets:precompile]]
+set :websnap_restart, %w[sudo systemctl restart shop]
+set :websnap_health_url, "http://127.0.0.1:3000/up"
+```
+
+`cap production deploy` builds and packs the application once on your
+machine, sends each server only the objects it lacks, and switches every
+server atomically in `deploy:publishing`, so tasks that work in
+`current_path` keep working. `deploy:rollback` (and `ROLLBACK_RELEASE`) use
+websnap's rollback. Servers need `websnap` installed, the shared files in
+`<deploy_to>/shared/`, and SSH access from the deploying machine with the
+system `ssh` client; the plugin writes `<deploy_to>/hooks.toml` from the
+settings. CI deploys [`examples/rails`](examples/rails), a Rails 8.1
+application, with `cap` over SSH, serves it with puma and checks shared data,
+migrations, transfer sizes and both kinds of rollback (`e2e/rails.sh`).
 
 ### Desktop apps (Electron, Tauri)
 

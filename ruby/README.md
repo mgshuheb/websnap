@@ -86,6 +86,69 @@ seconds.
 - **Threads.** A client may be shared between threads while its settings are not changed. The
   `progress:` and `log:` callbacks run on a separate thread.
 
+## Rails and Capistrano
+
+`Websnap::Rails` packs a built Rails application and writes the hooks file its
+servers need. It reads the application's files and runs none of its code.
+
+```ruby
+require "websnap/rails"
+
+r = Websnap::Rails.pack(".", name: "shop") # after bundle install and assets:precompile
+r[:runtime]  # {"framework"=>"rails", "rails"=>"8.1.4.1", "ruby"=>"3.3.6", "start"=>"bundle exec puma -C config/puma.rb", ...}
+r[:warnings] # e.g. "no public/assets; run bin/rails assets:precompile before packing"
+
+File.write("shop.hooks.toml", Websnap::Rails.hooks(restart: %w[sudo systemctl restart shop],
+                                                   health_url: "http://127.0.0.1:3000/up"))
+```
+
+| Packed | Left out |
+| --- | --- |
+| The application, `.bundle/config`, `vendor/bundle` (unless `vendor: false`), `public/assets` | `log/`, `tmp/`, `storage/`, `node_modules/`, `coverage/`, `public/system/`, `db/*.sqlite3`, `config/master.key`, `config/credentials/*.key`, and websnap's default exclusions |
+
+The hooks file links `log`, `tmp`, `storage`, `public/system` and
+`config/master.key` from the release root's `shared/` directory into every
+release. It runs `bin/rails db:migrate` in the new release before the switch,
+and `bundle install` too with `bundle_install: true`. After the switch it can
+run a restart (an argument list, or a shell command run in `current/`) and
+check a health URL; if either fails, the previous release comes back. The
+`websnap-rails` command does the same from a shell: `websnap-rails pack [DIR]`
+and `websnap-rails hooks`.
+
+With Capistrano, install the plugin in place of `capistrano/deploy` and any
+SCM plugin:
+
+```ruby
+# Capfile
+require "capistrano/setup"
+require "websnap/capistrano"
+install_plugin Websnap::Capistrano
+```
+
+| Setting | Default | |
+| --- | --- | --- |
+| `websnap_dir` | `"."` | The application to pack |
+| `websnap_build` | `[]` | Argument lists run there before packing, such as `[%w[bin/rails assets:precompile]]` |
+| `websnap_vendor` | `true` | Ship `vendor/bundle`; `false` installs gems on each server |
+| `websnap_signing_key` | `nil` | Sign each snapshot |
+| `linked_dirs`, `linked_files` | Rails' shared paths | Linked from `<deploy_to>/shared/` |
+| `websnap_migrate` | `true` for Rails | `bin/rails db:migrate` before the switch |
+| `websnap_restart` | `nil` | After the switch; a failure switches back |
+| `websnap_health_url` | `nil` | Must answer after the switch, or the previous release comes back |
+| `websnap_hooks`, `websnap_manage_hooks` | `<deploy_to>/hooks.toml`, `true` | Where the hooks file is; `false` keeps one you manage, a `nil` path runs no hooks |
+| `websnap_binary`, `websnap_store` | `"websnap"`, `nil` | The local websnap |
+| `websnap_remote_command`, `websnap_ssh` | `"websnap"`, `nil` | websnap on the servers; the `ssh` command for transfers |
+
+`deploy:starting` checks each server and installs its hooks file.
+`deploy:updating` builds and packs once, then sends the snapshot to every
+server in parallel without activating it. `deploy:publishing` switches each
+server atomically, running the hooks. `deploy:rollback` switches back (to
+`ROLLBACK_RELEASE` when set). `cap <stage> websnap:current` shows the active
+releases and `websnap:hooks` prints the hooks file.
+
+Transfers use the system `ssh` client with its configuration, agent and
+`known_hosts`; Capistrano's `ssh_options` apply to its own commands only.
+
 ## Security
 
 - Commands run with argument lists, never through a shell. Values that start with `-` are passed after
