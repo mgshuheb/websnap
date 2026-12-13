@@ -69,6 +69,25 @@ root, and reads its credentials from `/etc/websnap/shop.env` (root-only, mode 06
 required by default: the role fails unless `websnap_follow_trusted_keys` is set or
 `websnap_follow_require_signature` is `false`.
 
+## Activation hooks
+
+`websnap_sync` and `websnap_rollback` take `hooks`, the path of a hooks file on the managed host (see
+the websnap README). A failed hook fails the task with `kind: hook`. The `follow` role writes
+`websnap_follow_hooks` to `/etc/websnap/<name>.hooks.toml`, owned by root, and passes it to the
+service:
+
+```yaml
+      websnap_follow_hooks:
+        after_activate:
+          - command: [/usr/bin/curl, -fsS, -X, POST, "https://cache.example.com/purge"]
+            timeout: 10
+            on_failure: ignore
+```
+
+The service's hooks run as its unprivileged user inside its sandbox. They can make network requests
+and write the release root, but they can't reload system services. To reload a web server after each
+switch, use a hooks file with `websnap_sync` in a play that runs as root.
+
 ## Push over SSH
 
 ```yaml

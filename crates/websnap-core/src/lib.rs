@@ -16,6 +16,7 @@ pub mod deploy;
 pub mod descriptor;
 pub mod diff;
 mod error;
+pub mod hooks;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod id;

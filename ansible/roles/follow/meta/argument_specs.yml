@@ -44,6 +44,16 @@ argument_specs:
         type: bool
         default: false
         description: Allow a plain C(http://) endpoint. Local development only.
+      websnap_follow_hooks:
+        type: dict
+        default: {}
+        description:
+          - Commands run around each activation, with keys C(before_activate) and C(after_activate). Each
+            is a list of hooks with C(command) (an argument list, run without a shell), optional
+            C(timeout) in seconds and, after activation, optional C(on_failure) (C(fail), C(rollback) or
+            C(ignore)).
+          - Written to C(/etc/websnap/<name>.hooks.toml), which only root can change. Hooks run as
+            O(websnap_follow_user) inside the service's sandbox, so they can't reload system services.
       websnap_follow_environment:
         type: dict
         default: {}

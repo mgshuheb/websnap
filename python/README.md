@@ -56,8 +56,8 @@ Point the web server at `/srv/shop/current`.
 | `export_bundle(snapshot, output, *, bases)`, `import_bundle(file)` | Portable `.snap` and `.snap.delta` files |
 | `push(snapshot, destination, *, activate, name)` | Send to a release root (`ssh://` or a directory) or a bucket |
 | `pull(source, snapshot=None)` | Fetch from a bucket, a descriptor or bundle URL, or a release root |
-| `sync(source, snapshot, root, *, keep_releases, dry_run)` | Bring a release root to a bucket reference |
-| `rollback(root, snapshot=None)` | Activate the previous (or a named) release |
+| `sync(source, snapshot, root, *, keep_releases, dry_run, hooks)` | Bring a release root to a bucket reference |
+| `rollback(root, snapshot=None, *, hooks)` | Activate the previous (or a named) release |
 | `tag`, `history`, `gc` | Manage the content store |
 | `generate_key(output)`, `public_key(key)` | Ed25519 signing keys |
 
@@ -71,7 +71,8 @@ cache directory). Long operations accept:
 To run operations from asyncio, use `await asyncio.to_thread(websnap.sync, ...)`.
 
 Errors are `websnap.WebSnapError` subclasses with a stable `kind`: `IntegrityError`,
-`AuthenticationError`, `NotFoundError`, `TransportError`, `CancelledError` and so on.
+`AuthenticationError`, `NotFoundError`, `TransportError`, `CancelledError` and so on. `HookError`
+means a server-side activation hook named by `hooks=` failed (see the project README).
 `InvalidInputError` is also a `ValueError`, and `NotFoundError` is also a `LookupError`. Transient
 network failures are retried before an error is raised.
 

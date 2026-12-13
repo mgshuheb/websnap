@@ -74,6 +74,17 @@ test('incremental push to a release root, then rollback', async () => {
   const rb = await ws.rollback(site)
   assert.equal(rb.snapshot, a.snapshot)
   assert.equal(rb.materialized, false)
+
+  // Server-side hooks run around the activation; a failure has its own code.
+  const log = path.join(root, 'hooks.log')
+  const hooks = path.join(root, 'hooks.toml')
+  const cmd = ['sh', '-c', 'echo "$WEBSNAP_EVENT $WEBSNAP_SNAPSHOT" >> "$1"', 'sh', log]
+  fs.writeFileSync(hooks, `[[before_activate]]\ncommand = ${JSON.stringify(cmd)}\n`, { mode: 0o600 })
+  await ws.rollback(site, b.snapshot, { hooks })
+  assert.equal(fs.readFileSync(log, 'utf8'), `before_activate ${b.snapshot}\n`)
+  fs.writeFileSync(hooks, '[[after_activate]]\ncommand = ["false"]\n')
+  await assert.rejects(ws.rollback(site, a.snapshot, { hooks }), { code: 'WEBSNAP_HOOK' })
+  assert.equal(fs.readlinkSync(path.join(site, 'current')).includes(a.snapshot.slice(3)), true)
 })
 
 test('bundles: export, delta export, import', async () => {

@@ -49,6 +49,9 @@ pub enum Error {
     InvalidArgument(String),
     #[error("operation cancelled")]
     Cancelled,
+    /// A server-side activation hook failed, timed out or could not start.
+    #[error("{0}")]
+    Hook(String),
 }
 
 /// Coarse error classes for exit codes, bindings and retry decisions.
@@ -65,6 +68,7 @@ pub enum ErrorKind {
     Transport,
     Conflict,
     Cancelled,
+    Hook,
 }
 
 impl ErrorKind {
@@ -81,6 +85,7 @@ impl ErrorKind {
             ErrorKind::Transport => "transport",
             ErrorKind::Conflict => "conflict",
             ErrorKind::Cancelled => "cancelled",
+            ErrorKind::Hook => "hook",
         }
     }
 }
@@ -103,6 +108,7 @@ impl Error {
             Error::Transport(_) => ErrorKind::Transport,
             Error::Conflict(_) => ErrorKind::Conflict,
             Error::Cancelled => ErrorKind::Cancelled,
+            Error::Hook(_) => ErrorKind::Hook,
         }
     }
 

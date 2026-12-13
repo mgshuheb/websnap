@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Commands websnap runs around each activation of {{ websnap_follow_root }}.
+{% for event in ['before_activate', 'after_activate'] %}
+{% for h in websnap_follow_hooks.get(event, []) %}
+
+[[{{ event }}]]
+command = {{ h.command | to_json }}
+{% if h.timeout is defined %}
+timeout = {{ h.timeout | int }}
+{% endif %}
+{% if h.on_failure is defined %}
+on_failure = {{ h.on_failure | to_json }}
+{% endif %}
+{% endfor %}
+{% endfor %}

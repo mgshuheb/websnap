@@ -41,6 +41,16 @@ peer as untrusted input. In particular:
   for that.
 - **No embedded execution.** Snapshots carry no hooks or commands. Runtime
   metadata recorded by integrations is informational and is never executed.
+- **Activation hooks.** Commands run around activation come only from a
+  hooks file named with `--hooks` on the receiving side (`serve`, `sync`,
+  `rollback`). Nothing in a snapshot, store or release root can add or change
+  one, and a pusher cannot name a hooks file. The file is refused when it is
+  not a regular file or its group or other users can write it. Each command
+  is an argument vector run without a shell, with an empty standard input, a
+  timeout after which its whole process group is stopped, and only
+  identities and paths as variables. Its output goes to standard error, which
+  for `serve` is the pushing client's terminal, so hooks should not print
+  secrets.
 - **Transports.** SSH uses the system `ssh` client in batch mode with host key
   checking as configured; remote arguments are restricted to a conservative
   character set. HTTP retrieval requires `https://` unless `--allow-http` is
@@ -80,7 +90,9 @@ peer as untrusted input. In particular:
 
   With this entry the key can only receive into `/srv/app` (the path in the
   push destination is ignored), and only
-  snapshots signed by the trusted key are activated.
+  snapshots signed by the trusted key are activated. Add
+  `--hooks /etc/websnap/app.hooks.toml` to the same command to run server
+  hooks; the client cannot change or skip them.
 - **Release roots.** Activation re-checks the manifest against its descriptor
   and refuses a release directory that is not a real directory. Files from an
   earlier release are reused only when they are regular, singly linked, owned

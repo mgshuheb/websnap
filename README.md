@@ -119,6 +119,7 @@ websnap restore <snapshot> --output ./app
 | Integrity | BLAKE3 identities, verification on every read, corruption detection and repair, atomic publication |
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
+| Activation | atomic switch of a `current` link, instant rollback, server-side hooks before and after the switch |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, all with cancellation and progress |
 | Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, any HTTPS server |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection |
@@ -400,6 +401,57 @@ runs `websnap sync --every` as a hardened systemd service:
 
 `websnap sync --dry-run` reports whether a release root would change while
 reading only the descriptor. See the [collection's README](ansible/README.md).
+
+### Activation hooks
+
+Most servers need something to happen around a switch: check a
+configuration, reload a service, purge a cache. Those commands live in a
+hooks file on the server, never in the snapshot, so pushing a release
+can't run anything. Pass the file to the command that activates there:
+`websnap serve` (in the deploy key's forced command), `websnap sync` or
+`websnap rollback`.
+
+```toml
+# /etc/websnap/app.hooks.toml (root-owned, not group- or world-writable)
+
+# Runs after the release is built, before the switch. Any failure leaves
+# the current release active.
+[[before_activate]]
+command = ["/usr/sbin/nginx", "-t"]
+
+# Runs after the switch, in order.
+[[after_activate]]
+command = ["/usr/bin/systemctl", "reload", "nginx"]
+timeout = 30              # seconds; default 60, at most 3600
+on_failure = "rollback"   # or "fail" (default) or "ignore"
+
+[[after_activate]]
+command = ["/usr/bin/curl", "-fsS", "-X", "POST", "https://cdn.example.com/purge"]
+on_failure = "ignore"
+```
+
+```sh
+websnap sync s3://releases/shop production --root /srv/shop --hooks /etc/websnap/app.hooks.toml --every 30s
+```
+
+- Each `command` is an argument list run directly, without a shell, so
+  nothing in it is expanded. Programs are found on `PATH` unless given as an
+  absolute path.
+- Hooks see `WEBSNAP_EVENT`, `WEBSNAP_ROOT`, `WEBSNAP_SNAPSHOT`,
+  `WEBSNAP_PREVIOUS` (empty for the first release) and `WEBSNAP_RELEASE`,
+  the release directory. They run one at a time, in the release root, while
+  the root's activation lock is held. Their output goes to standard error.
+- A hook that exits non-zero, can't start or runs past its timeout fails.
+  Its whole process group is stopped on a timeout.
+- `fail` keeps the new release active and fails the command. `rollback`
+  switches back to the previous release, runs the after hooks again for it
+  with `WEBSNAP_ROLLBACK_FROM` set, and fails the command. `ignore` prints a
+  warning and goes on.
+- A failed hook exits with status 9. A push reports it as an error of kind
+  `hook`, which the SDKs raise as `HookError` (Python), `ErrHook` (Go) and
+  `WEBSNAP_HOOK` (Node.js). They also take the hooks file as the `hooks`
+  option of `sync` and `rollback`.
+- Activating the release that is already current runs no hooks.
 
 ## Performance
 

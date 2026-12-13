@@ -192,6 +192,9 @@ type SyncOptions struct {
 	// DryRun only reads the descriptor and reports whether the release root
 	// would change.
 	DryRun bool
+	// Hooks is a hooks file of commands to run before and after each
+	// activation (see the README). A failed hook gives an ErrHook error.
+	Hooks string
 	// AllowHTTP permits plain http:// endpoints. Local development only.
 	AllowHTTP bool
 }
@@ -206,6 +209,9 @@ func (o *SyncOptions) args() []string {
 	}
 	if o.AllowHTTP {
 		a = append(a, "--allow-http")
+	}
+	if o.Hooks != "" {
+		a = append(a, "--hooks", o.Hooks)
 	}
 	return a
 }
@@ -249,13 +255,25 @@ func (c *Client) Follow(ctx context.Context, source, snapshot, root string, ever
 	}
 }
 
+// RollbackOptions configures Rollback. A nil *RollbackOptions uses the
+// defaults.
+type RollbackOptions struct {
+	// KeepReleases is how many release directories to keep, the current one
+	// included. Default 3.
+	KeepReleases int
+	// Hooks is a hooks file, as for SyncOptions.
+	Hooks string
+}
+
 // Rollback makes a retained snapshot the current release of a local release
-// root; with an empty snapshot, the previously active one. keepReleases <= 0
-// keeps the default of 3.
-func (c *Client) Rollback(ctx context.Context, root, snapshot string, keepReleases int) (*ActivateResult, error) {
+// root; with an empty snapshot, the previously active one.
+func (c *Client) Rollback(ctx context.Context, root, snapshot string, o *RollbackOptions) (*ActivateResult, error) {
 	a := []string{"rollback", "--root", root}
-	if keepReleases > 0 {
-		a = append(a, "--keep-releases", strconv.Itoa(keepReleases))
+	if o != nil && o.KeepReleases > 0 {
+		a = append(a, "--keep-releases", strconv.Itoa(o.KeepReleases))
+	}
+	if o != nil && o.Hooks != "" {
+		a = append(a, "--hooks", o.Hooks)
 	}
 	var r ActivateResult
 	return &r, c.run(ctx, &r, a, positional(snapshot)...)

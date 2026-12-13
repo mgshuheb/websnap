@@ -25,6 +25,11 @@ options:
     description: Release directories to keep, the current one included.
     type: int
     default: 3
+  hooks:
+    description:
+      - Hooks file of commands to run before and after the activation, read on the managed host.
+      - See the websnap README. A failed hook fails the task.
+    type: path
   executable:
     description: Path to the websnap binary. Defaults to C(websnap) on the C(PATH).
     type: path
@@ -77,6 +82,7 @@ def main():
             root=dict(type="path", required=True),
             snapshot=dict(type="str"),
             keep_releases=dict(type="int", default=3),
+            hooks=dict(type="path"),
             executable=dict(type="path"),
         ),
         supports_check_mode=True,
@@ -95,7 +101,10 @@ def main():
         module.exit_json(changed=False, snapshot=current, previous=current)
     if module.check_mode:
         module.exit_json(changed=True, snapshot=target, previous=current)
-    r = run_websnap(module, ["rollback", "--root", root, "--keep-releases", str(p["keep_releases"]), target])
+    args = ["rollback", "--root", root, "--keep-releases", str(p["keep_releases"])]
+    if p["hooks"]:
+        args += ["--hooks", p["hooks"]]
+    r = run_websnap(module, args + [target])
     module.exit_json(changed=True, snapshot=r["snapshot"], previous=r.get("previous") or current)
 
 

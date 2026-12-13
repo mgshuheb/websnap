@@ -49,7 +49,7 @@ __all__ = [
     "CancelToken", "Progress",
     "WebSnapError", "IoError", "InvalidInputError", "NotFoundError", "IntegrityError", "LimitError",
     "UnsupportedError", "AuthenticationError", "ProtocolError", "TransportError", "ConflictError",
-    "CancelledError",
+    "CancelledError", "HookError",
     "ActivateResult", "Authenticity", "DiffResult", "ExportResult", "GcResult", "HistoryResult", "Id",
     "ImportResult", "InspectResult", "KeyResult", "PackResult", "RestoreResult", "SyncResult", "TagResult",
     "TransferResult", "VerifyResult",
@@ -124,11 +124,17 @@ class CancelledError(WebSnapError):
     kind = "cancelled"
 
 
+class HookError(WebSnapError):
+    """A server-side activation hook failed, timed out or could not start."""
+
+    kind = "hook"
+
+
 _ERRORS = {
     c.kind: c
     for c in (
         IoError, InvalidInputError, NotFoundError, IntegrityError, LimitError, UnsupportedError,
-        AuthenticationError, ProtocolError, TransportError, ConflictError, CancelledError,
+        AuthenticationError, ProtocolError, TransportError, ConflictError, CancelledError, HookError,
     )
 }  # fmt: skip
 
@@ -346,6 +352,7 @@ def sync(
     require_signature: bool = False,
     keep_releases: int = 3,
     dry_run: bool = False,
+    hooks: Path | None = None,
     retry: bool = True,
     allow_http: bool = False,
     fsync: bool = True,
@@ -358,10 +365,13 @@ def sync(
     no kept release needs. Does nothing if it is already current.
 
     ``dry_run`` reads only the descriptor and reports whether it would change.
+    ``hooks`` names a hooks file of commands to run before and after the
+    activation (see the README); a failed hook raises :class:`HookError`.
     """
     opts = {
         "keep_releases": keep_releases,
         "dry_run": dry_run,
+        "hooks": _path(hooks),
         "retry": retry,
         "allow_http": allow_http,
         "fsync": fsync,
@@ -375,13 +385,14 @@ def rollback(
     snapshot: str | None = None,
     *,
     keep_releases: int | None = None,
+    hooks: Path | None = None,
     fsync: bool = True,
 ) -> ActivateResult:
     """Makes a retained snapshot (default: the previously active one) the
-    current release of a local release root, instantly."""
-    return cast(
-        ActivateResult, _call("rollback", [_path(root), snapshot], {"keep_releases": keep_releases, "fsync": fsync})
-    )
+    current release of a local release root, instantly. ``hooks`` is as for
+    :func:`sync`."""
+    opts = {"keep_releases": keep_releases, "hooks": _path(hooks), "fsync": fsync}
+    return cast(ActivateResult, _call("rollback", [_path(root), snapshot], opts))
 
 
 def tag(name: str, snapshot: str, *, store: Path | None = None) -> TagResult:

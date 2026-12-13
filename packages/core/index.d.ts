@@ -181,6 +181,11 @@ export interface SyncOptions extends StoreOptions, TrustOptions {
   keepReleases?: number
   /** Report whether the release root would change, reading only the descriptor. */
   dryRun?: boolean
+  /**
+   * Hooks file: commands this server runs before and after each activation
+   * (see the README). Read from this machine, never from the snapshot.
+   */
+  hooks?: string
   /** Permit plain `http://` endpoints. Default `false`. */
   allowHttp?: boolean
   /** Retry transient transport failures (default `true`). */
@@ -222,6 +227,11 @@ export interface ActivateResult {
 export interface RollbackOptions extends StoreOptions {
   /** Release directories to keep, the current one included. Default 3. */
   keepReleases?: number
+  /**
+   * Hooks file: commands this server runs before and after each activation
+   * (see the README). Read from this machine, never from the snapshot.
+   */
+  hooks?: string
 }
 
 export interface HistoryResult {
@@ -259,6 +269,7 @@ export declare class WebSnapError extends Error {
     | 'WEBSNAP_TRANSPORT'
     | 'WEBSNAP_CONFLICT'
     | 'WEBSNAP_CANCELLED'
+    | 'WEBSNAP_HOOK'
 }
 
 /** Creates a snapshot of a directory. */

@@ -97,6 +97,14 @@ First release.
   one operations layer (`crates/websnap-ops`).
 - `websnap sync --dry-run` reports whether the release root would change,
   reading only the descriptor.
+- Server-side activation hooks: `serve`, `sync` and `rollback` take
+  `--hooks FILE`, a TOML file of `before_activate` and `after_activate`
+  commands. They are run without a shell, with a timeout and activation
+  variables. A failed before hook keeps the current release; an after hook
+  can fail the command, roll back or be ignored. Hook failures have their own
+  error kind, `hook` (exit status 9). The SDKs, the Ansible modules and the
+  `follow` role (`websnap_follow_hooks`) accept hooks too. Snapshots still
+  carry no commands.
 - After a push with `--activate`, results report the release that was
   current before (`previous`, protocol `Result` key 3).
 - Container image (`linux/amd64`, `linux/arm64`) with the `websnap-ci`

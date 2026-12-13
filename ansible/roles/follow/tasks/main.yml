@@ -6,13 +6,16 @@
       - websnap_follow_name is match('^[A-Za-z0-9_.-]+$')
       - websnap_follow_interval is match('^[1-9][0-9]*[smh]?$')
       - not websnap_follow_require_signature or websnap_follow_trusted_keys | length > 0
+      - websnap_follow_hooks is mapping
+      - websnap_follow_hooks.keys() | difference(['before_activate', 'after_activate']) | length == 0
       # Values end up in a systemd unit; keep them free of quoting characters.
       - (websnap_follow_trusted_keys + [websnap_follow_source, websnap_follow_ref, websnap_follow_root])
         | select('search', '[\\s"\\\\%$`]') | list | length == 0
     fail_msg: >-
       Set websnap_follow_source, a name of letters, digits, '.', '_' or '-', an interval such as 30s,
       and websnap_follow_trusted_keys (or websnap_follow_require_signature: false). Values may not
-      contain whitespace, quotes, backslashes, '%', '$' or backticks.
+      contain whitespace, quotes, backslashes, '%', '$' or backticks. websnap_follow_hooks takes only
+      before_activate and after_activate.
     quiet: true
 
 - name: Create the group
@@ -58,6 +61,23 @@
   no_log: true
   notify: Restart websnap-follow
 
+- name: Write the hooks file
+  ansible.builtin.template:
+    src: hooks.toml.j2
+    dest: "/etc/websnap/{{ websnap_follow_name }}.hooks.toml"
+    owner: root
+    group: root
+    mode: "0644"
+  when: websnap_follow_hooks | length > 0
+  notify: Restart websnap-follow
+
+- name: Remove a hooks file no longer configured
+  ansible.builtin.file:
+    path: "/etc/websnap/{{ websnap_follow_name }}.hooks.toml"
+    state: absent
+  when: websnap_follow_hooks | length == 0
+  notify: Restart websnap-follow
+
 - name: Bring the release root up to date
   become: true
   become_user: "{{ websnap_follow_user }}"
@@ -67,6 +87,7 @@
     ref: "{{ websnap_follow_ref }}"
     root: "{{ websnap_follow_root }}"
     keep_releases: "{{ websnap_follow_keep_releases }}"
+    hooks: "{{ ('/etc/websnap/' ~ websnap_follow_name ~ '.hooks.toml') if websnap_follow_hooks | length > 0 else omit }}"
     trusted_keys: "{{ websnap_follow_trusted_keys }}"
     require_signature: "{{ websnap_follow_require_signature }}"
     allow_http: "{{ websnap_follow_allow_http }}"

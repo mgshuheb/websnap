@@ -13,6 +13,13 @@ websnap_follow_keep_releases: 3
 websnap_follow_trusted_keys: []
 websnap_follow_require_signature: true
 websnap_follow_allow_http: false
+# Commands run before and after each activation, written to
+# /etc/websnap/<name>.hooks.toml. They run as websnap_follow_user inside the
+# service's sandbox. For example:
+#   after_activate:
+#     - command: [/usr/bin/curl, -fsS, -X, POST, "https://cache.example.com/purge"]
+#       on_failure: ignore
+websnap_follow_hooks: {}
 # Secret settings such as AWS_ACCESS_KEY_ID; written to a root-only file
 # read by systemd. Keep them in a vault.
 websnap_follow_environment: {}

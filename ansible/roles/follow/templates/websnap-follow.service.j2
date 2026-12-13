@@ -10,7 +10,7 @@ Type=simple
 User={{ websnap_follow_user }}
 Group={{ websnap_follow_group }}
 EnvironmentFile=/etc/websnap/{{ websnap_follow_name }}.env
-ExecStart={{ websnap_follow_executable }} sync "{{ websnap_follow_source }}"{% if websnap_follow_ref %} "{{ websnap_follow_ref }}"{% endif %} --root "{{ websnap_follow_root }}" --every {{ websnap_follow_interval }} --keep-releases {{ websnap_follow_keep_releases }}{% for k in websnap_follow_trusted_keys %} --trusted-key "{{ k }}"{% endfor %}{% if websnap_follow_require_signature %} --require-signature{% endif %}{% if websnap_follow_allow_http %} --allow-http{% endif %}
+ExecStart={{ websnap_follow_executable }} sync "{{ websnap_follow_source }}"{% if websnap_follow_ref %} "{{ websnap_follow_ref }}"{% endif %} --root "{{ websnap_follow_root }}" --every {{ websnap_follow_interval }} --keep-releases {{ websnap_follow_keep_releases }}{% for k in websnap_follow_trusted_keys %} --trusted-key "{{ k }}"{% endfor %}{% if websnap_follow_require_signature %} --require-signature{% endif %}{% if websnap_follow_allow_http %} --allow-http{% endif %}{% if websnap_follow_hooks | length > 0 %} --hooks /etc/websnap/{{ websnap_follow_name }}.hooks.toml{% endif %}
 
 Restart=on-failure
 RestartSec=10s

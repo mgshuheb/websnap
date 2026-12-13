@@ -7,6 +7,7 @@ use serde_json::json;
 use websnap_core::bucket;
 use websnap_core::bundle::{self, BundleReader, RangeSource};
 use websnap_core::deploy::ReleaseRoot;
+use websnap_core::hooks::Hooks;
 use websnap_core::protocol::Conn;
 use websnap_core::remote;
 use websnap_core::sign::{self, Authenticity, PublicKey, SecretKey};
@@ -171,6 +172,9 @@ enum Command {
         /// Release directories to keep, the current one included
         #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
         keep_releases: usize,
+        /// Commands to run before and after each activation (a TOML file; see README)
+        #[arg(long, value_name = "FILE")]
+        hooks: Option<PathBuf>,
     },
     /// Keep a release root at the snapshot a bucket reference names
     ///
@@ -195,6 +199,9 @@ enum Command {
         /// Release directories to keep, the current one included
         #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
         keep_releases: usize,
+        /// Commands to run before and after each activation (a TOML file; see README)
+        #[arg(long, value_name = "FILE")]
+        hooks: Option<PathBuf>,
         #[command(flatten)]
         trust: TrustArgs,
         /// Allow plain http:// URLs (local development only)
@@ -211,6 +218,9 @@ enum Command {
         /// Release directories to keep, the current one included
         #[arg(long, value_name = "N", default_value_t = websnap_core::deploy::DEFAULT_KEEP_RELEASES)]
         keep_releases: usize,
+        /// Commands to run before and after each activation (a TOML file; see README)
+        #[arg(long, value_name = "FILE")]
+        hooks: Option<PathBuf>,
     },
     /// Sign a snapshot
     Sign {
@@ -340,6 +350,11 @@ mod signals {
     }
 }
 
+/// Reads the hooks file a server-side command was given.
+fn load_hooks(path: Option<&Path>) -> Result<Option<std::sync::Arc<Hooks>>, Error> {
+    path.map(|p| Hooks::load(p).map(std::sync::Arc::new)).transpose()
+}
+
 /// Exit codes are part of the CLI contract; see README.
 fn exit_code(e: &Error) -> u8 {
     match e.kind() {
@@ -349,6 +364,7 @@ fn exit_code(e: &Error) -> u8 {
         ErrorKind::Authentication => 6,
         ErrorKind::Transport | ErrorKind::Protocol => 7,
         ErrorKind::Unsupported | ErrorKind::Limit => 8,
+        ErrorKind::Hook => 9,
         ErrorKind::Cancelled => 130,
         _ => 1,
     }
@@ -823,8 +839,9 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let r = with_retries(out, || transfer_pull(g, &store, &source, &snapshot, &opts))?;
             emit_sync(out, &r);
         }
-        Command::Rollback { snapshot, root, keep_releases } => {
-            let rr = ReleaseRoot::new(&root).with_keep_releases(keep_releases);
+        Command::Rollback { snapshot, root, keep_releases, hooks } => {
+            let rr =
+                ReleaseRoot::new(&root).with_keep_releases(keep_releases).with_hooks(load_hooks(hooks.as_deref())?);
             let store = rr.open_store(Access::Shared, store_opts(g, true))?;
             let id = match snapshot {
                 Some(s) => store.resolve(&s)?,
@@ -849,15 +866,17 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 ]
             });
         }
-        Command::Sync { source, snapshot, root, every, dry_run, keep_releases, trust, allow_http } => {
+        Command::Sync { source, snapshot, root, every, dry_run, keep_releases, hooks, trust, allow_http } => {
             let mode = match (every, dry_run) {
                 (_, true) => SyncMode::DryRun,
                 (Some(i), _) => SyncMode::Every(i),
                 (None, false) => SyncMode::Once,
             };
-            run_sync(g, out, &source, snapshot, &root, mode, keep_releases, &trust, allow_http)?;
+            let hooks = load_hooks(hooks.as_deref())?;
+            run_sync(g, out, &source, snapshot, &root, mode, keep_releases, hooks, &trust, allow_http)?;
         }
-        Command::Serve { root, trust, keep_releases } => {
+        Command::Serve { root, trust, keep_releases, hooks } => {
+            let hooks = load_hooks(hooks.as_deref())?;
             std::fs::create_dir_all(&root).map_err(|e| Error::Io {
                 op: "create directory",
                 path: root.clone(),
@@ -868,6 +887,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let opts = ReceiveOptions {
                 release_root: Some(root.clone()),
                 keep_releases: Some(keep_releases),
+                hooks,
                 trusted_keys: trusted_keys(&trust)?,
                 require_signature: trust.require_signature,
             };
@@ -999,6 +1019,7 @@ fn run_sync(
     root: &Path,
     mode: SyncMode,
     keep: usize,
+    hooks: Option<std::sync::Arc<Hooks>>,
     trust: &TrustArgs,
     allow_http: bool,
 ) -> Result<(), Error> {
@@ -1038,7 +1059,7 @@ fn run_sync(
         _ => None,
     };
     std::fs::create_dir_all(root).map_err(|e| Error::Io { op: "create directory", path: root.into(), source: e })?;
-    let rr = ReleaseRoot::new(root).with_keep_releases(keep);
+    let rr = ReleaseRoot::new(root).with_keep_releases(keep).with_hooks(hooks);
     // SIGTERM (as Kubernetes sends, which a process running as PID 1 would
     // otherwise ignore) cancels a transfer in progress and ends the loop;
     // activation itself is a single atomic rename.

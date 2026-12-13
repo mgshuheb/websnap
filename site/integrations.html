@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -235,6 +235,24 @@ await push(snap.snapshot, 'ssh://deploy@host/srv/api', { activate: true })</pre>
       websnap_follow_ref: production
       websnap_follow_root: /srv/shop
       websnap_follow_trusted_keys: ["ed25519:..."]</pre></div>
+  </div>
+</section>
+
+<section class="band" id="hooks">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Activation hooks</span>
+      <h2 class="h1" style="margin-top:12px">Reload, purge or check, configured on the server.</h2>
+      <p>A hooks file passed with <code>--hooks</code> to <code>serve</code>, <code>sync</code> or <code>rollback</code> lists commands to run before and after each switch. Snapshots never carry commands, so a push can't run anything the server didn't configure.</p>
+      <p>Commands run without a shell and under a timeout, with the release, snapshot and previous snapshot as variables. A failed <code>before_activate</code> hook keeps the current release. An <code>after_activate</code> hook can fail the command, roll back to the previous release or be ignored.</p>
+    </div>
+    <div class="code"><span class="cap">/etc/websnap/app.hooks.toml</span><pre>[[before_activate]]
+command = ["/usr/sbin/nginx", "-t"]
+
+[[after_activate]]
+command = ["/usr/bin/systemctl", "reload", "nginx"]
+timeout = 30
+on_failure = "rollback"</pre></div>
   </div>
 </section>
 

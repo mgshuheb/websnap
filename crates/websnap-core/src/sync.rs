@@ -109,6 +109,8 @@ pub struct ReceiveOptions {
     /// Release directories kept in the release root; default
     /// [`crate::deploy::DEFAULT_KEEP_RELEASES`].
     pub keep_releases: Option<usize>,
+    /// Commands run around activations of the release root.
+    pub hooks: Option<std::sync::Arc<crate::hooks::Hooks>>,
     /// If non-empty, snapshots must be signed by one of these keys.
     pub trusted_keys: Vec<PublicKey>,
     pub require_signature: bool,
@@ -561,7 +563,8 @@ fn run_receiver<R: Read, W: Write>(
 }
 
 fn release_root(opts: &ReceiveOptions) -> ReleaseRoot {
-    let root = ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer"));
+    let root =
+        ReleaseRoot::new(opts.release_root.clone().expect("checked before transfer")).with_hooks(opts.hooks.clone());
     match opts.keep_releases {
         Some(keep) => root.with_keep_releases(keep),
         None => root,

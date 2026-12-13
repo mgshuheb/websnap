@@ -18,10 +18,16 @@
 //! new release recycles the oldest one that is not current: it is moved to a
 //! private staging name and patched into the new release, so only changed
 //! files are written. Every kept file is hashed again first.
+//!
+//! With [`Hooks`] configured, commands run before the switch (a failure
+//! leaves the current release active) and after it; see [`crate::hooks`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
+
+use crate::hooks::{Event, Hooks, OnFailure};
 
 use crate::pack::{PackOptions, scan};
 use crate::restore::{ReuseSource, TreeBuilder};
@@ -31,6 +37,7 @@ use crate::{Error, ObjectId, Result};
 pub struct ReleaseRoot {
     root: PathBuf,
     keep: usize,
+    hooks: Option<Arc<Hooks>>,
 }
 
 /// Release directories kept by default, the current one included.
@@ -90,7 +97,14 @@ pub struct ActivateReport {
 
 impl ReleaseRoot {
     pub fn new(root: impl Into<PathBuf>) -> ReleaseRoot {
-        ReleaseRoot { root: root.into(), keep: DEFAULT_KEEP_RELEASES }
+        ReleaseRoot { root: root.into(), keep: DEFAULT_KEEP_RELEASES, hooks: None }
+    }
+
+    /// Runs these hooks around each activation that changes the current
+    /// release.
+    pub fn with_hooks(mut self, hooks: Option<Arc<Hooks>>) -> ReleaseRoot {
+        self.hooks = hooks.filter(|h| !h.is_empty());
+        self
     }
 
     /// Keeps this many most recently activated release directories, the
@@ -194,9 +208,11 @@ impl ReleaseRoot {
             }
         }
         let previous = self.current()?;
+        self.before_hooks(snapshot, previous)?;
         self.switch(snapshot, previous)?;
         store.record_history(snapshot, "activate")?;
         let removed = self.prune(store, snapshot)?;
+        self.after_hooks(store, snapshot, previous)?;
         Ok(ActivateReport {
             snapshot: *snapshot,
             previous,
@@ -206,6 +222,57 @@ impl ReleaseRoot {
             removed,
             elapsed_ms: start.elapsed().as_millis() as u64,
         })
+    }
+
+    fn event<'a>(
+        &'a self,
+        name: &'static str,
+        snapshot: &'a ObjectId,
+        previous: Option<&'a ObjectId>,
+        release: &'a Path,
+        rollback_from: Option<&'a ObjectId>,
+    ) -> Event<'a> {
+        Event { name, root: &self.root, snapshot, previous, release, rollback_from }
+    }
+
+    /// Runs the before-activation hooks for a switch to `snapshot`, unless it
+    /// is already current. Called with the activation lock held.
+    fn before_hooks(&self, snapshot: &ObjectId, current: Option<ObjectId>) -> Result<()> {
+        match &self.hooks {
+            Some(h) if current != Some(*snapshot) => {
+                let dir = self.release_dir(snapshot);
+                h.before(&self.event("before_activate", snapshot, current.as_ref(), &dir, None))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs the after-activation hooks once `snapshot` replaced `previous`,
+    /// applying the failed hook's `on_failure` policy. Called with the
+    /// activation lock held.
+    fn after_hooks(&self, store: &Store, snapshot: &ObjectId, previous: Option<ObjectId>) -> Result<()> {
+        let Some(h) = self.hooks.as_ref().filter(|_| previous != Some(*snapshot)) else { return Ok(()) };
+        let dir = self.release_dir(snapshot);
+        let Some((err, policy)) = h.after(&self.event("after_activate", snapshot, previous.as_ref(), &dir, None))
+        else {
+            return Ok(());
+        };
+        if policy != OnFailure::Rollback {
+            return Err(err);
+        }
+        let Some(prev) = previous.filter(|p| self.release_dir(p).symlink_metadata().is_ok_and(|m| m.is_dir())) else {
+            return Err(Error::Hook(format!("{err}; there is no previous release to roll back to")));
+        };
+        // The previous release directory is never recycled or removed while
+        // `previous` names it, so switching back needs no rebuild.
+        self.switch(&prev, Some(*snapshot))?;
+        store.record_history(&prev, "activate")?;
+        let prev_dir = self.release_dir(&prev);
+        let again = h.after(&self.event("after_activate", &prev, Some(snapshot), &prev_dir, Some(snapshot)));
+        Err(Error::Hook(match again {
+            None => format!("{err}; rolled back to {prev}"),
+            Some((e, _)) => format!("{err}; rolled back to {prev}, where {e}"),
+        }))
     }
 
     /// Starts activating `snapshot` when it has no release directory yet:
@@ -270,9 +337,11 @@ impl ReleaseRoot {
         if store.durable() {
             crate::store::sync_dir(&self.root.join("releases"))?;
         }
+        self.before_hooks(&act.snapshot, act.current)?;
         self.switch(&act.snapshot, act.current)?;
         store.record_history(&act.snapshot, "activate")?;
         let removed = self.prune(store, &act.snapshot)?;
+        self.after_hooks(store, &act.snapshot, act.current)?;
         Ok(ActivateReport {
             snapshot: act.snapshot,
             previous: act.current,

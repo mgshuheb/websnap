@@ -198,6 +198,45 @@ play sync-v2 -e "v1=$v1 v2=$v2" <<'YAML'
           - lookup('file', root + '/current/index.html') == '<h1>v2</h1>'
 YAML
 
+step "rollback with server-side hooks"
+cat > "$work/fail.hooks.toml" <<'TOML'
+[[before_activate]]
+command = ["false"]
+TOML
+cat > "$work/log.hooks.toml" <<TOML
+[[after_activate]]
+command = ["sh", "-c", 'echo "\$WEBSNAP_EVENT \$WEBSNAP_SNAPSHOT \$WEBSNAP_PREVIOUS" > "\$1"', "sh", "$work/hook.log"]
+TOML
+chmod 0600 "$work/fail.hooks.toml" "$work/log.hooks.toml"
+play hooks -e "v1=$v1 v2=$v2 work=$work" <<'YAML'
+    - mgshuheb.websnap.websnap_rollback:
+        hooks: "{{ work }}/fail.hooks.toml"
+      register: r
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that:
+          - r is failed
+          - r.kind == 'hook'
+          - "'before_activate hook' in r.msg"
+          - lookup('file', root + '/current/index.html') == '<h1>v2</h1>'
+    - mgshuheb.websnap.websnap_rollback:
+        hooks: "{{ work }}/log.hooks.toml"
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - r is changed
+          - r.snapshot == v1
+          - lookup('file', work + '/hook.log') == 'after_activate ' + v1 + ' ' + v2
+    - mgshuheb.websnap.websnap_sync:
+        hooks: "{{ work }}/log.hooks.toml"
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - r is changed
+          - r.snapshot == v2
+          - lookup('file', work + '/hook.log') == 'after_activate ' + v2 + ' ' + v1
+YAML
+
 step "push to a release root: changed, then unchanged"
 play push -e "v2=$v2 dest=$work/pushed store=$WEBSNAP_STORE" <<'YAML'
     - mgshuheb.websnap.websnap_push:
@@ -259,6 +298,10 @@ cat > "$work/follow.yml" <<YAML
       websnap_follow_trusted_keys: ["$public"]
       websnap_follow_allow_http: true
       websnap_follow_executable: /opt/websnap-e2e/bin/websnap
+      websnap_follow_hooks:
+        after_activate:
+          - command: [/bin/sh, -c, 'echo "\$WEBSNAP_SNAPSHOT" > "\$WEBSNAP_ROOT/activated"']
+            timeout: 10
       websnap_follow_environment:
         AWS_ACCESS_KEY_ID: test
         AWS_SECRET_ACCESS_KEY: test
@@ -293,7 +336,10 @@ if [[ -d /run/systemd/system ]] && sudo -n true 2> /dev/null; then
     sleep 0.2
   done
   [[ "$(cat /srv/websnap-e2e/current/index.html)" == "<h1>staging 2</h1>" ]] || { sudo journalctl -u "$follow_unit" --no-pager; fail "service did not pick up the new release"; }
-  echo "the service activated the new release"
+  [[ "$(cat /srv/websnap-e2e/activated)" == "$("$websnap" --json inspect staging | "$python" -c 'import json,sys; print(json.load(sys.stdin)["descriptor"]["snapshot"])')" ]] \
+    || { sudo journalctl -u "$follow_unit" --no-pager; fail "the after_activate hook did not run in the service"; }
+  [[ "$(sudo stat -c '%a %U' /etc/websnap/e2e.hooks.toml)" == "644 root" ]] || fail "hooks file is writable by others"
+  echo "the service activated the new release and ran its hook"
   sudo systemd-analyze security "$follow_unit" --no-pager | tail -1
 else
   # Without systemd, render the unit and have systemd check it.
@@ -302,6 +348,13 @@ else
     -a "src=$repo/ansible/roles/follow/templates/websnap-follow.service.j2 dest=$work/websnap-follow-e2e.service" \
     -e "@$work/follow-vars.json" > "$work/out" 2>&1 || { cat "$work/out"; fail "template failed"; }
   cat "$work/websnap-follow-e2e.service"
+  grep -q -- '--hooks /etc/websnap/e2e.hooks.toml' "$work/websnap-follow-e2e.service" || fail "the unit does not pass --hooks"
+  "$bindir/ansible" localhost -i localhost, -c local -m ansible.builtin.template \
+    -a "src=$repo/ansible/roles/follow/templates/hooks.toml.j2 dest=$work/e2e.hooks.toml mode=0600" \
+    -e "@$work/follow-vars.json" > "$work/out" 2>&1 || { cat "$work/out"; fail "hooks template failed"; }
+  cat "$work/e2e.hooks.toml"
+  # websnap itself parses the rendered file: a rollback to the current release runs no hook.
+  "$websnap" rollback --root "$work/srv/shop" --hooks "$work/e2e.hooks.toml" "$v2" > /dev/null || fail "websnap rejected the rendered hooks file"
   if command -v systemd-analyze > /dev/null; then
     # verify wants the binary to exist at its path; it does.
     systemd-analyze verify "$work/websnap-follow-e2e.service" 2>&1 | grep -v -e 'network-online.target' -e 'Failed to put bus name' -e 'Failed to connect' | tee "$work/verify"

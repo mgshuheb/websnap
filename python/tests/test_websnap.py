@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import subprocess
@@ -110,6 +111,23 @@ def test_push_and_rollback(tmp_path, store):
     rb = websnap.rollback(site)
     assert rb["snapshot"] == a["snapshot"] and not rb["materialized"]
     assert (site / "current" / "assets" / "app.js").read_text() == 'console.log("app")'
+
+    # Server-side hooks: the after hook sees the activation, a failing before
+    # hook keeps the current release.
+    log = tmp_path / "hooks.log"
+    hooks = tmp_path / "hooks.toml"
+    hooks.write_text(
+        '[[after_activate]]\ncommand = ["sh", "-c", \'echo "$WEBSNAP_SNAPSHOT $WEBSNAP_PREVIOUS" > "$1"\', "sh", '
+        + json.dumps(str(log))
+        + "]\n"
+    )
+    hooks.chmod(0o600)
+    websnap.rollback(site, b["snapshot"], hooks=hooks)
+    assert log.read_text().split() == [b["snapshot"], a["snapshot"]]
+    hooks.write_text('[[before_activate]]\ncommand = ["false"]\n')
+    with pytest.raises(websnap.HookError, match="before_activate hook `false` failed"):
+        websnap.rollback(site, hooks=hooks)
+    assert websnap.rollback(site, b["snapshot"])["snapshot"] == b["snapshot"]
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")

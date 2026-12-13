@@ -43,6 +43,13 @@ impl Options {
     fn get(&self, k: &str) -> Option<&Value> {
         self.map.get(k).filter(|v| !v.is_null())
     }
+    /// The hooks file named by the `hooks` option, loaded.
+    fn hooks(&self) -> Result<Option<std::sync::Arc<websnap_core::hooks::Hooks>>> {
+        self.str("hooks")?
+            .map(|p| websnap_core::hooks::Hooks::load(std::path::Path::new(&p)).map(std::sync::Arc::new))
+            .transpose()
+    }
+
     fn str(&self, k: &str) -> Result<Option<String>> {
         match self.get(k) {
             None => Ok(None),
@@ -312,13 +319,14 @@ pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Re
         return Err(Error::InvalidArgument("option `keep_releases` must be at least 1".into()));
     }
     let root = Path::new(root);
+    let hooks = o.hooks()?;
     if o.bool("dry_run", false)? {
         let rr = ReleaseRoot::new(root);
         let u = o.retry(|| bucket::check_release(&rr, b.as_ref(), &key, expected.as_deref(), check))?;
         return Ok(json!({"snapshot": u.snapshot, "changed": u.changed, "dry_run": true}));
     }
     std::fs::create_dir_all(root).map_err(io("create directory", root))?;
-    let rr = ReleaseRoot::new(root).with_keep_releases(keep);
+    let rr = ReleaseRoot::new(root).with_keep_releases(keep).with_hooks(hooks);
     let sopts = o.store_options()?;
     let u = o.retry(|| {
         let store = rr.open_store(Access::Shared, sopts.clone())?;
@@ -334,7 +342,7 @@ pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Re
 /// Makes a retained snapshot (default: the previously active one) the
 /// current release of a local release root. Options: `keep_releases`.
 pub fn rollback(root: &str, snapshot: Option<&str>, o: &Options) -> Result<Value> {
-    let mut rr = ReleaseRoot::new(root);
+    let mut rr = ReleaseRoot::new(root).with_hooks(o.hooks()?);
     if let Some(keep) = o.u64("keep_releases")? {
         rr = rr.with_keep_releases(keep as usize);
     }

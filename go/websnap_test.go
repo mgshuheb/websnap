@@ -215,13 +215,26 @@ func TestPushAndRollback(t *testing.T) {
 	if second.PayloadBytes > 1000 || second.Previous == nil || *second.Previous != a.Snapshot {
 		t.Fatalf("second push %+v", second)
 	}
-	rb, err := ws.Rollback(ctx, site, "", 0)
+	rb, err := ws.Rollback(ctx, site, "", nil)
 	must(t, err)
 	if rb.Snapshot != a.Snapshot || rb.Materialized {
 		t.Fatalf("rollback %+v", rb)
 	}
-	if _, err := ws.Rollback(ctx, site, b.Snapshot[:12], 2); err != nil {
+	if _, err := ws.Rollback(ctx, site, b.Snapshot[:12], &websnap.RollbackOptions{KeepReleases: 2}); err != nil {
 		t.Fatal(err)
+	}
+
+	// Server-side hooks: a failing after hook with on_failure = "rollback"
+	// returns ErrHook and leaves the release that was current active.
+	hooks := filepath.Join(dir, "hooks.toml")
+	must(t, os.WriteFile(hooks, []byte("[[after_activate]]\ncommand = [\"false\"]\non_failure = \"rollback\"\n"), 0o600))
+	_, err = ws.Rollback(ctx, site, "", &websnap.RollbackOptions{Hooks: hooks})
+	if !errors.Is(err, websnap.ErrHook) {
+		t.Fatalf("rollback with a failing hook: %v", err)
+	}
+	var we *websnap.Error
+	if !errors.As(err, &we) || we.ExitCode != 9 || !strings.Contains(we.Message, "rolled back to "+b.Snapshot) {
+		t.Fatalf("hook error %#v", err)
 	}
 }
 

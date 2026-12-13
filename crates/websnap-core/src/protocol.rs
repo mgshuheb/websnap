@@ -456,6 +456,7 @@ fn remote_error(kind: &str, message: String) -> Error {
         "conflict" => Error::Conflict(message),
         "unsupported" => Error::Unsupported(message),
         "limit" => Error::LimitExceeded(message),
+        "hook" => Error::Hook(message),
         _ => Error::Protocol(message),
     }
 }

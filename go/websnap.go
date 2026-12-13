@@ -106,6 +106,9 @@ var (
 	ErrTransport      error = kind("transport")
 	ErrConflict       error = kind("conflict")
 	ErrCancelled      error = kind("cancelled")
+	// ErrHook: a server-side activation hook failed, timed out or could not
+	// start.
+	ErrHook error = kind("hook")
 )
 
 // run executes `websnap [global] <cmd...> [-- positional...]` and decodes its

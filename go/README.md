@@ -40,7 +40,7 @@ r, err := ws.Sync(ctx, "s3://releases/shop", "production", "/srv/shop", &websnap
 err = ws.Follow(ctx, "s3://releases/shop", "production", "/srv/shop", 30*time.Second,
 	&websnap.SyncOptions{TrustOptions: trust}, func(r *websnap.SyncResult) { log.Print("serving ", r.Snapshot) })
 
-_, err = ws.Rollback(ctx, "/srv/shop", "", 0) // back to the previous release
+_, err = ws.Rollback(ctx, "/srv/shop", "", nil) // back to the previous release
 ```
 
 ## API
@@ -56,7 +56,9 @@ _, err = ws.Rollback(ctx, "/srv/shop", "", 0) // back to the previous release
 | `GenerateKey`, `PublicKey`, `Sign` | Ed25519 signing keys and signatures |
 
 - **Errors.** Failures are `*websnap.Error` values with a stable `Kind`. Check them with
-  `errors.Is(err, websnap.ErrIntegrity)`, `ErrAuthentication`, `ErrNotFound` and so on. Transient
+  `errors.Is(err, websnap.ErrIntegrity)`, `ErrAuthentication`, `ErrNotFound` and so on.
+  `ErrHook` means a server-side activation hook failed; `SyncOptions.Hooks` and
+  `RollbackOptions.Hooks` name the hooks file (see the project README). Transient
   network failures are retried before an error is returned.
 - **Cancellation.** Cancelling the context interrupts the command, which stops at its next checkpoint
   and leaves stores, outputs and release roots as they were. The error then matches both

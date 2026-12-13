@@ -37,6 +37,11 @@ options:
     description: Release directories to keep, the current one included.
     type: int
     default: 3
+  hooks:
+    description:
+      - Hooks file of commands to run before and after the activation, read on the managed host.
+      - See the websnap README. A failed hook fails the task.
+    type: path
 attributes:
   check_mode:
     description: Can run in check mode and return changed status prediction without modifying target.
@@ -105,6 +110,7 @@ def main():
             ref=dict(type="str"),
             root=dict(type="path", required=True),
             keep_releases=dict(type="int", default=3),
+            hooks=dict(type="path"),
             **COMMON_ARGS,
             **TRUST_ARGS,
         ),
@@ -118,6 +124,8 @@ def main():
         args.append(p["ref"])
     args += ["--root", p["root"], "--keep-releases", str(p["keep_releases"])]
     args += trust_args(p)
+    if p["hooks"]:
+        args += ["--hooks", p["hooks"]]
     if p["allow_http"]:
         args.append("--allow-http")
     if module.check_mode:
