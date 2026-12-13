@@ -255,7 +255,7 @@ pub enum MeshCommand {
 /// `websnap distribute`.
 #[derive(Args)]
 pub struct DistributeArgs {
-    /// Snapshot in the local store (identity, prefix or tag)
+    /// Snapshot in the local store (identity, prefix or reference name)
     snapshot: String,
     /// Fleet file (TOML)
     #[arg(long, value_name = "FILE")]

@@ -28,7 +28,7 @@
     <span class="label">How it works</span>
     <h1 class="display">Parts, then whole.</h1>
     <p class="lede">A snapshot is a tree of content-addressed objects. A server holds a store of them. A release is whatever that tree reconstructs to, verified before it goes live.</p>
-    <nav class="toc" aria-label="On this page"><a href="#pack">Pack</a><a href="#store">The store</a><a href="#push">Push</a><a href="#activate">Activate</a><a href="#bundles">Bundles over HTTPS</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#pack">Pack</a><a href="#store">The store</a><a href="#push">Push</a><a href="#activate">Activate</a><a href="#bundles">Bundles over HTTPS</a><a href="#mesh">Distribute at scale</a></nav>
   </div>
 </section>
 
@@ -151,6 +151,192 @@
     <div class="code"><pre><span class="p">$ </span>websnap export web --output app.snap
 <span class="p">$ </span>websnap pull https://cdn.example.com/app.snap
 <span class="p">$ </span>websnap restore &lt;snapshot&gt; --output ./app</pre></div>
+  </div>
+</section>
+<section class="band" id="mesh" aria-labelledby="mesh-h">
+  <div class="wrap grid" style="gap:32px">
+    <div class="head" style="margin:0">
+      <span class="label">Distribute at scale</span>
+      <h2 class="h1" id="mesh-h">One origin, many destinations.</h2>
+      <p class="lede">Mesh is an optional, authenticated mode for peer-assisted distribution (experimental). Seed machines fetch missing content from the origin; authorized destinations then exchange verified content with each other.</p>
+      <p class="muted">Every object a peer sends is checked against its BLAKE3 identity, as if it came from the origin. Mesh moves traffic off the origin; it does not take it off the network. Nodes are admitted with certificates from your group's CA (mutual TLS) and serve only snapshots admitted to the group. Change the inputs to see where the bytes go under an idealized model.</p>
+      <pre><code>websnap mesh serve --group web --name node-1 --listen 10.0.0.11:8418 --credentials /etc/websnap/mesh --root /srv/app
+websnap distribute prod --fleet fleet.toml --credentials ./deployer</code></pre>
+    </div>
+
+    <form class="mx-ctl" id="mx-form" hidden>
+      <label for="mx-n">Destination machines
+        <input type="number" id="mx-n" min="1" max="1000" step="1" value="1000" inputmode="numeric"></label>
+      <label for="mx-size">Application size
+        <select id="mx-size">
+          <option value="10e6">10 MB</option>
+          <option value="50e6">50 MB</option>
+          <option value="100e6">100 MB</option>
+          <option value="250e6">250 MB</option>
+          <option value="500e6">500 MB</option>
+          <option value="1e9" selected>1 GB</option>
+          <option value="2e9">2 GB</option>
+          <option value="5e9">5 GB</option>
+          <option value="10e9">10 GB</option>
+        </select></label>
+      <label for="mx-miss">Missing content, %
+        <input type="number" id="mx-miss" min="0.1" max="100" step="0.1" value="1" inputmode="decimal"></label>
+      <label for="mx-seeds">Initial seeds
+        <input type="number" id="mx-seeds" min="1" max="16" step="1" value="2" inputmode="numeric"></label>
+      <label for="mx-bw">Bandwidth per machine
+        <select id="mx-bw">
+          <option value="100e6">100 Mbit/s</option>
+          <option value="250e6">250 Mbit/s</option>
+          <option value="500e6">500 Mbit/s</option>
+          <option value="1e9" selected>1 Gbit/s</option>
+          <option value="2.5e9">2.5 Gbit/s</option>
+          <option value="5e9">5 Gbit/s</option>
+          <option value="10e9">10 Gbit/s</option>
+        </select></label>
+      <label for="mx-obw">Origin upload
+        <select id="mx-obw">
+          <option value="100e6">100 Mbit/s</option>
+          <option value="250e6">250 Mbit/s</option>
+          <option value="500e6">500 Mbit/s</option>
+          <option value="1e9" selected>1 Gbit/s</option>
+          <option value="2.5e9">2.5 Gbit/s</option>
+          <option value="5e9">5 Gbit/s</option>
+          <option value="10e9">10 Gbit/s</option>
+        </select></label>
+      <fieldset>
+        <legend>Destination caches</legend>
+        <div class="opts">
+          <label><input type="radio" name="mx-cache" value="same" checked> Identical</label>
+          <label><input type="radio" name="mx-cache" value="mixed"> Mixed versions</label>
+        </div>
+      </fieldset>
+    </form>
+
+    <noscript><p class="notice small" style="display:block">The calculator and the animation need JavaScript. The figures below use the default inputs: 1,000 destinations, a 1 GB application, 1% missing, 2 seeds, 1 Gbit/s per machine and at the origin, identical caches.</p></noscript>
+
+    <figure class="panel mx-viz" id="mx-viz" style="margin:0" hidden>
+      <div class="row mx-bar">
+        <div class="mx-sw" role="group" aria-label="Method to animate">
+          <button type="button" data-method="full" aria-pressed="false">Full</button>
+          <button type="button" data-method="inc" aria-pressed="false">Incremental</button>
+          <button type="button" data-method="mesh" aria-pressed="true">Mesh</button>
+        </div>
+        <button type="button" class="btn" id="mx-replay">Replay</button>
+      </div>
+      <div class="row">
+        <svg class="mx-svg" id="mx-svg" role="img" aria-label=""></svg>
+      </div>
+      <div class="row mx-meter">
+        <span>Completed destinations <b id="mx-done">0</b></span>
+        <span>Modelled time <b id="mx-clock">0 s</b></span>
+        <span class="muted" id="mx-scale"></span>
+      </div>
+      <figcaption class="row mx-key small">
+        <span><svg viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="1" width="12" height="12" class="mx-origin"/></svg>Origin</span>
+        <span><svg viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="2" width="10" height="10" class="mx-node on"/></svg>Seed</span>
+        <span><svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" class="mx-node"/></svg>Waiting</span>
+        <span><svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" class="mx-node on"/></svg>Complete</span>
+        <span><svg viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" width="8" height="8" class="mx-pk"/></svg>From the origin</span>
+        <span><svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="4" class="mx-pk peer"/></svg>Between peers</span>
+        <span class="muted">Each run is compressed to four seconds; the clock shows modelled time.</span>
+      </figcaption>
+    </figure>
+
+    <div class="lanes mx-lanes">
+      <article class="lane" data-m="full" aria-labelledby="mx-h-full">
+        <header>
+          <span class="label">1 · From the origin</span>
+          <h3 id="mx-h-full">Full artifact</h3>
+          <p class="small muted">Every destination downloads the complete artifact from the origin.</p>
+        </header>
+        <div class="mx-big"><span class="label">Origin bytes</span><span class="n" data-o>1 TB</span><span class="sub" data-fx>1,000 × 1 GB</span></div>
+        <dl class="kv">
+          <dt>Peer bytes</dt><dd data-p>0 B</dd>
+          <dt>Total network</dt><dd data-t>1 TB</dd>
+          <dt>Est. completion</dt><dd data-time>2 h 13 min</dd>
+          <dt>Origin vs full</dt><dd data-vf>baseline</dd>
+          <dt>Origin vs incremental</dt><dd data-vi>100× more</dd>
+        </dl>
+        <p class="small muted mx-fx" data-tfx>1 TB at 1 Gbit/s origin upload</p>
+      </article>
+
+      <article class="lane" data-m="inc" aria-labelledby="mx-h-inc">
+        <header>
+          <span class="label">2 · From the origin</span>
+          <h3 id="mx-h-inc">WebSnap incremental</h3>
+          <p class="small muted">Each destination downloads only the content it is missing, from the origin.</p>
+        </header>
+        <div class="mx-big"><span class="label">Origin bytes</span><span class="n" data-o>10 GB</span><span class="sub" data-fx>1,000 × 10 MB missing</span></div>
+        <dl class="kv">
+          <dt>Peer bytes</dt><dd data-p>0 B</dd>
+          <dt>Total network</dt><dd data-t>10 GB</dd>
+          <dt>Est. completion</dt><dd data-time>1 min 20 s</dd>
+          <dt>Origin vs full</dt><dd data-vf>99% less</dd>
+          <dt>Origin vs incremental</dt><dd data-vi>baseline</dd>
+        </dl>
+        <p class="small muted mx-fx" data-tfx>10 GB at 1 Gbit/s origin upload</p>
+      </article>
+
+      <article class="lane" data-m="mesh" aria-labelledby="mx-h-mesh">
+        <header>
+          <span class="label">3 · Origin, then peers</span>
+          <h3 id="mx-h-mesh">WebSnap Mesh</h3>
+          <p class="small muted">Seeds fetch missing content from the origin. Destinations exchange verified content with each other.</p>
+        </header>
+        <div class="mx-big"><span class="label">Origin bytes</span><span class="n" data-o>20 MB</span><span class="sub" data-fx>2 seeds × 10 MB</span></div>
+        <dl class="kv">
+          <dt>Peer bytes</dt><dd data-p>9.98 GB</dd>
+          <dt>Total network</dt><dd data-t>10 GB</dd>
+          <dt>Est. completion</dt><dd data-time>0.88 s</dd>
+          <dt>Origin vs full</dt><dd data-vf>99.998% less</dd>
+          <dt>Origin vs incremental</dt><dd data-vi>99.8% less</dd>
+        </dl>
+        <p class="small muted mx-fx" data-tfx>0.16 s seed phase + 9 rounds × 80 ms</p>
+        <p class="small" data-peer>Peer traffic still crosses your network: 998 × 10 MB between destinations. Total bytes equal incremental.</p>
+        <p class="small muted" data-mixed hidden></p>
+        <p class="small muted" data-note hidden></p>
+      </article>
+    </div>
+
+    <p class="sr" aria-live="polite" id="mx-live"></p>
+
+    <div class="grid g2" style="align-items:start">
+      <div class="grid" style="gap:12px">
+        <h3 class="h2">Formulas</h3>
+<pre class="tree" aria-label="Model formulas">N   destinations        S   application size
+m   missing fraction    M = m × S
+s = min(seeds, N)       Bo  origin upload,  B  per machine
+
+<b>Origin bytes</b>
+  Full artifact    N × S
+  Incremental      N × M
+  Mesh             s × M     <span class="muted">identical caches</span>
+                   s × U     <span class="muted">mixed caches</span>
+                   U = min(S, 4 × M)   <span class="muted">4 cohorts, approximate</span>
+<b>Peer bytes</b>
+  Mesh             (N − s) × M
+<b>Total network</b>    origin + peer
+
+<b>Est. completion</b>
+  Full artifact    max(N × S / Bo, S / B)
+  Incremental      max(N × M / Bo, M / B)
+  Mesh             max(s × U / Bo, U / B) + R × M / B
+                   R = ⌈log2(N / s)⌉ doubling rounds</pre>
+      </div>
+      <div class="prose">
+        <h3 class="h2" style="margin-top:0">Assumptions</h3>
+        <ul class="muted">
+          <li>An idealized model, not a measurement of WebSnap. Mesh has been tested with separate processes on one machine; nothing in this section was measured on a real multi-machine network.</li>
+          <li>No protocol overhead: manifests, frames, encryption, retries and compression are not counted. Sizes are SI (1 GB = 10<sup>9</sup> bytes); links are in bits per second.</li>
+          <li>No contention beyond the stated links. The origin's upload is shared by every destination it serves; each machine can download and upload at its own link rate at the same time; the network between machines is never the bottleneck.</li>
+          <li>Perfect scheduling. In each Mesh round every machine that has the content sends it to one machine that lacks it, so the number of complete machines doubles. Rounds do not overlap.</li>
+          <li>No failures, slow machines or late joiners. All destinations start together and the seeds are chosen in advance. Seeds are destinations too.</li>
+          <li>Mixed caches: destinations hold different old versions, so they miss different content and s × M no longer holds. Seeds fetch the union of what is missing, approximated as min(S, 4 × M) for four cohorts. The round estimate assumes a complete machine can serve any cohort, so it is optimistic.</li>
+          <li>Lower origin traffic is not lower network traffic. With Mesh, (N − s) × M bytes still move between peers.</li>
+          <li>The animation compresses each method's modelled time into four seconds. Full and incremental complete destinations in batches of max(1, ⌊Bo / B⌋) across that time.</li>
+        </ul>
+      </div>
+    </div>
   </div>
 </section>
 </main>

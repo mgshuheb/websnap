@@ -294,3 +294,374 @@
     runBtn.textContent = 'Make a code change'
   }
 }
+
+// How it works: distribution at scale. An idealized model of origin and peer
+// traffic for full-artifact, incremental and Mesh distribution. The page ships
+// the default figures; this adds the controls, the topology and the replay.
+{
+  const root = document.getElementById('mesh')
+  if (root) {
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)')
+    const q = (s, r = root) => r.querySelector(s)
+    const qa = (s, r = root) => [...r.querySelectorAll(s)]
+    const COHORTS = 4 // mixed caches: groups of destinations on different old versions
+    const DOTS = 120 // most destination dots drawn
+    const PLAY = 4000 // ms per animated run
+    const SVGNS = 'http://www.w3.org/2000/svg'
+
+    // Formatting: SI bytes, bits per second, durations, percentages.
+    const num = (v) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+    const int = (n) => Math.round(n).toLocaleString('en-US')
+    const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+    const bytes = (b) => {
+      if (b <= 0) return '0 B'
+      let u = Math.max(0, Math.min(UNITS.length - 1, Math.floor(Math.log10(b) / 3 + 1e-9)))
+      let s = num(b / 10 ** (u * 3))
+      if (+s >= 1000 && u < UNITS.length - 1) s = num(b / 10 ** (++u * 3))
+      return `${s} ${UNITS[u]}`
+    }
+    const bits = (r) => (r >= 1e9 ? `${num(r / 1e9)} Gbit/s` : `${num(r / 1e6)} Mbit/s`)
+    const dur = (t) => {
+      if (t <= 0) return '0 s'
+      if (t < 1e-3) return `${num(t * 1e6)} µs`
+      if (t < 0.1) return `${num(t * 1e3)} ms`
+      if (t < 60) return `${num(t)} s`
+      const s = Math.round(t)
+      if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`
+      const m = Math.round(t / 60)
+      if (m < 1440) return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`
+      const h = Math.round(t / 3600)
+      return `${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ''}`
+    }
+    // Origin traffic of `part` compared with `base`.
+    const versus = (part, base) => {
+      if (part === base) return 'same'
+      if (part > base) {
+        const x = part / base
+        return x >= 2 ? `${x >= 1000 ? int(x) : num(x)}× more` : `${num((x - 1) * 100)}% more`
+      }
+      const r = (1 - part / base) * 100
+      let d = 0
+      while (d < 4 && (+r.toFixed(d) >= 100 || +r.toFixed(d) === 0)) d++
+      return `${r.toFixed(d)}% less`
+    }
+
+    // The model. Bytes are SI; rates are converted from bits to bytes per second.
+    const model = (p) => {
+      const { N, S, m, seeds, Bo, B, mixed } = p
+      const M = S * m
+      const s = Math.min(seeds, N)
+      const cohorts = Math.min(COHORTS, N)
+      const U = mixed ? Math.min(S, cohorts * M) : M
+      const full = { origin: N * S, peer: 0, time: Math.max((N * S) / Bo, S / B) }
+      const inc = { origin: N * M, peer: 0, time: Math.max((N * M) / Bo, M / B) }
+      const seedT = Math.max((s * U) / Bo, U / B)
+      const rounds = N > s ? Math.ceil(Math.log2(N / s) - 1e-9) : 0
+      const roundT = M / B
+      const mesh = { origin: s * U, peer: (N - s) * M, time: seedT + rounds * roundT, seedT, rounds, roundT }
+      for (const x of [full, inc, mesh]) x.total = x.origin + x.peer
+      return { ...p, M, s, U, cohorts, full, inc, mesh }
+    }
+
+    // When machine i (0-based) completes, in modelled seconds. For full and
+    // incremental the origin serves machines in batches of max(1, floor(Bo / B)),
+    // spread over the modelled time; Mesh seeds finish first, then each round
+    // doubles the number of complete machines.
+    const plan = (r, method) => {
+      if (method === 'mesh') {
+        const { s, N } = r, { seedT, roundT } = r.mesh
+        return {
+          T: r.mesh.time,
+          at: (i) => (i < s ? seedT : seedT + Math.ceil(Math.log2((i + 1) / s) - 1e-9) * roundT),
+          done: (t) => (t < seedT - 1e-12 ? 0 : Math.min(N, s * 2 ** Math.floor((t - seedT) / roundT + 1e-9))),
+          start: (i) => (i < s ? 0 : seedT + (Math.ceil(Math.log2((i + 1) / s) - 1e-9) - 1) * roundT),
+        }
+      }
+      const T = r[method].time, kb = Math.max(1, Math.floor(r.Bo / r.B)), nb = Math.ceil(r.N / kb)
+      return {
+        T,
+        at: (i) => (T * (Math.floor(i / kb) + 1)) / nb,
+        done: (t) => Math.min(r.N, Math.floor((t / T) * nb + 1e-9) * kb),
+        start: (i) => (T * Math.floor(i / kb)) / nb,
+      }
+    }
+
+    // Inputs
+    const f = {
+      n: q('#mx-n'), size: q('#mx-size'), miss: q('#mx-miss'), seeds: q('#mx-seeds'),
+      bw: q('#mx-bw'), obw: q('#mx-obw'),
+    }
+    const LIM = { n: [1, 1000, 1], miss: [0.1, 100, 0.1], seeds: [1, 16, 1] }
+    const val = (k) => {
+      const v = parseFloat(f[k].value)
+      if (!Number.isFinite(v)) return null
+      const [lo, hi, st] = LIM[k]
+      return Math.min(hi, Math.max(lo, st === 1 ? Math.round(v) : v))
+    }
+    const read = () => {
+      const N = val('n'), miss = val('miss'), seeds = val('seeds')
+      if (N === null || miss === null || seeds === null) return null
+      return {
+        N, S: +f.size.value, m: miss / 100, seeds,
+        B: +f.bw.value / 8, Bo: +f.obw.value / 8,
+        mixed: q('input[name="mx-cache"]:checked').value === 'mixed',
+      }
+    }
+
+    // Results
+    const lanes = Object.fromEntries(qa('.mx-lanes .lane').map((l) => [l.dataset.m, l]))
+    const put = (lane, k, text) => (q(`[data-${k}]`, lanes[lane]).textContent = text)
+    const NAMES = { full: 'Full artifact', inc: 'Incremental', mesh: 'Mesh' }
+    const paintResults = (r) => {
+      const missing = bytes(r.M)
+      for (const name of ['full', 'inc', 'mesh']) {
+        const x = r[name]
+        put(name, 'o', bytes(x.origin))
+        put(name, 'p', x.peer ? bytes(x.peer) : '0 B')
+        put(name, 't', bytes(x.total))
+        put(name, 'time', dur(x.time))
+        put(name, 'vf', name === 'full' ? 'baseline' : versus(x.origin, r.full.origin))
+        put(name, 'vi', name === 'inc' ? 'baseline' : versus(x.origin, r.inc.origin))
+      }
+      put('full', 'fx', `${int(r.N)} × ${bytes(r.S)}`)
+      put('inc', 'fx', `${int(r.N)} × ${missing} missing`)
+      put('mesh', 'fx', r.mixed
+        ? `${r.s} seed${r.s > 1 ? 's' : ''} × ${bytes(r.U)} union`
+        : `${r.s} seed${r.s > 1 ? 's' : ''} × ${missing}`)
+      const limited = (pay, each) => ((pay / r.Bo) >= (each / r.B)
+        ? `${bytes(pay)} at ${bits(r.Bo * 8)} origin upload`
+        : `limited by one machine: ${bytes(each)} at ${bits(r.B * 8)}`)
+      put('full', 'tfx', limited(r.full.origin, r.S))
+      put('inc', 'tfx', limited(r.inc.origin, r.M))
+      const k = r.mesh
+      put('mesh', 'tfx', k.rounds
+        ? `${dur(k.seedT)} seed phase + ${k.rounds} round${k.rounds > 1 ? 's' : ''} × ${dur(k.roundT)}`
+        : `${dur(k.seedT)} seed phase; every destination is a seed`)
+      const peer = q('[data-peer]', lanes.mesh)
+      peer.hidden = r.N <= r.s
+      peer.textContent = `Peer traffic still crosses your network: ${int(r.N - r.s)} × ${missing} between destinations. ` +
+        (k.total > r.inc.total + 0.5 ? `Total bytes exceed incremental by ${bytes(k.total - r.inc.total)}.` : 'Total bytes equal incremental.')
+      const mixed = q('[data-mixed]', lanes.mesh)
+      mixed.hidden = !r.mixed
+      mixed.textContent = `Mixed caches: destinations miss different content, so seeds × missing no longer holds. Seeds fetch the union, approximated as min(S, ${r.cohorts} × M) = ${bytes(r.U)} for ${r.cohorts} cohort${r.cohorts > 1 ? 's' : ''}. An approximation.`
+      const note = q('[data-note]', lanes.mesh)
+      note.hidden = r.seeds <= r.N
+      note.textContent = `Seeds are capped at the number of destinations: ${r.s}.`
+    }
+
+    let liveTimer = 0
+    const announce = (r) => {
+      clearTimeout(liveTimer)
+      liveTimer = setTimeout(() => {
+        q('#mx-live').textContent = `${int(r.N)} destinations, ${bytes(r.S)} application, ${num(r.m * 100)}% missing, ${r.s} seed${r.s > 1 ? 's' : ''}. ` +
+          `Origin bytes: full artifact ${bytes(r.full.origin)}, incremental ${bytes(r.inc.origin)}, Mesh ${bytes(r.mesh.origin)} plus ${bytes(r.mesh.peer)} between peers. ` +
+          `Estimated completion: ${dur(r.full.time)}, ${dur(r.inc.time)} and ${dur(r.mesh.time)}. Idealized model, not a measurement.`
+      }, 500)
+    }
+
+    // Topology
+    const svg = q('#mx-svg'), doneEl = q('#mx-done'), clockEl = q('#mx-clock'), scaleEl = q('#mx-scale')
+    let method = 'mesh', r = null, scene = null, frame = 0, wide = null
+
+    const el = (tag, attrs, parent) => {
+      const e = document.createElementNS(SVGNS, tag)
+      for (const [a, v] of Object.entries(attrs)) e.setAttribute(a, v)
+      if (parent) parent.append(e)
+      return e
+    }
+    const text = (x, y, s, parent, anchor = 'middle') => {
+      const t = el('text', { x, y, 'text-anchor': anchor }, parent)
+      t.textContent = s
+      return t
+    }
+
+    const build = () => {
+      cancelAnimationFrame(frame)
+      wide = svg.parentElement.clientWidth >= 600
+      const mesh = method === 'mesh'
+      const nSeeds = mesh ? r.s : 0
+      const rest = r.N - nSeeds
+      const k = Math.max(1, Math.ceil(rest / DOTS))
+      const D = Math.ceil(rest / k)
+      const fs = wide ? 12 : 13
+      let W, H, origin, seedAt, dotAt, gridBox
+      if (wide) {
+        const cols = 15, rows = Math.max(1, Math.ceil(D / cols)), gx = 30, gy = 30
+        W = 760; H = 310
+        const y0 = 160 - ((rows - 1) * gy) / 2
+        origin = [56, 160]
+        const sp = nSeeds > 1 ? Math.min(18, 230 / (nSeeds - 1)) : 0
+        seedAt = (i) => [196, 160 + (i - (nSeeds - 1) / 2) * sp]
+        dotAt = (j) => [312 + (j % cols) * gx, y0 + Math.floor(j / cols) * gy]
+        gridBox = [300, y0 - 12, 324 + (cols - 1) * gx, y0 + (rows - 1) * gy + 12]
+      } else {
+        const cols = 10, rows = Math.max(1, Math.ceil(D / cols)), gx = 32, gy = 28
+        W = 360
+        origin = [180, 34]
+        const sp = nSeeds > 1 ? Math.min(20, 300 / (nSeeds - 1)) : 0
+        seedAt = (i) => [180 + (i - (nSeeds - 1) / 2) * sp, 118]
+        const y0 = 226
+        dotAt = (j) => [36 + (j % cols) * gx, y0 + Math.floor(j / cols) * gy]
+        gridBox = [24, y0 - 12, 48 + (cols - 1) * gx, y0 + (rows - 1) * gy + 12]
+        H = gridBox[3] + 12
+      }
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`)
+      svg.style.fontSize = fs + 'px'
+      svg.replaceChildren()
+      const links = el('g', {}, svg), nodes = el('g', {}, svg), labels = el('g', {}, svg), packets = el('g', { 'aria-hidden': 'true' }, svg)
+
+      // Links and labels
+      const [ox, oy] = origin
+      const end = wide ? [gridBox[0] - 4, (gridBox[1] + gridBox[3]) / 2] : [180, gridBox[1] - 34]
+      if (mesh) {
+        for (let i = 0; i < nSeeds; i++) {
+          const [sx, sy] = seedAt(i)
+          el('line', { class: 'mx-link', x1: ox, y1: oy, x2: sx, y2: sy }, links)
+        }
+        const from = wide ? [206, 160] : [180, 128]
+        el('line', { class: 'mx-link peer', x1: from[0], y1: from[1], x2: end[0], y2: end[1] }, links)
+        if (wide) {
+          text(196, seedAt(0)[1] - 14, `Seeds (${nSeeds})`, labels)
+          text(252, 152, 'peers', labels)
+        } else {
+          const sx0 = seedAt(0)[0]
+          if (sx0 > 120) text(sx0 - 12, 122, `Seeds (${nSeeds})`, labels, 'end')
+          else text(24, 150, `Seeds (${nSeeds})`, labels, 'start')
+          text(188, 164, 'peers', labels, 'start')
+        }
+      } else {
+        el('line', { class: 'mx-link', x1: wide ? ox + 12 : ox, y1: wide ? oy : oy + 12, x2: end[0], y2: end[1] }, links)
+        if (wide) text(178, 152, 'origin → every destination', labels)
+        else text(188, 120, 'to every destination', labels, 'start')
+      }
+      if (wide) text(ox, oy + 30, 'Origin', labels)
+      else text(ox + 18, oy + 4, 'Origin', labels, 'start')
+      text(gridBox[0], gridBox[1] - 10, `${mesh ? 'Other destinations' : 'Destinations'} (${int(rest)})`, labels, 'start')
+      el('rect', { class: 'mx-origin', x: ox - 10, y: oy - 10, width: 20, height: 20 }, nodes)
+
+      // Nodes: seeds are machines 0..s-1; dot j covers the next k machines.
+      const P = plan(r, method)
+      const items = []
+      for (let i = 0; i < nSeeds; i++) {
+        const [x, y] = seedAt(i)
+        items.push({ e: el('rect', { class: 'mx-node', x: x - 5, y: y - 5, width: 10, height: 10 }, nodes), x, y, first: i, last: i })
+      }
+      for (let j = 0; j < D; j++) {
+        const [x, y] = dotAt(j)
+        const first = nSeeds + j * k, last = Math.min(r.N, nSeeds + (j + 1) * k) - 1
+        items.push({ e: el('circle', { class: 'mx-node', cx: x, cy: y, r: 6 }, nodes), x, y, first, last })
+      }
+      for (const it of items) it.at = P.at(it.last)
+
+      // Flights: from the origin, or for Mesh destinations one per round in
+      // which any of a dot's machines completes, from a node already complete.
+      const minFly = 0.09 * P.T
+      const flights = []
+      const fly = (from, it, a, b, peer) => {
+        const e = peer ? el('circle', { class: 'mx-pk peer', r: 3.5 }, packets) : el('rect', { class: 'mx-pk', width: 7, height: 7 }, packets)
+        e.style.display = 'none'
+        flights.push({ e, peer, from, to: [it.x, it.y], a: Math.max(0, Math.min(a, b - minFly)), b })
+      }
+      items.forEach((it, n) => {
+        if (!mesh || it.first < nSeeds) return fly(origin, it, P.start(it.first), it.at, false)
+        const ends = new Set()
+        for (let i = it.first; i <= it.last; i++) ends.add(P.at(i))
+        let m = 0
+        for (const b of ends) {
+          const a = b - r.mesh.roundT
+          const ready = items.filter((o) => o.at <= a + 1e-12)
+          const src = ready[(n * 7919 + m++ * 104729) % ready.length] || items[0]
+          fly([src.x, src.y], it, a, b, true)
+        }
+      })
+
+      scaleEl.textContent = k === 1 ? 'Each dot is one machine' : `Each dot represents up to ${int(k)} machines`
+      svg.setAttribute('aria-label', (mesh
+        ? `${NAMES.mesh}: the origin sends ${bytes(r.U)} to each of ${r.s} seed${r.s > 1 ? 's' : ''}; peers pass ${bytes(r.M)} on to each of the other ${int(rest)} destinations.`
+        : `${NAMES[method]}: the origin sends ${bytes(method === 'full' ? r.S : r.M)} to each of ${int(r.N)} destinations.`) +
+        ` Estimated completion ${dur(P.T)}. ${scaleEl.textContent}.`)
+      scene = { P, items, flights }
+    }
+
+    const draw = (t) => {
+      const { P, items, flights } = scene
+      for (const it of items) it.e.classList.toggle('on', it.at <= t + 1e-12)
+      for (const fl of flights) {
+        const on = t >= fl.a && t < fl.b && fl.b > fl.a
+        fl.e.style.display = on ? '' : 'none'
+        if (!on) continue
+        const k = (t - fl.a) / (fl.b - fl.a)
+        const x = fl.from[0] + (fl.to[0] - fl.from[0]) * k, y = fl.from[1] + (fl.to[1] - fl.from[1]) * k
+        if (fl.peer) { fl.e.setAttribute('cx', x); fl.e.setAttribute('cy', y) }
+        else { fl.e.setAttribute('x', x - 3.5); fl.e.setAttribute('y', y - 3.5) }
+      }
+      doneEl.textContent = `${int(P.done(t))} / ${int(r.N)}`
+      clockEl.textContent = `${dur(t)} of ${dur(P.T)}`
+    }
+
+    const play = (animate) => {
+      build()
+      if (!animate || reduce.matches || !(scene.P.T > 0)) return draw(scene.P.T)
+      const t0 = performance.now()
+      const tick = (now) => {
+        const k = Math.min(1, (now - t0) / PLAY)
+        draw(k * scene.P.T)
+        if (k < 1) frame = requestAnimationFrame(tick)
+      }
+      draw(0)
+      frame = requestAnimationFrame(tick)
+    }
+
+    const update = (animate) => {
+      const p = read()
+      if (!p) return
+      r = model(p)
+      paintResults(r)
+      announce(r)
+      play(animate)
+    }
+
+    // Wire up
+    q('#mx-form').hidden = false
+    q('#mx-viz').hidden = false
+    q('#mx-form').addEventListener('submit', (e) => e.preventDefault())
+    for (const k of Object.keys(f)) {
+      f[k].addEventListener('input', () => update(false))
+      f[k].addEventListener('change', () => {
+        if (LIM[k]) {
+          const v = val(k)
+          f[k].value = v === null ? f[k].defaultValue : String(v)
+        }
+        update(false)
+      })
+    }
+    for (const radio of qa('input[name="mx-cache"]')) radio.addEventListener('change', () => update(false))
+    const sw = qa('.mx-sw button')
+    for (const b of sw) {
+      b.addEventListener('click', () => {
+        method = b.dataset.method
+        for (const x of sw) x.setAttribute('aria-pressed', x === b)
+        play(true)
+      })
+    }
+    q('#mx-replay').addEventListener('click', () => play(true))
+    let resizeTimer = 0
+    addEventListener('resize', () => {
+      clearTimeout(resizeTimer)
+      resizeTimer = setTimeout(() => {
+        if (r && (svg.parentElement.clientWidth >= 600) !== wide) play(false)
+      }, 150)
+    })
+
+    r = model(read())
+    paintResults(r)
+    play(false)
+    // Play once when the section first comes into view.
+    if ('IntersectionObserver' in window && !reduce.matches) {
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) { io.disconnect(); play(true) }
+      }, { threshold: 0.4 })
+      io.observe(q('#mx-viz'))
+    }
+  }
+}
