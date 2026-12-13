@@ -26,6 +26,19 @@ benchmarks/rails.sh /tmp/wsr --ssh user@127.0.0.1:22 --ssh-key ~/.ssh/bench \
   --reps 3 --rtt-ms 20 --mbps 100 --out rails.json
 ```
 
+Fleet deploys, one release rolled out to many real hosts (see
+[Fleet deploys](#fleet-deploys)):
+
+```sh
+# hosts.txt: one host per line, "user@host[:port] lan-address [remote-dir]"
+PUBLISH=s3://bucket/fleet SSH_KEY=~/.ssh/bench \
+  benchmarks/fleet.sh hosts.txt build/r1 build/r2 > fleet.md
+
+# Dry run of the same script on this machine: N hosts as directories
+# behind an emulated uplink, the bucket served over an emulated link
+benchmarks/fleet-local.sh build/r1 build/r2
+```
+
 `--work` must be empty or absent and on the filesystem you want to measure.
 The suite prints a Markdown table on stdout, progress on stderr and, with
 `--out`, every sample with wall time, CPU time and peak RSS (from GNU
