@@ -146,7 +146,7 @@ enum Command {
     /// For thresholds: each holder of a release key co-signs the statement
     /// the publisher wrote. The statement itself is not changed.
     Cosign {
-        /// Bucket (s3://, gs://, azure://, file://)
+        /// Bucket (s3://, gs://, azure://, oci://, file://)
         bucket: String,
         /// Reference name
         name: String,
@@ -161,7 +161,7 @@ enum Command {
     /// bucket, or a hosting platform (netlify://, vercel://, cloudflare-pages://)
     Push {
         snapshot: String,
-        /// Release root (directory, ssh://host/path), bucket (s3://, gs://, azure://, file://)
+        /// Release root (directory, ssh://host/path), bucket (s3://, gs://, azure://, oci://, file://)
         /// or hosting platform (netlify://SITE, vercel://[TEAM/]PROJECT, cloudflare-pages://ACCOUNT/PROJECT)
         destination: String,
         /// Publish it as the destination's current release (release roots only)
@@ -183,7 +183,7 @@ enum Command {
         allow_http: bool,
     },
     /// Fetch a snapshot into the store from a release root (local or
-    /// ssh://), a bucket (s3://, gs://, azure://, file:// or https://.../refs/NAME.snap.json)
+    /// ssh://), a bucket (s3://, gs://, azure://, oci://, file:// or https://.../refs/NAME.snap.json)
     /// or a published bundle (https://.../app.snap)
     Pull {
         source: String,
@@ -227,7 +227,7 @@ enum Command {
     /// --every, keeps checking the reference and activates each new snapshot;
     /// it stops cleanly on SIGTERM or Ctrl-C.
     Sync {
-        /// Bucket (s3://, gs://, azure://, file://) or descriptor URL (https://.../refs/NAME.snap.json)
+        /// Bucket (s3://, gs://, azure://, oci://, file://) or descriptor URL (https://.../refs/NAME.snap.json)
         source: String,
         /// For a bucket, the reference name or snapshot identity to follow; for a URL, an identity the snapshot must match
         snapshot: Option<String>,
@@ -451,7 +451,7 @@ enum RootCommand {
     /// receivers that pinned an earlier version find it
     Publish {
         file: PathBuf,
-        /// Bucket (s3://, gs://, azure://, file://)
+        /// Bucket (s3://, gs://, azure://, oci://, file://)
         bucket: String,
         /// The root it replaces, when the bucket does not hold it
         #[arg(long, value_name = "FILE")]
@@ -1449,7 +1449,7 @@ fn run_sync(
         (b, key, snapshot, name)
     } else {
         return Err(Error::InvalidArgument(
-            "sync follows a bucket (s3://, gs://, azure://, file://) or a descriptor URL (https://.../refs/NAME.snap.json)"
+            "sync follows a bucket (s3://, gs://, azure://, oci://, file://) or a descriptor URL (https://.../refs/NAME.snap.json)"
                 .into(),
         ));
     };

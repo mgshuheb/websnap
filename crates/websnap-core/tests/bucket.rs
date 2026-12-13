@@ -554,3 +554,101 @@ fn ureq_get(url: &str) -> String {
     std::io::Read::read_to_string(&mut c, &mut out).unwrap();
     out
 }
+
+/// Against a real registry (`docker run -p 5000:5000 registry:2`), named by
+/// `WEBSNAP_TEST_OCI_REGISTRY` (`localhost:5000`).
+#[test]
+fn oci_registry_round_trip() {
+    let Ok(registry) = std::env::var("WEBSNAP_TEST_OCI_REGISTRY") else {
+        eprintln!("WEBSNAP_TEST_OCI_REGISTRY is not set; skipping");
+        return;
+    };
+    let t = TempDir::new("bucket-oci");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    write(&src, "assets/big.bin", &noise(1 << 20, 3));
+    write(&src, "assets/tricky.bin", &[&[0x28, 0xB5, 0x2F, 0xFD][..], b"looks like zstd"].concat());
+    let publisher = store_at(&t.join("publisher"));
+    let (m1, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    let repo = format!("oci://{registry}/websnap-test/app-{}", std::process::id());
+    let http = HttpOptions { allow_insecure: true, authorization: None };
+    let b = bucket::open(&repo, &http).unwrap();
+    let key: std::sync::Arc<SecretKey> = SecretKey::generate().unwrap().into();
+    let release = websnap_core::release::ReleaseOptions { keys: vec![key.clone()], ..Default::default() };
+    let r1 = bucket::publish(&publisher, b.as_ref(), &m1.snapshot_id(), Some("stable"), &release).unwrap();
+    assert_eq!(r1.objects_sent as usize, m1.unique_blobs().len());
+    assert!(bucket::publish(&publisher, b.as_ref(), &m1.snapshot_id(), Some("stable"), &release).unwrap().up_to_date);
+
+    let policy = TrustPolicy { trusted: vec![key.public()], require_release: true, ..Default::default() };
+    let reader = store_at(&t.join("reader"));
+    bucket::fetch(&reader, b.as_ref(), "refs/stable.snap.json", None, None, &policy).unwrap();
+    restore(&reader, &m1, &t.join("out"), &RestoreOptions::default()).unwrap();
+    assert_eq!(scan_id(&t.join("out")), m1.snapshot_id());
+
+    write(&src, "index.html", b"<h1>v2</h1>");
+    let (m2, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    assert_eq!(
+        bucket::publish(&publisher, b.as_ref(), &m2.snapshot_id(), Some("stable"), &release).unwrap().objects_sent,
+        1
+    );
+    let f2 = bucket::fetch(&reader, b.as_ref(), "refs/stable.snap.json", None, None, &policy).unwrap();
+    assert_eq!((f2.snapshot, f2.objects_sent), (m2.snapshot_id(), 1));
+    assert!(b.get("refs/missing.snap.json", 1 << 20).unwrap().is_none());
+}
+
+#[test]
+fn oci_bearer_token_exchange() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let mut c = c.unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut auth = String::new();
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap() <= 2 {
+                    break;
+                }
+                if h.to_ascii_lowercase().starts_with("authorization:") {
+                    auth = h[14..].trim().to_string();
+                }
+            }
+            let path = first.split_whitespace().nth(1).unwrap().to_string();
+            log.lock().unwrap().push(format!("{path} {auth}"));
+            let reply = if path.starts_with("/token") {
+                (200, r#"{"token":"T0K"}"#.to_string(), String::new())
+            } else if auth == "Bearer T0K" {
+                (404, "{}".into(), String::new())
+            } else {
+                let realm = format!("http://{addr}/token");
+                (
+                    401,
+                    "{}".into(),
+                    format!(
+                        "WWW-Authenticate: Bearer realm=\"{realm}\",service=\"reg\",scope=\"repository:team/app:pull\"\r\n"
+                    ),
+                )
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 {} X\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.0,
+                reply.2,
+                reply.1.len(),
+                reply.1
+            );
+        }
+    });
+    let b = bucket::open(&format!("oci://{addr}/team/app"), &HttpOptions { allow_insecure: true, authorization: None })
+        .unwrap();
+    assert!(b.get("refs/main.snap.json", 1 << 20).unwrap().is_none());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen[1].starts_with("/token?service=reg&scope=repository%3Ateam%2Fapp%3Apull"), "{seen:?}");
+    assert_eq!(seen[2], "/v2/team/app/manifests/r-main Bearer T0K");
+}

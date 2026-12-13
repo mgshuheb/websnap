@@ -10,6 +10,8 @@
 //! - `gs://bucket/prefix`: Google Cloud Storage through its S3-compatible
 //!   XML API, with HMAC keys in the same variables.
 //! - `azure://account/container/prefix`: Azure Blob Storage with a SAS token.
+//! - `oci://registry/repository`: an OCI registry, each key an artifact
+//!   ([`crate::oci`]).
 //! - `file:///path`: a local directory, for example one to upload to a
 //!   static host or CDN afterwards.
 //! - `https://host/prefix/refs/<name>.snap.json`: read-only, any web server.
@@ -68,7 +70,7 @@ pub trait Bucket: Send + Sync {
 
 /// Whether `location` names a bucket that can be published to.
 pub fn is_bucket(location: &str) -> bool {
-    ["s3://", "gs://", "azure://", "file://"].iter().any(|p| location.starts_with(p))
+    ["s3://", "gs://", "azure://", "oci://", "file://"].iter().any(|p| location.starts_with(p))
 }
 
 /// Whether `location` is the HTTPS URL of a bucket descriptor.
@@ -86,10 +88,12 @@ pub fn open(location: &str, http: &HttpOptions) -> Result<Box<dyn Bucket>> {
         Ok(Box::new(S3Bucket::new(rest, Some("https://storage.googleapis.com"), http)?))
     } else if let Some(rest) = location.strip_prefix("azure://") {
         Ok(Box::new(AzureBucket::new(rest, http)?))
+    } else if let Some(rest) = location.strip_prefix("oci://") {
+        Ok(Box::new(crate::oci::OciBucket::new(rest, http)?))
     } else if location.starts_with("file://") {
         Ok(Box::new(DirBucket::new(file_url_path(location)?)))
     } else {
-        Err(Error::InvalidArgument(format!("{location} is not an s3://, gs://, azure:// or file:// location")))
+        Err(Error::InvalidArgument(format!("{location} is not an s3://, gs://, azure://, oci:// or file:// location")))
     }
 }
 
