@@ -1,0 +1,8 @@
+{
+  "name": "websnap-example-electron",
+  "private": true,
+  "main": "main.js",
+  "scripts": { "start": "electron ." },
+  "dependencies": { "@websnap/electron": "file:../../../packages/electron" },
+  "devDependencies": { "electron": "^45.7.0" }
+}
