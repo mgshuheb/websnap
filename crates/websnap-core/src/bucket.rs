@@ -658,6 +658,10 @@ pub(crate) enum PeerReply {
     /// The peer is at its connection limit (HTTP 503) or asks for less
     /// (HTTP 429): worth asking again shortly, unlike a peer that is down.
     Busy,
+    /// The connection was refused or reset at once. A peer that is not
+    /// running answers so, but so does one whose queue of new connections
+    /// is full (Windows refuses rather than delays them).
+    Refused,
 }
 
 /// Status and body of a response, mapped to the bucket's results.
@@ -896,7 +900,15 @@ impl HttpBucket {
         if let Some(a) = &self.auth {
             req = req.header("Authorization", a);
         }
-        let mut resp = req.call().map_err(|e| call_error(&display, e))?;
+        let mut resp = match req.call() {
+            Ok(r) => r,
+            Err(ureq::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset) =>
+            {
+                return Ok(PeerReply::Refused);
+            }
+            Err(e) => return Err(call_error(&display, e)),
+        };
         if matches!(resp.status().as_u16(), 503 | 429) {
             return Ok(PeerReply::Busy);
         }

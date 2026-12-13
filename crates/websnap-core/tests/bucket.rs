@@ -545,6 +545,62 @@ fn peers_serve_verified_content_and_fall_back_to_the_origin() {
     assert_eq!(server.join().unwrap().unwrap_err().kind(), ErrorKind::Cancelled);
 }
 
+#[test]
+fn a_refused_peer_is_tried_again() {
+    use websnap_core::bucket::Bucket;
+    use websnap_core::peer::{PeerBucket, serve};
+    let t = TempDir::new("bucket-peer-refused");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    let publisher = store_at(&t.join("publisher"));
+    let (m, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    let origin = t.join("bucket");
+    bucket::publish(&publisher, &DirBucket::new(&origin), &m.snapshot_id(), Some("main"), &Default::default()).unwrap();
+    let keys: Vec<String> = m
+        .unique_blobs()
+        .iter()
+        .map(|(id, _)| {
+            let hex = id.to_hex();
+            format!("objects/{}/{hex}", &hex[..2])
+        })
+        .collect();
+
+    // Nothing listens yet: the connection is refused, as a peer whose queue
+    // of new connections is full refuses on Windows.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let b = PeerBucket::new(Box::new(DirBucket::new(&origin)), &[format!("http://{addr}")], false).unwrap();
+    assert!(b.get(&keys[0], 1 << 20).unwrap().is_some());
+    assert_eq!(b.peer_bytes(), 0);
+
+    // Then it serves: after a short pause it is used, not dropped for the
+    // rest of the transfer.
+    let Ok(listener) = TcpListener::bind(addr) else {
+        eprintln!("{addr} was taken in the meantime; skipping");
+        return;
+    };
+    let control = websnap_core::control::Control::new();
+    let stop = control.clone();
+    let server = std::thread::spawn(move || {
+        let open = || {
+            websnap_core::Store::open_with(
+                t.join("publisher"),
+                websnap_core::store::Access::Shared,
+                Default::default(),
+            )
+        };
+        serve(&open, listener, &control)
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    for k in &keys[1..] {
+        assert!(b.get(k, 1 << 20).unwrap().is_some());
+    }
+    assert!(b.peer_bytes() > 0, "the peer was not asked again");
+    stop.cancel();
+    let _ = server.join();
+}
+
 fn ureq_get(url: &str) -> String {
     let addr = url.trim_start_matches("http://").split('/').next().unwrap();
     let path = &url[url.find(addr).unwrap() + addr.len()..];

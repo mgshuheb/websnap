@@ -12,8 +12,11 @@
 //! before using it; a missing, failing or wrong answer falls through to the
 //! next peer and then to the origin. A peer at its connection limit
 //! (answering 503) is asked again after a short random wait, a few times;
-//! still busy, it is skipped for a pause that grows while it stays busy. One
-//! that cannot be reached is skipped for the rest of the transfer.
+//! still busy, it is skipped for a pause that grows while it stays busy. A
+//! refused connection counts as busy too (Windows refuses connections when
+//! a server's queue is full), until requests are refused three times in a
+//! row; then, as when a peer cannot be reached at all, it is skipped for the
+//! rest of the transfer.
 //! Everything else is read from the
 //! origin, and the fetch then verifies every object again as usual. A peer
 //! can therefore withhold content (making the fetch use the origin) but not
@@ -114,7 +117,20 @@ struct Peer {
 struct Busy {
     until: Option<Instant>,
     strikes: u32,
+    /// Requests in a row that ended refused, with no answer in between.
+    refused: u32,
 }
+
+/// How a request to a peer ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Answered,
+    Busy,
+    Refused,
+}
+
+/// Requests in a row that end refused before a peer counts as down.
+const REFUSED_LIMIT: u32 = 3;
 
 const BUSY_FIRST: Duration = Duration::from_millis(100);
 const BUSY_MAX: Duration = Duration::from_secs(2);
@@ -135,7 +151,7 @@ impl Peer {
         let mut wait = BUSY_RETRY_FIRST;
         for _ in 0..BUSY_RETRIES {
             match self.bucket.get_from_peer(key, limit)? {
-                PeerReply::Busy => {
+                PeerReply::Busy | PeerReply::Refused => {
                     let mut r = [0u8; 1];
                     let jitter = if getrandom::fill(&mut r).is_ok() { u32::from(r[0]) } else { 128 };
                     std::thread::sleep(wait + wait * jitter / 256);
@@ -147,13 +163,24 @@ impl Peer {
         self.bucket.get_from_peer(key, limit)
     }
 
-    fn answered(&self, busy: bool) {
+    /// Records how a request ended.
+    fn answered(&self, answer: Answer) {
         let mut b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        if busy {
+        match answer {
+            Answer::Refused => {
+                b.refused += 1;
+                if b.refused >= REFUSED_LIMIT {
+                    self.down.store(true, Ordering::Relaxed);
+                }
+            }
+            Answer::Busy => b.refused = 0,
+            Answer::Answered => {}
+        }
+        if answer != Answer::Answered {
             let pause = BUSY_FIRST.saturating_mul(1 << b.strikes.min(5)).min(BUSY_MAX);
             b.until = Some(Instant::now() + pause);
             b.strikes += 1;
-        } else if b.strikes > 0 {
+        } else {
             *b = Busy::default();
         }
     }
@@ -216,14 +243,16 @@ impl Bucket for PeerBucket {
         for p in self.peers.iter().filter(|p| p.available()) {
             match p.get_waiting(key, limit) {
                 Ok(PeerReply::Found(body)) if verify(content, &body, limit) => {
-                    p.answered(false);
+                    p.answered(Answer::Answered);
                     self.peer_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
                     return Ok(Some(body));
                 }
                 // Still busy after waiting: skipped for a pause that grows
                 // while it stays busy, not for the rest of the transfer.
-                Ok(PeerReply::Busy) => p.answered(true),
-                Ok(_) => p.answered(false),
+                Ok(PeerReply::Busy) => p.answered(Answer::Busy),
+                Ok(PeerReply::Refused) => p.answered(Answer::Refused),
+                // Missing, or not the content its key names.
+                Ok(_) => p.answered(Answer::Answered),
                 Err(e) if e.kind() == crate::ErrorKind::Cancelled => return Err(e),
                 // An unreachable peer is skipped for the rest of the transfer.
                 Err(e) if e.kind() == crate::ErrorKind::Transport => p.down.store(true, Ordering::Relaxed),
@@ -294,7 +323,8 @@ pub fn serve(open: &(dyn Fn() -> Result<Store> + Sync), listener: TcpListener, c
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+                // Short, so that a burst of connections does not fill the queue.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(Error::Transport(format!("accept: {e}"))),
             }
