@@ -10,6 +10,8 @@
 //! refs/<name>                named references ("b3:<hex>\n")
 //! pins/<64 hex>              pinned snapshots (empty files)
 //! transfers/<64 hex>         manifests of incomplete transfers
+//! leases/<64 hex>            manifests protected until a time (unix
+//!                            seconds), for content being served to peers
 //! history.jsonl              append-only snapshot history
 //! tmp/                       staging area for atomic publication
 //! lock                       advisory lock: shared for normal operations,
@@ -160,7 +162,7 @@ impl Store {
 
     pub fn open_with(root: impl Into<PathBuf>, access: Access, opts: StoreOptions) -> Result<Store> {
         let root = root.into();
-        for d in ["objects", "manifests", "snapshots", "refs", "pins", "transfers", "tmp", "sessions"] {
+        for d in ["objects", "manifests", "snapshots", "refs", "pins", "transfers", "leases", "tmp", "sessions"] {
             let p = root.join(d);
             fs::create_dir_all(&p).map_err(Error::io("create directory", &p))?;
         }
@@ -641,6 +643,41 @@ impl Store {
         Ok(live)
     }
 
+    /// Protects the content of `manifest` from garbage collection for
+    /// `ttl`, replacing any earlier lease on it. Leases expire on their own,
+    /// so a holder that stops renewing (or dies) cannot keep content alive.
+    pub fn lease(&self, manifest: &ObjectId, ttl: std::time::Duration) -> Result<()> {
+        let until = now_secs().saturating_add(ttl.as_secs().max(1));
+        self.publish_replace(&self.root.join("leases").join(manifest.to_hex()), until.to_string().as_bytes())
+    }
+
+    /// Ends a lease early.
+    pub fn release_lease(&self, manifest: &ObjectId) -> Result<()> {
+        let path = self.root.join("leases").join(manifest.to_hex());
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::io("remove", &path)(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Manifests under an unexpired lease. Expired and unreadable leases
+    /// are removed.
+    fn live_leases(&self) -> Result<HashSet<ObjectId>> {
+        let dir = self.root.join("leases");
+        let now = now_secs();
+        let mut live = HashSet::new();
+        for id in list_hex_dir(&dir)? {
+            let until = fs::read_to_string(dir.join(id.to_hex())).ok().and_then(|s| s.trim().parse::<u64>().ok());
+            match until {
+                Some(t) if t > now => {
+                    live.insert(id);
+                }
+                _ => self.release_lease(&id)?,
+            }
+        }
+        Ok(live)
+    }
+
     pub fn end_transfer(&self, manifest: &ObjectId) -> Result<()> {
         let path = self.root.join("transfers").join(manifest.to_hex());
         match fs::remove_file(&path) {
@@ -831,6 +868,9 @@ impl Store {
             live_manifests.insert(self.get_descriptor(s)?.manifest);
         }
         live_manifests.extend(self.live_transfers()?);
+        // A lease may be taken before its manifest arrives; it protects
+        // nothing until then.
+        live_manifests.extend(self.live_leases()?.into_iter().filter(|m| self.has_manifest(m)));
 
         let mut live_blobs: HashSet<ObjectId> = HashSet::new();
         for m in &live_manifests {

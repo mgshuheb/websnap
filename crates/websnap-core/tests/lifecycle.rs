@@ -363,6 +363,34 @@ fn gc_protects_incomplete_transfers() {
 }
 
 #[test]
+fn gc_honours_leases_until_they_expire() {
+    let t = TempDir::new("gc-lease");
+    let root = t.join("store");
+    sample_app(&t.join("v1"), 1);
+    let m = {
+        let store = store_at(&root);
+        let m = create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap().0;
+        store.lease(&m.id(), std::time::Duration::from_secs(600)).unwrap();
+        // A lease on a manifest that has not arrived protects nothing and
+        // must not stop collection.
+        store.lease(&websnap_core::ObjectId::blob(b"not here"), std::time::Duration::from_secs(600)).unwrap();
+        store.remove_snapshot(&m.snapshot_id()).unwrap();
+        m
+    };
+    let store = exclusive_store_at(&root);
+    let r = store.gc(GcOptions { dry_run: false, keep_last: None }).unwrap();
+    assert_eq!(r.objects_removed, 0);
+    assert_eq!(r.manifests_removed, 0);
+    // An expired lease protects nothing and is removed.
+    let lease = root.join("leases").join(m.id().to_hex());
+    std::fs::write(&lease, "1").unwrap();
+    let r = store.gc(GcOptions { dry_run: false, keep_last: None }).unwrap();
+    assert_eq!(r.objects_retained, 0);
+    assert!(!lease.exists());
+    store.release_lease(&m.id()).unwrap();
+}
+
+#[test]
 fn source_modification_during_pack_is_detected() {
     // Exercise the size check directly: a file that grows between listing
     // and reading must not be packed silently.
