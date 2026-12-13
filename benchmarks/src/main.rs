@@ -76,9 +76,19 @@ struct SuiteArgs {
     /// Write results as JSON here
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Comma-separated scenario groups: local,network,delta
+    /// Comma-separated scenario groups: local,network,delta,app
     #[arg(long, default_value = "local,network,delta")]
     groups: String,
+    /// A built application release as LABEL=DIR, for the app group; give it
+    /// once per release, in deployment order
+    #[arg(long = "app", value_parser = parse_app)]
+    apps: Vec<(String, PathBuf)>,
+}
+
+fn parse_app(s: &str) -> Result<(String, PathBuf), String> {
+    let (label, dir) = s.split_once('=').ok_or("expected LABEL=DIR")?;
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{dir}: {e}"))?;
+    Ok((label.to_string(), dir))
 }
 
 fn main() {
@@ -260,6 +270,7 @@ fn environment(a: &SuiteArgs) -> Value {
         "casync": first_line("casync", "--version"),
         "size": a.size,
         "edits": a.edits,
+        "apps": a.apps.iter().map(|(l, d)| json!({"label": l, "dir": d})).collect::<Vec<_>>(),
         "reps": a.reps,
         "link": {"rtt_ms": a.rtt_ms, "mbps": a.mbps, "emulation": "userspace TCP proxy (benchmarks/src/netem.rs)"},
     })
@@ -273,14 +284,16 @@ fn suite(a: SuiteArgs) {
     let groups: Vec<&str> = a.groups.split(',').collect();
     let mut results = Vec::new();
 
-    eprintln!("generating {} byte release and a {}-edit successor", a.size, a.edits);
-    if !work.join("v1").exists() {
-        dataset::generate(&work.join("v1"), a.size, 1);
+    if groups.iter().any(|g| ["local", "network", "delta"].contains(g)) {
+        eprintln!("generating {} byte release and a {}-edit successor", a.size, a.edits);
+        if !work.join("v1").exists() {
+            dataset::generate(&work.join("v1"), a.size, 1);
+        }
+        run("rm -rf v2 && cp -a v1 v2", &work);
+        dataset::mutate(&work.join("v2"), a.edits, 2);
+        let (_, du) = sh("du -sb v1 | cut -f1; find v1 -type f | wc -l", &work);
+        eprintln!("v1: {}", du.split_whitespace().collect::<Vec<_>>().join(" bytes, ") + " files");
     }
-    run("rm -rf v2 && cp -a v1 v2", &work);
-    dataset::mutate(&work.join("v2"), a.edits, 2);
-    let (_, du) = sh("du -sb v1 | cut -f1; find v1 -type f | wc -l", &work);
-    eprintln!("v1: {}", du.split_whitespace().collect::<Vec<_>>().join(" bytes, ") + " files");
 
     let ws_json = |store: &str, args: &str| format!("{ws} --store {store} --json {args}");
     let parse =
@@ -347,6 +360,14 @@ fn suite(a: SuiteArgs) {
             network(&a, &work, &ws, ssh, &mut results);
         } else {
             eprintln!("skipping network scenarios: --ssh not given");
+        }
+    }
+
+    if groups.contains(&"app") {
+        match (&a.ssh, a.apps.is_empty()) {
+            (_, true) => eprintln!("skipping app scenarios: --app not given"),
+            (None, _) => eprintln!("skipping app scenarios: --ssh not given"),
+            (Some(ssh), false) => app(&a, &work, &ws, ssh, &mut results),
         }
     }
 
@@ -476,6 +497,121 @@ fn network(a: &SuiteArgs, work: &Path, ws: &str, ssh: &str, results: &mut Vec<Sc
     let (sample, _) = sh(&format!("{ssh_cmd} {userhost} true"), work);
     results.push(summarize("network", "SSH connection setup", "ssh true", &label, vec![sample]));
     run(&format!("rm -rf {rp} src"), work);
+}
+
+/// Successive releases of a built application (`--app`), deployed over the
+/// emulated link: the first to an empty destination, each later one to a
+/// destination holding the earlier ones. The trees are used as given, so
+/// they should hold exactly what is deployed.
+fn app(a: &SuiteArgs, work: &Path, ws: &str, ssh: &str, results: &mut Vec<Scenario>) {
+    let (userhost, port) = ssh.rsplit_once(':').expect("--ssh user@host:port");
+    let proxy = netem::start(format!("{}:{port}", userhost.rsplit('@').next().unwrap()), link(a.rtt_ms, a.mbps));
+    let key = a.ssh_key.as_ref().map(|k| format!("-i {}", k.display())).unwrap_or_default();
+    let ssh_cmd = format!(
+        "ssh {key} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p {}",
+        proxy.port
+    );
+    let remote = work.join("app-remote");
+    let rp = remote.to_str().unwrap();
+    let env = format!("WEBSNAP_SSH='{ssh_cmd}' WEBSNAP_REMOTE_COMMAND={ws}");
+    let dest = format!("ssh://{userhost}:{}{rp}/site", proxy.port);
+    let label = format!("{} ms RTT, {} Mbit/s", a.rtt_ms, a.mbps);
+    let dirs: Vec<String> = a.apps.iter().map(|(_, d)| d.to_str().unwrap().to_string()).collect();
+    for (_, d) in &a.apps {
+        let (_, out) = sh(&format!("du -sb {0} | cut -f1; find {0} -type f | wc -l", d.display()), work);
+        eprintln!("{}: {}", d.display(), out.split_whitespace().collect::<Vec<_>>().join(" bytes, ") + " files");
+    }
+
+    let names = |i: usize| format!("app{i}");
+    let mut s = Vec::new();
+    for _ in 0..a.reps {
+        run("rm -rf app-st && sync", work);
+        let (mut x, out) = sh(&format!("{ws} --store app-st --json pack {} --name {}", dirs[0], names(0)), work);
+        x.detail = out.lines().last().and_then(|l| serde_json::from_str(l).ok());
+        s.push(x);
+    }
+    results.push(summarize("app", &a.apps[0].0, "websnap pack", "cold store", s));
+    for (i, dir) in dirs.iter().enumerate().skip(1) {
+        let mut s = Vec::new();
+        for _ in 0..a.reps {
+            run("rm -rf app-st2 && cp -a app-st app-st2 && sync", work);
+            let (mut x, out) = sh(&format!("{ws} --store app-st2 --json pack {dir} --name {}", names(i)), work);
+            x.detail = out.lines().last().and_then(|l| serde_json::from_str(l).ok());
+            s.push(x);
+        }
+        run("rm -rf app-st && mv app-st2 app-st", work);
+        results.push(summarize("app", &a.apps[i].0, "websnap pack", "store holds the previous release", s));
+    }
+
+    let mut measure_net = |name: &str, tool: &str, notes: &str, setup: &str, cmd: &str| {
+        let mut s = Vec::new();
+        for _ in 0..a.reps {
+            run(setup, work);
+            run("sync", work);
+            let before = proxy.bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let (mut x, out) = sh(cmd, work);
+            x.wire_bytes = Some(proxy.bytes.load(std::sync::atomic::Ordering::Relaxed) - before);
+            x.detail = out.lines().last().and_then(|l| serde_json::from_str(l).ok());
+            s.push(x);
+        }
+        results.push(summarize("app", name, tool, &format!("{label}; {notes}"), s));
+    };
+
+    let first = &a.apps[0].0;
+    measure_net(
+        first,
+        "websnap push --activate",
+        "empty destination; verified and activated",
+        &format!("rm -rf {rp}"),
+        &format!("{env} {ws} --store app-st --json push {} {dest} --activate", names(0)),
+    );
+    measure_net(
+        first,
+        "rsync -az",
+        "empty destination; no verification",
+        &format!("rm -rf {rp} && mkdir -p {rp}"),
+        &format!("rsync -az -e \"{ssh_cmd}\" {}/ {userhost}:{rp}/rsync/", dirs[0]),
+    );
+    measure_net(
+        first,
+        "tar | zstd -3 | ssh",
+        "empty destination; no verification",
+        &format!("rm -rf {rp}"),
+        &format!(
+            "tar -cf - -C {} . | zstd -q -3 -T0 | {ssh_cmd} {userhost} 'mkdir -p {rp}/tar && zstd -dcq | tar -xf - -C {rp}/tar'",
+            dirs[0]
+        ),
+    );
+    for i in 1..dirs.len() {
+        let name = &a.apps[i].0;
+        let earlier = (0..i).map(names).collect::<Vec<_>>().join(" ");
+        measure_net(
+            name,
+            "websnap push --activate",
+            &format!(
+                "destination holds the {i} earlier release(s), the last active; verified and activated atomically"
+            ),
+            &format!(
+                "rm -rf {rp} && for v in {earlier}; do {ws} --store app-st -q push $v {rp}/site --activate || exit 1; done"
+            ),
+            &format!("{env} {ws} --store app-st --json push {} {dest} --activate", names(i)),
+        );
+        measure_net(
+            name,
+            "rsync -az --delete --link-dest",
+            "new release directory, unchanged files hard-linked from the previous one; no verification",
+            &format!("rm -rf {rp} && mkdir -p {rp}/rel && cp -a {} {rp}/rel/prev", dirs[i - 1]),
+            &format!("rsync -az --delete --link-dest=../prev -e \"{ssh_cmd}\" {}/ {userhost}:{rp}/rel/next/", dirs[i]),
+        );
+        measure_net(
+            name,
+            "rsync -az --delete",
+            "in place, not atomic, size and mtime quick check",
+            &format!("rm -rf {rp} && mkdir -p {rp} && cp -a {} {rp}/rsync", dirs[i - 1]),
+            &format!("rsync -az --delete -e \"{ssh_cmd}\" {}/ {userhost}:{rp}/rsync/", dirs[i]),
+        );
+    }
+    run(&format!("rm -rf {rp} app-st"), work);
 }
 
 fn have(tool: &str) -> bool {
