@@ -155,8 +155,8 @@ def _path(p: Path | None) -> str | None:
 def _keys(k: Path | Iterable[Path] | None) -> list[str] | None:
     if k is None:
         return None
-    if isinstance(k, (str, bytes, os.PathLike)):
-        return [os.fspath(k)]  # type: ignore[list-item]
+    if isinstance(k, (str, os.PathLike)):
+        return [os.fspath(k)]
     return [os.fspath(p) for p in k]
 
 
