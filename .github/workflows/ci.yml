@@ -359,3 +359,43 @@ jobs:
           unformatted="$(gofmt -l .)"
           if [[ -n "$unformatted" ]]; then echo "gofmt: $unformatted"; exit 1; fi
           if [[ "$RUNNER_OS" == Windows ]]; then go test -count=1 -v ./...; else go test -count=1 -race -v ./...; fi
+
+  ruby:
+    name: ruby ${{ matrix.ruby }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ruby the gemspec allows, and a current one everywhere.
+          - { os: ubuntu-24.04, ruby: '3.1' }
+          - { os: ubuntu-24.04, ruby: '3.4' }
+          - { os: macos-15, ruby: '3.4' }
+          - { os: windows-2022, ruby: '3.4' }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      - run: cargo build --release --locked -p websnap-cli
+      - name: S3 emulator
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet 'moto[server]==5.2.7' boto3==1.44.23
+          nohup "$RUNNER_TEMP/venv/bin/python" -m moto.server -H 127.0.0.1 -p 5055 > "$RUNNER_TEMP/moto.log" 2>&1 &
+          for _ in $(seq 100); do (echo > /dev/tcp/127.0.0.1/5055) 2> /dev/null && break; sleep 0.1; done
+          AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test "$RUNNER_TEMP/venv/bin/python" -c '
+          import boto3
+          boto3.client("s3", endpoint_url="http://127.0.0.1:5055", region_name="us-east-1").create_bucket(Bucket="releases")'
+          echo "WEBSNAP_TEST_S3_ENDPOINT=http://127.0.0.1:5055" >> "$GITHUB_ENV"
+      - name: Test and build the gem
+        working-directory: ruby
+        run: |
+          rake
+          gem build websnap.gemspec

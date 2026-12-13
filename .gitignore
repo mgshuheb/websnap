@@ -35,3 +35,6 @@ examples/frameworks/*/.angular/
 
 # Tauri example: generated capability schemas
 examples/desktop/tauri/gen/
+
+# Ruby
+/ruby/*.gem
