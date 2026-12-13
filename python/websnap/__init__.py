@@ -152,6 +152,14 @@ def _path(p: Path | None) -> str | None:
     return None if p is None else os.fspath(p)
 
 
+def _keys(k: Path | Iterable[Path] | None) -> list[str] | None:
+    if k is None:
+        return None
+    if isinstance(k, (str, bytes, os.PathLike)):
+        return [os.fspath(k)]  # type: ignore[list-item]
+    return [os.fspath(p) for p in k]
+
+
 def _paths(ps: Iterable[Path] | None) -> list[str] | None:
     if ps is None:
         return None
@@ -187,12 +195,20 @@ def _trust(
     require_signature: bool,
     require_release: bool = False,
     allow_downgrade: bool = False,
+    trust_root: Path | None = None,
+    threshold: int | None = None,
+    max_age: int | None = None,
+    state_dir: Path | None = None,
 ) -> dict[str, Any]:
     return {
         "trusted_keys": _paths(trusted_keys),
         "require_signature": require_signature,
         "require_release": require_release,
         "allow_downgrade": allow_downgrade,
+        "trust_root": _path(trust_root),
+        "threshold": threshold,
+        "max_age": max_age,
+        "state_dir": _path(state_dir),
     }
 
 
@@ -313,7 +329,7 @@ def push(
     *,
     activate: bool = False,
     name: str | None = None,
-    signing_key: Path | None = None,
+    signing_key: Path | Iterable[Path] | None = None,
     expires_in: int | None = None,
     platforms: Iterable[str] | None = None,
     min_receiver: str | None = None,
@@ -330,14 +346,15 @@ def push(
     Bucket credentials come from the environment (``AWS_*``,
     ``AZURE_STORAGE_SAS_TOKEN``, ``GOOGLE_*``).
 
-    For a bucket reference, ``signing_key`` signs its release statement;
+    For a bucket reference, ``signing_key`` (one key file or several, one
+    signature each) signs its release statement;
     ``expires_in`` (seconds), ``platforms`` (``linux-x86_64``, ...) and
     ``min_receiver`` (``MAJOR.MINOR.PATCH``) limit who accepts it.
     """
     opts = {
         "activate": activate,
         "name": name,
-        "signing_key": _path(signing_key),
+        "signing_key": _keys(signing_key),
         "expires_in": expires_in,
         "platforms": list(platforms or []),
         "min_receiver": min_receiver,
@@ -381,6 +398,10 @@ def pull(
     require_signature: bool = False,
     require_release: bool = False,
     allow_downgrade: bool = False,
+    trust_root: Path | None = None,
+    threshold: int | None = None,
+    max_age: int | None = None,
+    state_dir: Path | None = None,
     retry: bool = True,
     allow_http: bool = False,
     store: Path | None = None,
@@ -394,11 +415,25 @@ def pull(
 
     A release older than one already accepted from the same channel is
     refused unless ``allow_downgrade``; ``require_release`` refuses a
-    reference without a trusted release statement."""
+    reference without a trusted release statement. ``trust_root`` pins a
+    trust root file (see ``websnap root``) whose release keys and threshold
+    decide, following rotations the bucket publishes; ``threshold`` asks
+    for that many distinct trusted signers; ``max_age`` (seconds) refuses
+    older statements; ``state_dir`` keeps accepted-release state outside
+    the store."""
     opts = {
         "retry": retry,
         "allow_http": allow_http,
-        **_trust(trusted_keys, require_signature, require_release, allow_downgrade),
+        **_trust(
+            trusted_keys,
+            require_signature,
+            require_release,
+            allow_downgrade,
+            trust_root,
+            threshold,
+            max_age,
+            state_dir,
+        ),
         **_common(store, fsync),
     }
     return cast(TransferResult, _call("pull", [os.fspath(source), snapshot], opts, progress, cancel))
@@ -413,6 +448,10 @@ def sync(
     require_signature: bool = False,
     require_release: bool = False,
     allow_downgrade: bool = False,
+    trust_root: Path | None = None,
+    threshold: int | None = None,
+    max_age: int | None = None,
+    state_dir: Path | None = None,
     keep_releases: int = 3,
     dry_run: bool = False,
     hooks: Path | None = None,
@@ -442,7 +481,16 @@ def sync(
         "retry": retry,
         "allow_http": allow_http,
         "fsync": fsync,
-        **_trust(trusted_keys, require_signature, require_release, allow_downgrade),
+        **_trust(
+            trusted_keys,
+            require_signature,
+            require_release,
+            allow_downgrade,
+            trust_root,
+            threshold,
+            max_age,
+            state_dir,
+        ),
     }
     return cast(SyncResult, _call("sync", [source, snapshot, _path(root)], opts, progress, cancel))
 

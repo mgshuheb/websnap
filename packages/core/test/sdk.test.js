@@ -195,6 +195,25 @@ test('signing keys: generate, sign at pack time, require the signature', async (
   })
 })
 
+test('release statements signed by a threshold of keys', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const keys = [path.join(root, 'a.key'), path.join(root, 'b.key')]
+  const pubs = [(await ws.generateKey(keys[0])).publicKey, (await ws.generateKey(keys[1])).publicKey]
+  const bucket = require('node:url').pathToFileURL(path.join(root, 'bucket')).href
+  await ws.pack(src, { store, name: 'stable' })
+  const trust = { trustedKeys: pubs, threshold: 2, stateDir: path.join(root, 'state') }
+  await ws.push('stable', bucket, { store, signingKey: keys[0] })
+  await assert.rejects(ws.pull(bucket, 'stable', { store: path.join(root, 'r'), ...trust }), {
+    code: 'WEBSNAP_AUTHENTICATION',
+  })
+  await ws.push('stable', bucket, { store, signingKey: keys })
+  await ws.pull(bucket, 'stable', { store: path.join(root, 'r'), ...trust })
+  assert.ok(fs.existsSync(path.join(root, 'state', 'releases.json')))
+})
+
 test('sync follows buckets and descriptor URLs only', async () => {
   const root = tmp()
   await assert.rejects(ws.sync(path.join(root, 'elsewhere'), 'production', path.join(root, 'site')), {

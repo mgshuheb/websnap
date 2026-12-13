@@ -35,6 +35,17 @@ export interface TrustOptions {
   requireRelease?: boolean
   /** Accept a release older than one already accepted from the same channel (an intended downgrade). */
   allowDowngrade?: boolean
+  /** Distinct trusted keys that must sign (default 1). */
+  threshold?: number
+  /**
+   * Pinned trust root file (`root.json`, see `websnap root`). Its release keys and threshold decide,
+   * and rotations published in the bucket are followed. Excludes `trustedKeys`.
+   */
+  trustRoot?: string
+  /** Refuse a release statement issued more than this many seconds ago. */
+  maxAge?: number
+  /** Keep accepted-release and root state here instead of in the store (default `$WEBSNAP_STATE_DIR`). */
+  stateDir?: string
 }
 
 export interface PackOptions extends StoreOptions {
@@ -170,8 +181,8 @@ export interface PushOptions extends StoreOptions {
   activate?: boolean
   /** Reference name to set on the destination. Defaults to `snapshot` when that is a reference name. */
   name?: string
-  /** Buckets: secret key file to sign the reference's release statement with. */
-  signingKey?: string
+  /** Buckets: secret key file(s) to sign the reference's release statement with, one signature each. */
+  signingKey?: string | string[]
   /** Buckets: seconds after which receivers refuse the release; publish again to extend it. */
   expiresIn?: number
   /** Buckets: platforms the release is for, as `<os>-<arch>` (`linux-x86_64`, `macos-aarch64`, `windows-x86_64`). */

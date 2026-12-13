@@ -21,6 +21,16 @@ type TrustOptions struct {
 	// AllowDowngrade accepts a release older than one already accepted
 	// from the same channel.
 	AllowDowngrade bool
+	// TrustRoot is a pinned trust root file (see websnap root). Its release
+	// keys and threshold decide, and rotations the bucket publishes are
+	// followed. Excludes TrustedKeys.
+	TrustRoot string
+	// Threshold is the number of distinct trusted keys that must sign.
+	Threshold int
+	// MaxAge refuses a release statement issued longer ago than this.
+	MaxAge time.Duration
+	// StateDir keeps accepted-release and root state outside the store.
+	StateDir string
 }
 
 func (t *TrustOptions) args() []string {
@@ -40,6 +50,14 @@ func (t *TrustOptions) args() []string {
 	if t.AllowDowngrade {
 		a = append(a, "--allow-downgrade")
 	}
+	a = appendOpt(a, "--trust-root", t.TrustRoot)
+	if t.Threshold > 0 {
+		a = append(a, "--threshold", strconv.Itoa(t.Threshold))
+	}
+	if t.MaxAge > 0 {
+		a = append(a, "--max-age", strconv.FormatInt(int64((t.MaxAge+time.Second-1)/time.Second), 10)+"s")
+	}
+	a = appendOpt(a, "--state-dir", t.StateDir)
 	return a
 }
 
@@ -153,6 +171,9 @@ type PushOptions struct {
 	// SigningKey is a secret key file to sign a bucket reference's release
 	// statement with.
 	SigningKey string
+	// SigningKeys add further signatures, for receivers that require a
+	// threshold.
+	SigningKeys []string
 	// Expires makes receivers refuse the release after this long (whole
 	// seconds; publish again to extend it). Buckets only.
 	Expires time.Duration
@@ -179,6 +200,9 @@ func (c *Client) Push(ctx context.Context, snapshot, destination string, o *Push
 		}
 		a = appendOpt(a, "--name", o.Name)
 		a = appendOpt(a, "--sign", o.SigningKey)
+		for _, k := range o.SigningKeys {
+			a = append(a, "--sign", k)
+		}
 		if o.Expires > 0 {
 			a = append(a, "--expires", strconv.FormatInt(int64((o.Expires+time.Second-1)/time.Second), 10)+"s")
 		}

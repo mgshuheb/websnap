@@ -268,6 +268,16 @@ def test_bucket_publish_and_sync(tmp_path, store, s3):
         websnap.sync(s3, "production", root, **trust)
     assert release_file(root, "assets", "app.js").read_text().endswith("// v2")
 
+    # Two of two keys must sign the release statement.
+    both = {"trusted_keys": [pub, websnap.public_key(other)["public_key"]], "threshold": 2}
+    reader = tmp_path / "reader2"
+    websnap.push("production", s3, store=store, allow_http=True, signing_key=key)
+    with pytest.raises(websnap.AuthenticationError):
+        websnap.pull(s3, "production", store=reader, allow_http=True, state_dir=tmp_path / "st", **both)
+    websnap.push("production", s3, store=store, allow_http=True, signing_key=[key, other])
+    websnap.pull(s3, "production", store=reader, allow_http=True, state_dir=tmp_path / "st", **both)
+    assert (tmp_path / "st" / "releases.json").is_file()
+
 
 @pytest.mark.skipif(WINDOWS, reason="POSIX signals")
 def test_ctrl_c_cancels_cleanly(tmp_path):

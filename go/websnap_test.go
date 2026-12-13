@@ -442,3 +442,34 @@ func TestDeploy(t *testing.T) {
 		t.Fatalf("a refused token: %v", err)
 	}
 }
+
+func TestReleaseThreshold(t *testing.T) {
+	ctx, ws, dir := context.Background(), client(t), t.TempDir()
+	src := filepath.Join(dir, "src")
+	app(t, src, "")
+	keys := []string{filepath.Join(dir, "a.key"), filepath.Join(dir, "b.key")}
+	var pubs []string
+	for _, k := range keys {
+		r, err := ws.GenerateKey(ctx, k)
+		must(t, err)
+		pubs = append(pubs, r.PublicKey)
+	}
+	bucket := "file://" + filepath.ToSlash(filepath.Join(dir, "bucket"))
+	if !strings.HasPrefix(bucket, "file:///") {
+		bucket = "file:///" + strings.TrimPrefix(bucket, "file://")
+	}
+	_, err := ws.Pack(ctx, src, &websnap.PackOptions{Name: "stable"})
+	must(t, err)
+	trust := websnap.TrustOptions{TrustedKeys: pubs, Threshold: 2, MaxAge: time.Hour, StateDir: filepath.Join(dir, "state")}
+	reader := *ws
+	reader.Store = filepath.Join(dir, "reader")
+	_, err = ws.Push(ctx, "stable", bucket, &websnap.PushOptions{SigningKey: keys[0]})
+	must(t, err)
+	if _, err := reader.Pull(ctx, bucket, "stable", &websnap.PullOptions{TrustOptions: trust}); err == nil {
+		t.Fatal("one of two signatures was accepted")
+	}
+	_, err = ws.Push(ctx, "stable", bucket, &websnap.PushOptions{SigningKey: keys[0], SigningKeys: keys[1:]})
+	must(t, err)
+	_, err = reader.Pull(ctx, bucket, "stable", &websnap.PullOptions{TrustOptions: trust})
+	must(t, err)
+}
