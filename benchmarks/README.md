@@ -109,6 +109,32 @@ release directory, and 0.625 s (0.564–0.705) for the identical release;
 rsync's rows were within 3% of the first run. Rows whose time is dominated by
 flushing to disk vary the most between runs.
 
+### Delta tools (no network)
+
+A separate run of `--groups delta --size 1000000000 --reps 3` on a 4-core
+Intel Xeon @ 2.10 GHz, Linux 6.18, ext4, xdelta3 3.0.11, zsync 0.6.2,
+casync 2, GNU tar 1.35. For the same v1 → v2 pair as above, each tool
+produces an update for a receiver holding v1, and the receiver applies it.
+"Bytes" is the size of the update: the `.snap.delta` file, the VCDIFF file,
+everything the local HTTP server sent to zsync (control file included), and
+the compressed chunks casync added to its store plus the new index. xdelta3
+and zsync work on deterministic tarballs (`tar --sort=name --mtime=@0`) of
+each release; tarring is not timed.
+
+| Step | Tool | Median | Range | CPU | Peak RSS | Bytes | Notes |
+|---|---|---:|---:|---:|---:|---:|---|
+| produce | websnap | 0.71 s | 0.70–0.90 | 1.48 s | 41 MB | 1,531,093 | pack v2 into a store holding v1, export a `.snap.delta` |
+| apply | websnap | 3.32 s | 2.43–5.36 | 3.75 s | 30 MB | 1,531,093 | import, then restore the 1 GB tree, verified and synced |
+| produce | xdelta3 | 4.94 s | 4.65–5.19 | 4.84 s | 1.6 GB | 5,101 | VCDIFF of v2.tar against v1.tar, 1 GiB source window |
+| apply | xdelta3 | 2.30 s | 2.05–3.50 | 2.26 s | 1.0 GB | 5,101 | decode v2.tar; not untarred |
+| produce | zsyncmake | 3.47 s | 3.45–3.69 | 3.43 s | 2 MB | 1,990,609 | control file for v2.tar |
+| apply | zsync | 4.47 s | 4.34–5.10 | 4.43 s | 11 MB | 2,035,665 | range requests over local HTTP; SHA-1 of v2.tar checked; not untarred |
+| produce | casync | 6.87 s | 6.84–6.89 | 6.80 s | 7 MB | 1,077,420 | chunk v2 into a store holding v1 |
+| apply | casync | 15.37 s | 13.93–15.83 | 13.54 s | 18 MB | 1,077,420 | extract the v2 tree, seeded with v1 |
+
+Byte counts are exact, from the JSON output; CPU time and peak RSS are the
+medians of the samples.
+
 ## Reading the results
 
 - **Next release.** WebSnap sends 64.5 KiB for the one-edit successor of a
@@ -137,6 +163,20 @@ flushing to disk vary the most between runs.
   trusted as proof that content is unchanged.
 - **Restore** is within 6% of a plain copy while verifying every object and
   syncing before an atomic rename.
+- **Against delta tools, websnap's update file is not the smallest.**
+  xdelta3 needs 5.0 KiB for this change because it encodes byte-level
+  differences, including the renamed paths inside the tarball. It held 1.6 GB
+  in memory to produce the delta and 1.0 GB to apply it, and its output is a
+  tarball that still has to be unpacked. casync's new chunks come to
+  1.03 MiB, and zsync fetched 1.94 MiB. websnap's `.snap.delta` is 1.46 MiB,
+  almost all of it the complete manifest of 24,782 files: the bundle format
+  carries the whole manifest, while `push` and `pull` over the transfer
+  protocol send a manifest delta (64.5 KiB in total for the same change,
+  above). Sending a manifest delta in `.snap.delta` bundles too is the
+  obvious improvement. websnap was the fastest to produce the update and
+  the only one whose apply step ends with the verified tree in place; the
+  others either need an unpack step (xdelta3, zsync) or took longer
+  (casync, 15.4 s).
 
 ## Not measured
 
@@ -144,8 +184,8 @@ flushing to disk vary the most between runs.
   links.
 - Cold page caches and spinning disks.
 - macOS and Windows hosts.
-- casync, desync, OSTree, Docker layer pulls and similar content-addressed
-  tools. Comparisons with them would be valuable; none were run, so none
-  are claimed.
+- desync, OSTree, Docker layer pulls and similar content-addressed tools.
+  casync, xdelta3 and zsync are compared above, locally and without a
+  network; none of them was run over the emulated link.
 - Static HTTP retrieval (`websnap pull https://…`) against a real server
   or CDN.

@@ -177,6 +177,8 @@ First release.
   objects, serves stale references and interrupts transfers. After every
   step a receiver is on a verified release or unchanged and never goes back;
   once faults stop, all converge. Failures print the seed to replay.
+- Benchmarks of update size and time against xdelta3, zsync and casync on
+  the 1 GB release pair (benchmarks/README.md).
 
 ### Compatibility
 
