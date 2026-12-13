@@ -39,7 +39,13 @@ and build provenance. The Node.js SDK and integrations, `@websnap/core`,
 `@websnap/vite`, `@websnap/nextjs`, `@websnap/webpack` and
 `@websnap/frameworks`, will be published to npm with
 prebuilt native binaries that need no Rust toolchain; until then, use them
-from a checkout of this repository.
+from a checkout of this repository. Python wheels for the same platforms are
+built with each release; until they are on PyPI, install the Python package
+from source (this needs a Rust toolchain):
+
+```sh
+pip install "websnap @ git+https://github.com/mgshuheb/websnap.git#subdirectory=python"
+```
 
 ## Quick start
 
@@ -110,7 +116,7 @@ websnap restore <snapshot> --output ./app
 | Integrity | BLAKE3 identities, verification on every read, corruption detection and repair, atomic publication |
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
-| Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, cancellation and progress |
+| Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, all with cancellation and progress |
 | Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, any HTTPS server |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection |
 
@@ -137,7 +143,26 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)
 
 Errors are `WebSnapError` instances with a stable `code` such as
 `WEBSNAP_INTEGRITY` or `WEBSNAP_NOT_FOUND`. Every operation accepts an
-`AbortSignal`.
+`AbortSignal`. `push` and `pull` also take buckets, and `sync` keeps a release
+root at a bucket reference, as the CLI does.
+
+### Python
+
+```python
+import websnap
+
+snap = websnap.pack("dist", name="web", signing_key="release.key")
+r = websnap.push("web", "s3://releases/shop")
+print(f"{r['payload_bytes']} bytes sent, {r['reused_bytes']} reused")
+
+# On a server: follow the reference, verifying the signature first.
+websnap.sync("s3://releases/shop", "web", "/srv/shop", trusted_keys=["ed25519:..."], require_signature=True)
+```
+
+The package runs the same engine in-process. Operations release the GIL, and
+Ctrl-C or a `CancelToken` cancels them cleanly. Results are typed dicts, and
+errors are `WebSnapError` subclasses such as `IntegrityError` and
+`AuthenticationError`. See [`python/`](python/README.md).
 
 ### Vite
 
@@ -384,11 +409,11 @@ the whole release (1.3–2.7 s for 1 GB here). Cold distribution is within
 
 ## Supported platforms
 
-| Platform | CLI | Node.js SDK | Atomic release activation |
-|---|---|---|---|
-| Linux x86-64, ARM64 (glibc) | yes | yes | yes |
-| macOS x86-64, ARM64 | yes | yes | yes |
-| Windows x86-64 | yes | yes | no; use `restore --replace` |
+| Platform | CLI | Node.js SDK | Python (3.9+) | Atomic release activation |
+|---|---|---|---|---|
+| Linux x86-64, ARM64 (glibc) | yes | yes | yes | yes |
+| macOS x86-64, ARM64 | yes | yes | yes | yes |
+| Windows x86-64 | yes | yes | yes | no; use `restore --replace` |
 
 Snapshots record regular files, directories, relative symbolic links within
 the artifact and the executable bit. Ownership, timestamps, extended

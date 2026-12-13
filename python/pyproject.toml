@@ -1,0 +1,52 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "websnap"
+dynamic = ["version"]
+description = "Package, verify and distribute application snapshots. Transfer only what's missing."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["typing-extensions>=4.0; python_version < '3.11'"]
+license = "Apache-2.0"
+authors = [{ name = "Mo Shuheb" }]
+keywords = ["deployment", "release", "artifacts", "content-addressed", "incremental"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Software Development :: Build Tools",
+  "Topic :: System :: Software Distribution",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/mgshuheb/websnap"
+Documentation = "https://github.com/mgshuheb/websnap/tree/main/python"
+Issues = "https://github.com/mgshuheb/websnap/issues"
+
+[tool.maturin]
+manifest-path = "../crates/websnap-python/Cargo.toml"
+module-name = "websnap._native"
+python-source = "."
+python-packages = ["websnap"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.mypy]
+strict = true
+
+[tool.ruff.lint.per-file-ignores]
+# TypedDict bodies are evaluated at runtime on Python 3.9.
+"websnap/_types.py" = ["UP006", "UP007", "UP035", "UP045"]

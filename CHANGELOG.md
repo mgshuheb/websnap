@@ -80,6 +80,11 @@ First release.
   `websnap_push` and `websnap_rollback` modules, an `install` role that
   verifies release archives against `SHA256SUMS`, and a `follow` role that
   runs `websnap sync --every` as a hardened systemd service.
+- Python package `websnap` (`python/`): the engine in-process through PyO3,
+  with typed results, `WebSnapError` subclasses per error kind, progress
+  callbacks, and cancellation by Ctrl-C or `CancelToken`. Operations release
+  the GIL. Releases attach abi3 wheels for every supported platform and an
+  sdist.
 - The Node.js SDK gains `sync`, `generateKey` and `publicKey`, and `push` and
   `pull` accept buckets and descriptor URLs, matching the CLI. The SDKs share
   one operations layer (`crates/websnap-ops`).

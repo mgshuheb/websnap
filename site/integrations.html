@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -65,7 +65,7 @@
       <span class="label">Node.js SDK</span>
       <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">@websnap/core</code></h2>
       <p>Native bindings with TypeScript types and no Rust toolchain needed. Every operation reports progress and accepts an <code>AbortSignal</code>. Errors are <code>WebSnapError</code> instances with a stable <code>code</code> such as <code>WEBSNAP_INTEGRITY</code> or <code>WEBSNAP_NOT_FOUND</code>.</p>
-      <p>Also exported: <code>inspect</code>, <code>verify</code>, <code>restore</code>, <code>diff</code>, <code>exportBundle</code>, <code>importBundle</code>, <code>pull</code>, <code>rollback</code>, <code>tag</code>, <code>history</code> and <code>gc</code>.</p>
+      <p>Also exported: <code>inspect</code>, <code>verify</code>, <code>restore</code>, <code>diff</code>, <code>exportBundle</code>, <code>importBundle</code>, <code>pull</code>, <code>sync</code>, <code>rollback</code>, <code>tag</code>, <code>history</code>, <code>gc</code>, <code>generateKey</code> and <code>publicKey</code>.</p>
     </div>
     <div class="code"><span class="cap">deploy.mjs</span><pre>import { pack, push } from '@websnap/core'
 
@@ -77,6 +77,26 @@ const result = await push(snap.snapshot, 'ssh://deploy@host/srv/app', {
   activate: true,
 })
 console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</pre></div>
+  </div>
+</section>
+
+<section class="band" id="python">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Python</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">import websnap</code></h2>
+      <p>The same engine, in-process, for Python 3.9 and later. Operations release the GIL. Ctrl-C or a <code>CancelToken</code> stops them cleanly, leaving stores and outputs as they were.</p>
+      <p>Results are typed dicts. Errors are <code>WebSnapError</code> subclasses such as <code>IntegrityError</code>, <code>AuthenticationError</code> and <code>NotFoundError</code>, each with a stable <code>kind</code>. Every release attaches abi3 wheels for Linux, macOS and Windows.</p>
+    </div>
+    <div class="code"><span class="cap">deploy.py</span><pre>import websnap
+
+websnap.pack("dist", name="web", signing_key="release.key")
+websnap.push("web", "s3://releases/shop")
+
+<span class="c"># on each server</span>
+r = websnap.sync("s3://releases/shop", "web", "/srv/shop",
+                 trusted_keys=["ed25519:..."], require_signature=True)
+print(r["changed"], r["snapshot"])</pre></div>
   </div>
 </section>
 

@@ -80,6 +80,19 @@ jobs:
           node --test e2e/install.test.mjs
           cp packages/core/websnap.*.node dist/
           if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then cp packages/core/binding.js packages/core/binding.d.ts dist/; fi
+      - name: Build Python wheel
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          if [[ "$RUNNER_OS" == Windows ]]; then python -m venv "$RUNNER_TEMP/py"; else python3 -m venv "$RUNNER_TEMP/py"; fi
+          bin="$RUNNER_TEMP/py/bin"; [[ -d "$bin" ]] || bin="$RUNNER_TEMP/py/Scripts"
+          "$bin/python" -m pip install --quiet maturin==1.16.0 pytest==9.2.0
+          "$bin/maturin" build --release --locked --target "$TARGET" -m python/pyproject.toml --out dist
+          "$bin/python" -m pip install --quiet dist/*.whl
+          "$bin/python" -m pytest -q python/tests -k 'not bucket'
+          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then "$bin/maturin" sdist -m python/pyproject.toml --out dist; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ matrix.target }}

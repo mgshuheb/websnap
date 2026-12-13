@@ -15,3 +15,10 @@ examples/*/build/
 # Python bytecode (Ansible collection)
 __pycache__/
 *.pyc
+
+# Python extension built in place by maturin develop
+python/websnap/_native*.so
+python/websnap/_native*.pyd
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
