@@ -283,12 +283,60 @@ enum KeyCommand {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let out = Out { json: cli.global.json, quiet: cli.global.quiet };
+    if let Err(e) = signals::install() {
+        out.error(&e);
+        return ExitCode::from(exit_code(&e));
+    }
     match run(cli, &out) {
         Ok(code) => code,
         Err(e) => {
+            // A signal can surface as another failure first, such as an
+            // ssh child exiting on the same Ctrl-C.
+            let e = if signals::received() { Error::Cancelled } else { e };
             out.error(&e);
             ExitCode::from(exit_code(&e))
         }
+    }
+}
+
+/// SIGINT and SIGTERM (Ctrl-C and Ctrl-Break on Windows) cancel the running
+/// operation at its next checkpoint, so stores, outputs and release roots
+/// keep their previous state, and the command exits with status 130. A
+/// second signal exits at once.
+mod signals {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use websnap_core::Error;
+    use websnap_core::control::Control;
+
+    static RECEIVED: AtomicBool = AtomicBool::new(false);
+    static CONTROLS: Mutex<Vec<Control>> = Mutex::new(Vec::new());
+
+    pub fn install() -> Result<(), Error> {
+        ctrlc::set_handler(|| {
+            if RECEIVED.swap(true, Ordering::SeqCst) {
+                std::process::exit(130);
+            }
+            for c in CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                c.cancel();
+            }
+        })
+        .map_err(|e| Error::InvalidArgument(format!("cannot install a signal handler: {e}")))
+    }
+
+    /// A control that the next signal cancels.
+    pub fn control() -> Control {
+        let c = Control::new();
+        if RECEIVED.load(Ordering::SeqCst) {
+            c.cancel();
+        }
+        CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).push(c.clone());
+        c
+    }
+
+    pub fn received() -> bool {
+        RECEIVED.load(Ordering::SeqCst)
     }
 }
 
@@ -311,7 +359,7 @@ fn store_dir(g: &Global) -> PathBuf {
 }
 
 fn store_opts(g: &Global, wait: bool) -> StoreOptions {
-    let control = websnap_core::control::Control::new();
+    let control = signals::control();
     if g.progress {
         control.set_throttled_progress(std::time::Duration::from_millis(200), |p| {
             eprintln!("{}", json!(p));
@@ -991,15 +1039,10 @@ fn run_sync(
     };
     std::fs::create_dir_all(root).map_err(|e| Error::Io { op: "create directory", path: root.into(), source: e })?;
     let rr = ReleaseRoot::new(root).with_keep_releases(keep);
+    // SIGTERM (as Kubernetes sends, which a process running as PID 1 would
+    // otherwise ignore) cancels a transfer in progress and ends the loop;
+    // activation itself is a single atomic rename.
     let opts = store_opts(g, true);
-    if every.is_some() {
-        // Kubernetes stops containers with SIGTERM, which a process running
-        // as PID 1 would otherwise ignore. A transfer in progress is
-        // cancelled; activation itself is a single atomic rename.
-        let control = opts.control.clone();
-        ctrlc::set_handler(move || control.cancel())
-            .map_err(|e| Error::InvalidArgument(format!("cannot install a signal handler: {e}")))?;
-    }
     let step = || -> Result<bucket::ReleaseUpdate, Error> {
         let store = rr.open_store(Access::Shared, opts.clone())?;
         let u =

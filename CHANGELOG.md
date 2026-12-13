@@ -80,6 +80,9 @@ First release.
   `websnap_push` and `websnap_rollback` modules, an `install` role that
   verifies release archives against `SHA256SUMS`, and a `follow` role that
   runs `websnap sync --every` as a hardened systemd service.
+- Every command stops cleanly on SIGINT or SIGTERM, exiting with status 130
+  and leaving stores, outputs and release roots as they were; a second signal
+  exits at once.
 - Python package `websnap` (`python/`): the engine in-process through PyO3,
   with typed results, `WebSnapError` subclasses per error kind, progress
   callbacks, and cancellation by Ctrl-C or `CancelToken`. Operations release
