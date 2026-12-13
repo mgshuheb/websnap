@@ -155,6 +155,8 @@ enum Command {
         /// Branch to deploy as (Netlify, Cloudflare Pages)
         #[arg(long)]
         branch: Option<String>,
+        #[command(flatten)]
+        release: ReleaseArgs,
         /// Allow a plain http:// object storage endpoint (local development only)
         #[arg(long)]
         allow_http: bool,
@@ -281,6 +283,44 @@ struct TrustArgs {
     /// Fail unless signed by a trusted key
     #[arg(long)]
     require_signature: bool,
+    /// Fail unless a bucket reference carries a release statement signed by a trusted key
+    #[arg(long)]
+    require_release: bool,
+    /// Accept a release older than one already accepted from the same channel
+    #[arg(long)]
+    allow_downgrade: bool,
+}
+
+/// The release statement written with a bucket reference.
+#[derive(Args)]
+struct ReleaseArgs {
+    /// Sign the reference's release statement with this secret key (buckets)
+    #[arg(long, value_name = "FILE")]
+    sign: Option<PathBuf>,
+    /// Receivers refuse the release after this long, e.g. 30d (buckets; republish to extend)
+    #[arg(long, value_name = "DURATION", value_parser = parse_interval)]
+    expires: Option<Duration>,
+    /// Platform the release is for, as OS-ARCH, e.g. linux-x86_64 (repeatable; buckets)
+    #[arg(long, value_name = "OS-ARCH")]
+    platform: Vec<String>,
+    /// Oldest WebSnap receiver version able to install the release (buckets)
+    #[arg(long, value_name = "VERSION")]
+    min_receiver: Option<String>,
+}
+
+impl ReleaseArgs {
+    fn given(&self) -> bool {
+        self.sign.is_some() || self.expires.is_some() || !self.platform.is_empty() || self.min_receiver.is_some()
+    }
+
+    fn options(&self) -> Result<websnap_core::release::ReleaseOptions, Error> {
+        Ok(websnap_core::release::ReleaseOptions {
+            key: self.sign.as_deref().map(SecretKey::load).transpose()?.map(std::sync::Arc::new),
+            expires_in: self.expires.map(|d| d.as_secs()),
+            platforms: self.platform.clone(),
+            min_receiver: self.min_receiver.clone(),
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -410,7 +450,7 @@ fn open_store(g: &Global, access: Access, wait: bool) -> Result<Store, Error> {
 enum Input {
     Stored(ObjectId),
     Bundle(PathBuf),
-    Descriptor(Descriptor),
+    Descriptor(Box<Descriptor>),
 }
 
 fn input(store: &Store, spec: &str) -> Result<Input, Error> {
@@ -418,7 +458,7 @@ fn input(store: &Store, spec: &str) -> Result<Input, Error> {
     if path.is_file() {
         if spec.ends_with(".snap.json") || spec.ends_with(".json") {
             let bytes = std::fs::read(path).map_err(|e| Error::Io { op: "read", path: path.into(), source: e })?;
-            return Ok(Input::Descriptor(Descriptor::from_json(&bytes)?));
+            return Ok(Input::Descriptor(Box::new(Descriptor::from_json(&bytes)?)));
         }
         return Ok(Input::Bundle(path.to_path_buf()));
     }
@@ -452,13 +492,16 @@ fn load(store: &Store, spec: &str, out: &Out, trust: Option<&TrustArgs>) -> Resu
             if !store.has_snapshot(&d.snapshot) {
                 store.put_descriptor(&d)?;
             }
-            Ok((d, m))
+            Ok((*d, m))
         }
     }
 }
 
 fn policy(t: &TrustArgs) -> Result<sign::TrustPolicy, Error> {
-    sign::TrustPolicy::from_specs(&t.trusted_key, t.require_signature)
+    let mut p = sign::TrustPolicy::from_specs(&t.trusted_key, t.require_signature)?;
+    p.require_release = t.require_release;
+    p.allow_downgrade = t.allow_downgrade;
+    Ok(p)
 }
 
 fn trusted_keys(t: &TrustArgs) -> Result<Vec<PublicKey>, Error> {
@@ -466,7 +509,7 @@ fn trusted_keys(t: &TrustArgs) -> Result<Vec<PublicKey>, Error> {
 }
 
 fn check_trust(d: &Descriptor, t: &TrustArgs) -> Result<Authenticity, Error> {
-    policy(t)?.enforce(&d.snapshot, &d.signatures)
+    policy(t)?.enforce_descriptor(d)
 }
 
 fn auth_label(a: &Authenticity) -> String {
@@ -786,12 +829,12 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let k = SecretKey::load(&key)?;
             out.emit(json!({"public_key": k.public().to_string()}), || vec![("Public key", k.public().to_string())]);
         }
-        Command::Push { snapshot, destination, activate, name, preview, branch, allow_http }
+        Command::Push { snapshot, destination, activate, name, preview, branch, release, allow_http }
             if hosting::is_hosting(&destination) =>
         {
-            if activate || name.is_some() {
+            if activate || name.is_some() || release.given() {
                 return Err(Error::InvalidArgument(
-                    "hosting platforms activate every production deployment; --activate and --name do not apply".into(),
+                    "hosting platforms activate every production deployment; --activate, --name and release options do not apply".into(),
                 ));
             }
             let store = open_store(g, Access::Shared, true)?;
@@ -824,7 +867,14 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
         Command::Push { preview, branch, .. } if preview || branch.is_some() => {
             return Err(Error::InvalidArgument("--preview and --branch apply to hosting platforms only".into()));
         }
-        Command::Push { snapshot, destination, activate, name, allow_http, .. } if bucket::is_bucket(&destination) => {
+        Command::Push { destination, release, .. } if release.given() && !bucket::is_bucket(&destination) => {
+            return Err(Error::InvalidArgument(
+                "--sign, --expires, --platform and --min-receiver describe a bucket reference's release".into(),
+            ));
+        }
+        Command::Push { snapshot, destination, activate, name, release, allow_http, .. }
+            if bucket::is_bucket(&destination) =>
+        {
             if activate {
                 return Err(Error::InvalidArgument(
                     "buckets have no current release to activate; publish a reference with --name and pull it".into(),
@@ -834,7 +884,11 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let id = store.resolve(&snapshot)?;
             let name = name.or_else(|| remote::send_options(&store, &snapshot, &id, false).name);
             let target = bucket::open(&destination, &websnap_core::http::HttpOptions::from_env(allow_http))?;
-            let r = with_retries(out, || bucket::publish(&store, target.as_ref(), &id, name.as_deref()))?;
+            if name.is_none() && release.given() {
+                return Err(Error::InvalidArgument("a release statement needs a reference: pass --name".into()));
+            }
+            let release = release.options()?;
+            let r = with_retries(out, || bucket::publish(&store, target.as_ref(), &id, name.as_deref(), &release))?;
             emit_sync(out, &r);
         }
         Command::Push { snapshot, destination, activate, name, .. } => {
@@ -864,10 +918,9 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json")).map(String::from);
                 (b, key, snapshot, name)
             };
+            let policy = policy(&trust)?;
             let r = with_retries(out, || {
-                bucket::fetch(&store, source.as_ref(), &key, expected.as_deref(), name.as_deref(), |d| {
-                    check_trust(d, &trust).map(|_| ())
-                })
+                bucket::fetch(&store, source.as_ref(), &key, expected.as_deref(), name.as_deref(), &policy)
             })?;
             emit_sync(out, &r);
         }
@@ -876,9 +929,8 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
         {
             let store = open_store(g, Access::Shared, true)?;
             let http = websnap_core::http::HttpOptions::from_env(allow_http);
-            let report = with_retries(out, || {
-                remote::pull_http(&store, &source, snapshot.as_deref(), &http, |d| check_trust(d, &trust).map(|_| ()))
-            })?;
+            let policy = policy(&trust)?;
+            let report = with_retries(out, || remote::pull_http(&store, &source, snapshot.as_deref(), &http, &policy))?;
             emit_sync(out, &report);
         }
         Command::Pull { source, snapshot, trust, .. } => {
@@ -1068,7 +1120,8 @@ fn parse_interval(s: &str) -> Result<Duration, String> {
         "s" => n,
         "m" => n.saturating_mul(60),
         "h" => n.saturating_mul(3600),
-        _ => return Err(format!("invalid interval unit in {s:?}; use s, m or h")),
+        "d" => n.saturating_mul(86400),
+        _ => return Err(format!("invalid interval unit in {s:?}; use s, m, h or d")),
     };
     if secs == 0 {
         return Err("the interval must be at least 1s".into());
@@ -1113,8 +1166,7 @@ fn run_sync(
                 .into(),
         ));
     };
-    policy(trust)?;
-    let check = |d: &Descriptor| check_trust(d, trust).map(|_| ());
+    let check = &policy(trust)?;
     if let SyncMode::DryRun = mode {
         let rr = ReleaseRoot::new(root);
         let u = with_retries(out, || bucket::check_release(&rr, target.as_ref(), &key, expected.as_deref(), check))?;
@@ -1220,7 +1272,8 @@ mod tests {
         assert_eq!(parse_interval("30s").unwrap(), Duration::from_secs(30));
         assert_eq!(parse_interval("5m").unwrap(), Duration::from_secs(300));
         assert_eq!(parse_interval("2h").unwrap(), Duration::from_secs(7200));
-        for bad in ["", "0s", "s", "5d", "1.5m", "-1", "30 s"] {
+        assert_eq!(parse_interval("30d").unwrap(), Duration::from_secs(30 * 86400));
+        for bad in ["", "0s", "s", "5w", "1.5m", "-1", "30 s"] {
             assert!(parse_interval(bad).is_err(), "{bad:?} was accepted");
         }
     }

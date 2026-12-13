@@ -37,7 +37,7 @@ use crate::deploy::{ActivateReport, ReleaseRoot};
 use crate::http::HttpOptions;
 use crate::sign::TrustPolicy;
 use crate::store::{Access, GcOptions, StoreOptions};
-use crate::{Descriptor, Error, ObjectId, Result};
+use crate::{Error, ObjectId, Result};
 
 /// Release directories an installation keeps unless told otherwise: the
 /// current one and the one before it, for rollback.
@@ -71,7 +71,9 @@ impl Channel {
     /// or a bucket (`s3://`, `gs://`, `azure://`, `file://`) together with a
     /// `reference` name. `trust` must name at least one key and require
     /// signatures: whoever can write the bucket could otherwise replace the
-    /// application.
+    /// application. A reference must also carry a release statement signed
+    /// by a trusted key (`websnap push --sign`), so that an older release
+    /// or another channel's cannot be served in its place.
     pub fn open(
         source: &str,
         reference: Option<&str>,
@@ -87,9 +89,10 @@ impl Channel {
         source: &str,
         reference: Option<&str>,
         root: impl Into<PathBuf>,
-        trust: TrustPolicy,
+        mut trust: TrustPolicy,
         http: &HttpOptions,
     ) -> Result<Channel> {
+        trust.require_release = true;
         if trust.trusted.is_empty() || !trust.require_signature {
             return Err(Error::InvalidArgument(
                 "an update channel needs trusted keys and required signatures; anyone who can write the bucket \
@@ -150,10 +153,6 @@ impl Channel {
         ReleaseRoot::new(&self.root).with_keep_releases(self.keep)
     }
 
-    fn check(&self, d: &Descriptor) -> Result<()> {
-        self.policy.enforce(&d.snapshot, &d.signatures).map(|_| ())
-    }
-
     fn attempt<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
         if self.retry { crate::remote::with_retries(|_, _, _| {}, f) } else { f() }
     }
@@ -169,7 +168,7 @@ impl Channel {
     pub fn check_for_update(&self) -> Result<Option<ObjectId>> {
         let rr = self.release_root();
         let u = self.attempt(|| {
-            bucket::check_release(&rr, self.bucket.as_ref(), &self.key, self.expected.as_deref(), |d| self.check(d))
+            bucket::check_release(&rr, self.bucket.as_ref(), &self.key, self.expected.as_deref(), &self.policy)
         })?;
         Ok(u.changed.then_some(u.snapshot))
     }
@@ -189,7 +188,7 @@ impl Channel {
                 &self.key,
                 self.expected.as_deref(),
                 self.name.as_deref(),
-                |d| self.check(d),
+                &self.policy,
             )
         })?;
         if !u.changed {

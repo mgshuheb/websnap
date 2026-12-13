@@ -30,6 +30,10 @@ pub struct Descriptor {
     pub runtime: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<crate::sign::Signature>,
+    /// The publisher's statement about the channel this descriptor was
+    /// read from; present on references, absent on snapshot keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<crate::release::Release>,
 }
 
 impl Descriptor {
@@ -51,6 +55,7 @@ impl Descriptor {
             requires,
             runtime: BTreeMap::new(),
             signatures: Vec::new(),
+            release: None,
         }
     }
 

@@ -24,6 +24,8 @@ use crate::codec::{self, Codec};
 use crate::control::Phase;
 use crate::deploy::{ActivateReport, ReleaseRoot};
 use crate::http::{HttpOptions, call_error, redact};
+use crate::release::{Admitted, ReleaseOptions, ReleaseState};
+use crate::sign::TrustPolicy;
 use crate::store::{Compression, validate_ref_name};
 use crate::sync::SyncReport;
 use crate::{Descriptor, Error, Manifest, ObjectId, Result, Store};
@@ -206,13 +208,23 @@ fn parallel<T: Sync>(store: &Store, items: &[T], f: impl Fn(&T) -> Result<()> + 
     }
 }
 
-/// Uploads a snapshot and, with `name`, points the bucket's reference at it.
-pub fn publish(store: &Store, bucket: &dyn Bucket, snapshot: &ObjectId, name: Option<&str>) -> Result<SyncReport> {
+/// Uploads a snapshot and, with `name`, points the bucket's reference at it
+/// with a release statement (signed when `release` has a key) whose
+/// sequence follows the one the reference held.
+pub fn publish(
+    store: &Store,
+    bucket: &dyn Bucket,
+    snapshot: &ObjectId,
+    name: Option<&str>,
+    release: &ReleaseOptions,
+) -> Result<SyncReport> {
     let start = Instant::now();
     if let Some(n) = name {
         validate_ref_name(n)?;
     }
-    let desc = store.get_descriptor(snapshot)?;
+    let mut desc = store.get_descriptor(snapshot)?;
+    desc.release = None;
+    let prev = name.map(|n| get_descriptor(bucket, &format!("refs/{n}.snap.json"))).transpose()?.flatten();
     let manifest = store.get_manifest(&desc.manifest)?;
     let blobs = manifest.unique_blobs();
     let mut report = SyncReport { snapshot: *snapshot, artifact_bytes: desc.size, ..Default::default() };
@@ -221,8 +233,7 @@ pub fn publish(store: &Store, bucket: &dyn Bucket, snapshot: &ObjectId, name: Op
     let mut wanted: Vec<(ObjectId, u64)> = Vec::new();
     if !complete {
         let mut present = std::collections::HashSet::new();
-        if let Some(prev) = name.map(|n| get_descriptor(bucket, &format!("refs/{n}.snap.json"))).transpose()?.flatten()
-        {
+        if let Some(prev) = &prev {
             let m = if store.has_manifest(&prev.manifest) {
                 store.get_manifest(&prev.manifest)?
             } else {
@@ -257,32 +268,42 @@ pub fn publish(store: &Store, bucket: &dyn Bucket, snapshot: &ObjectId, name: Op
         report.manifest_bytes = encoded.len() as u64;
         bucket.put(&snapshot_key(snapshot), descriptor.as_bytes(), "application/json", Mutability::Immutable)?;
     }
+    let mut sent = descriptor.len() as u64;
     if let Some(n) = name {
-        bucket.put(&format!("refs/{n}.snap.json"), descriptor.as_bytes(), "application/json", Mutability::Mutable)?;
+        let reference = Descriptor {
+            release: Some(crate::release::statement(snapshot, n, prev.as_ref(), release)?),
+            ..desc.clone()
+        }
+        .to_json();
+        bucket.put(&format!("refs/{n}.snap.json"), reference.as_bytes(), "application/json", Mutability::Mutable)?;
+        sent += reference.len() as u64;
     }
     report.up_to_date = complete;
-    report.protocol_bytes = report.payload_bytes + report.manifest_bytes + descriptor.len() as u64;
+    report.protocol_bytes = report.payload_bytes + report.manifest_bytes + sent;
     report.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(report)
 }
 
 /// Fetches the snapshot a bucket descriptor names into `store`. `expected`,
-/// when given, is an identity or prefix the snapshot must match; `check`
-/// sees the descriptor before anything else is fetched (for authenticity
-/// policy). With `name`, the store's reference of that name is set.
+/// when given, is an identity or prefix the snapshot must match. With
+/// `name`, the store's reference of that name is set.
+///
+/// `policy` is applied to the descriptor before anything else is fetched:
+/// its signatures and, for a reference, its release statement (channel,
+/// expiry, order, platform). A trusted release is recorded in the store so
+/// that an older one is refused later.
 pub fn fetch(
     store: &Store,
     bucket: &dyn Bucket,
     descriptor: &str,
     expected: Option<&str>,
     name: Option<&str>,
-    check: impl Fn(&Descriptor) -> Result<()>,
+    policy: &TrustPolicy,
 ) -> Result<SyncReport> {
     let start = Instant::now();
-    let desc = get_descriptor(bucket, descriptor)?
-        .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
-    check_expected(&desc, descriptor, expected)?;
-    check(&desc)?;
+    let state = ReleaseState::in_store(store.root());
+    let (mut desc, admitted) = read_admitted(&state, bucket, descriptor, expected, policy)?;
+    desc.release = None;
     let mut report = SyncReport { snapshot: desc.snapshot, artifact_bytes: desc.size, ..Default::default() };
 
     store.begin_transfer(&desc.manifest)?;
@@ -328,9 +349,26 @@ pub fn fetch(
     })();
     store.end_transfer(&desc.manifest)?;
     result?;
+    state.record(admitted)?;
     report.protocol_bytes = report.payload_bytes + report.manifest_bytes;
     report.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+/// Reads a descriptor and applies `policy` to it.
+fn read_admitted(
+    state: &ReleaseState,
+    bucket: &dyn Bucket,
+    descriptor: &str,
+    expected: Option<&str>,
+    policy: &TrustPolicy,
+) -> Result<(Descriptor, Option<Admitted>)> {
+    let desc = get_descriptor(bucket, descriptor)?
+        .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
+    check_expected(&desc, descriptor, expected)?;
+    policy.enforce_descriptor(&desc)?;
+    let admitted = state.admit(policy, &bucket.describe(), descriptor, &desc, crate::release::now())?;
+    Ok((desc, admitted))
 }
 
 fn check_expected(desc: &Descriptor, key: &str, expected: Option<&str>) -> Result<()> {
@@ -356,27 +394,25 @@ pub struct ReleaseUpdate {
 }
 
 /// Reports the snapshot a bucket descriptor names and whether
-/// [`update_release`] would change the release root, after applying `check`
-/// to the descriptor. Fetches only the descriptor and writes nothing.
+/// [`update_release`] would change the release root, after applying
+/// `policy` to the descriptor. Fetches only the descriptor and writes nothing.
 pub fn check_release(
     root: &ReleaseRoot,
     bucket: &dyn Bucket,
     descriptor: &str,
     expected: Option<&str>,
-    check: impl Fn(&Descriptor) -> Result<()>,
+    policy: &TrustPolicy,
 ) -> Result<ReleaseUpdate> {
-    let desc = get_descriptor(bucket, descriptor)?
-        .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
-    check_expected(&desc, descriptor, expected)?;
-    check(&desc)?;
+    let state = ReleaseState::in_store(&root.root().join("store"));
+    let (desc, _) = read_admitted(&state, bucket, descriptor, expected, policy)?;
     let changed = root.current()? != Some(desc.snapshot);
     Ok(ReleaseUpdate { snapshot: desc.snapshot, changed, fetched: None, activated: None })
 }
 
 /// Brings a release root up to the snapshot a bucket descriptor names: when
 /// it differs from the current release, fetches only the objects the release
-/// root's store lacks and activates it atomically. `check` runs on every
-/// descriptor before anything is fetched or activated.
+/// root's store lacks and activates it atomically. `policy` is applied to
+/// every descriptor before anything is fetched or activated.
 ///
 /// When the current release already matches, this costs one small GET and
 /// writes nothing, so it can be called on a timer.
@@ -387,18 +423,16 @@ pub fn update_release(
     descriptor: &str,
     expected: Option<&str>,
     name: Option<&str>,
-    check: impl Fn(&Descriptor) -> Result<()>,
+    policy: &TrustPolicy,
 ) -> Result<ReleaseUpdate> {
-    let desc = get_descriptor(bucket, descriptor)?
-        .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
-    check_expected(&desc, descriptor, expected)?;
-    check(&desc)?;
+    let state = ReleaseState::in_store(store.root());
+    let (desc, _) = read_admitted(&state, bucket, descriptor, expected, policy)?;
     if root.current()? == Some(desc.snapshot) && store.has_snapshot(&desc.snapshot) {
         return Ok(ReleaseUpdate { snapshot: desc.snapshot, changed: false, fetched: None, activated: None });
     }
     // The reference may move between the two reads; whatever `fetch`
     // verified is what gets activated.
-    let fetched = fetch(store, bucket, descriptor, expected, name, check)?;
+    let fetched = fetch(store, bucket, descriptor, expected, name, policy)?;
     let activated = root.activate(store, &fetched.snapshot, false)?;
     Ok(ReleaseUpdate { snapshot: fetched.snapshot, changed: true, fetched: Some(fetched), activated: Some(activated) })
 }

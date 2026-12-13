@@ -142,11 +142,21 @@ indentation and fields in this order:
   "files": 1840,
   "requires": ["symlinks"],
   "runtime": {"node": ">=20"},
-  "signatures": [{"key": "ed25519:…", "sig": "…"}]
+  "signatures": [{"key": "ed25519:…", "sig": "…"}],
+  "release": {
+    "channel": "stable",
+    "sequence": 7,
+    "issued": 1765584000,
+    "expires": 1768176000,
+    "platforms": ["linux-x86_64"],
+    "min_receiver": "0.1.0",
+    "signatures": [{"key": "ed25519:…", "sig": "…"}]
+  }
 }
 ```
 
-`requires`, `runtime` and `signatures` are omitted when empty. `requires`
+`requires`, `runtime`, `signatures` and `release` are omitted when empty;
+`release` is written only into references (§8.1). `requires`
 lists capabilities a reader MUST implement (`symlinks`, `executables`); a
 reader MUST reject unknown capabilities. Unknown other fields are ignored.
 `runtime` is informational and is never executed. A descriptor does not
@@ -200,7 +210,46 @@ Verifiers distinguish: structurally valid; hash-verified (all content
 matches); signature-verified (every present signature is valid); and
 trusted (signed by a configured key). A malformed or invalid signature is an
 error even when trust is not required. Signatures do not provide freshness
-or rollback protection by themselves.
+or rollback protection by themselves; release statements (§8.1) do.
+
+### 8.1 Release statements
+
+A reference descriptor MAY carry a `release` object: the publisher's claim
+that the snapshot is release `sequence` of channel `channel` (the reference
+name). `issued` and `expires` are seconds since the Unix epoch; `expires` is
+optional. `platforms` lists `<os>-<arch>` names (lowercase ASCII letters,
+digits, `-` and `_`; `os` and `arch` as Rust's `std::env::consts`, for
+example `linux-x86_64`, `macos-aarch64`, `windows-x86_64`); empty means any,
+as does `any`. `min_receiver` is a `MAJOR.MINOR.PATCH` version.
+A publisher sets `sequence` to one more than the sequence of the statement
+the reference held, or 1.
+
+Each signature is Ed25519 over
+
+```
+"websnap-release-v1" || 0x00 || snapshot_id (32 bytes)
+  || str(channel) || u64(sequence) || u64(issued) || u64(expires or 0)
+  || u64(number of platforms) || str(platform)...
+  || str(min_receiver or "")
+```
+
+where `u64` is 8 bytes big-endian and `str(s)` is `u64(len(s))` followed by
+the UTF-8 bytes. A reader of `refs/<name>.snap.json`, before fetching
+anything else:
+
+1. verifies every release signature (an invalid one is an error);
+2. rejects a statement whose `channel` is not `<name>`, or whose `expires`
+   has passed;
+3. if a trusted key signed it, rejects it when its sequence is lower than
+   the highest it accepted for that source and channel (unless a downgrade
+   was explicitly allowed), or equal to it with a different snapshot;
+4. once it accepted a trusted statement for a channel, rejects descriptors
+   of that channel without one;
+5. rejects it if `platforms` excludes the reader's platform or the reader is
+   older than `min_receiver`;
+
+and records the accepted sequence after the snapshot was fetched. This is a
+single-role scheme; it is not The Update Framework.
 
 ## 9. Test vectors
 

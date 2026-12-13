@@ -12,13 +12,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use websnap_core::control::Control;
 use websnap_core::deploy::ReleaseRoot;
-use websnap_core::descriptor::Descriptor;
 use websnap_core::hosting::{self, HostingOptions};
 use websnap_core::http::HttpOptions;
+use websnap_core::release::ReleaseOptions;
 use websnap_core::sign::{SecretKey, TrustPolicy};
 use websnap_core::store::{Access, GcOptions, StoreOptions};
 use websnap_core::sync::ReceiveOptions;
@@ -102,7 +103,22 @@ impl Options {
         Store::open_with(dir, access, self.store_options()?)
     }
     fn trust(&self) -> Result<TrustPolicy> {
-        TrustPolicy::from_specs(&self.strs("trusted_keys")?, self.bool("require_signature", false)?)
+        let mut p = TrustPolicy::from_specs(&self.strs("trusted_keys")?, self.bool("require_signature", false)?)?;
+        p.require_release = self.bool("require_release", false)?;
+        p.allow_downgrade = self.bool("allow_downgrade", false)?;
+        Ok(p)
+    }
+    /// The release statement for a bucket reference: `signing_key`,
+    /// `expires_in` (seconds), `platforms`, `min_receiver`.
+    fn release(&self) -> Result<Option<ReleaseOptions>> {
+        let r = ReleaseOptions {
+            key: self.str("signing_key")?.map(|k| SecretKey::load(Path::new(&k))).transpose()?.map(Arc::new),
+            expires_in: self.u64("expires_in")?,
+            platforms: self.strs("platforms")?,
+            min_receiver: self.str("min_receiver")?,
+        };
+        let given = r.key.is_some() || r.expires_in.is_some() || !r.platforms.is_empty() || r.min_receiver.is_some();
+        Ok(given.then_some(r))
     }
     fn http(&self) -> Result<HttpOptions> {
         Ok(HttpOptions::from_env(self.bool("allow_http", false)?))
@@ -236,11 +252,19 @@ pub fn import_bundle(file: &str, o: &Options) -> Result<Value> {
 /// bucket (`s3://`, `gs://`, `azure://`, `file://`) or a hosting platform
 /// (`netlify://`, `vercel://`, `cloudflare-pages://`), transferring only
 /// missing content. Options: `activate` (release roots), `name`, `preview`
-/// and `branch` (hosting platforms), `retry`.
+/// and `branch` (hosting platforms), `signing_key`, `expires_in`,
+/// `platforms` and `min_receiver` (the release statement of a bucket
+/// reference), `retry`.
 pub fn push(snapshot: &str, destination: &str, o: &Options) -> Result<Value> {
     let store = o.store(Access::Shared)?;
     let id = store.resolve(snapshot)?;
     let activate = o.bool("activate", false)?;
+    let release = o.release()?;
+    if release.is_some() && !bucket::is_bucket(destination) {
+        return Err(Error::InvalidArgument(
+            "`signing_key`, `expires_in`, `platforms` and `min_receiver` describe a bucket reference's release".into(),
+        ));
+    }
     if hosting::is_hosting(destination) {
         if activate || o.str("name")?.is_some() {
             return Err(Error::InvalidArgument(
@@ -263,8 +287,14 @@ pub fn push(snapshot: &str, destination: &str, o: &Options) -> Result<Value> {
                 "buckets have no current release to activate; publish a reference with `name` and pull it".into(),
             ));
         }
+        if send.name.is_none() && release.is_some() {
+            return Err(Error::InvalidArgument("a release statement needs a reference: pass `name`".into()));
+        }
+        let release = release.unwrap_or_default();
         let target = bucket::open(destination, &o.http()?)?;
-        return Ok(to_value(&o.retry(|| bucket::publish(&store, target.as_ref(), &id, send.name.as_deref()))?));
+        return Ok(to_value(
+            &o.retry(|| bucket::publish(&store, target.as_ref(), &id, send.name.as_deref(), &release))?,
+        ));
     }
     let sopts = o.store_options()?;
     Ok(to_value(&o.retry(|| remote::push_to(&store, &id, destination, &send, &sopts))?))
@@ -318,7 +348,7 @@ fn bucket_source(source: &str, snapshot: Option<&str>, o: &Options, what: &str) 
 pub fn pull(source: &str, snapshot: Option<&str>, o: &Options) -> Result<Value> {
     let store = o.store(Access::Shared)?;
     let policy = o.trust()?;
-    let check = |d: &Descriptor| policy.enforce(&d.snapshot, &d.signatures).map(|_| ());
+    let check = &policy;
     if let Some((b, key, expected, name)) = bucket_source(source, snapshot, o, "pulling")? {
         let r = o.retry(|| bucket::fetch(&store, b.as_ref(), &key, expected.as_deref(), name.as_deref(), check))?;
         return Ok(to_value(&r));
@@ -348,8 +378,7 @@ pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Re
                 .into(),
         )
     })?;
-    let policy = o.trust()?;
-    let check = |d: &Descriptor| policy.enforce(&d.snapshot, &d.signatures).map(|_| ());
+    let check = &o.trust()?;
     let keep = o.u64("keep_releases")?.unwrap_or(3) as usize;
     if keep == 0 {
         return Err(Error::InvalidArgument("option `keep_releases` must be at least 1".into()));

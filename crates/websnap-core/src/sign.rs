@@ -67,13 +67,19 @@ impl PublicKey {
     }
 
     pub fn verify(&self, snapshot: &ObjectId, sig: &Signature) -> Result<()> {
+        self.verify_message(&message(snapshot), sig)
+            .map_err(|_| Error::Signature(format!("invalid signature by {self} for snapshot {snapshot}")))
+    }
+
+    /// Verifies a signature over a domain-separated message.
+    pub(crate) fn verify_message(&self, msg: &[u8], sig: &Signature) -> Result<()> {
         if PublicKey::parse(&sig.key)? != *self {
             return Err(Error::Signature("signature was made by a different key".into()));
         }
         let bytes = unhex::<64>(&sig.sig).ok_or_else(|| Error::Signature("malformed signature".into()))?;
         self.0
-            .verify_strict(&message(snapshot), &ed25519_dalek::Signature::from_bytes(&bytes))
-            .map_err(|_| Error::Signature(format!("invalid signature by {self} for snapshot {snapshot}")))
+            .verify_strict(msg, &ed25519_dalek::Signature::from_bytes(&bytes))
+            .map_err(|_| Error::Signature(format!("invalid signature by {self}")))
     }
 }
 
@@ -101,7 +107,12 @@ impl SecretKey {
     }
 
     pub fn sign(&self, snapshot: &ObjectId) -> Signature {
-        Signature { key: self.public().to_string(), sig: hex(&self.0.sign(&message(snapshot)).to_bytes()) }
+        self.sign_message(&message(snapshot))
+    }
+
+    /// Signs a domain-separated message.
+    pub(crate) fn sign_message(&self, msg: &[u8]) -> Signature {
+        Signature { key: self.public().to_string(), sig: hex(&self.0.sign(msg).to_bytes()) }
     }
 
     /// Serialized form. Treat as secret; it is wiped from memory when dropped.
@@ -183,6 +194,13 @@ pub fn check(snapshot: &ObjectId, sigs: &[Signature], trusted: &[PublicKey]) -> 
 pub struct TrustPolicy {
     pub trusted: Vec<PublicKey>,
     pub require_signature: bool,
+    /// Refuse a reference whose release statement is not signed by a
+    /// trusted key. A channel once seen with such a statement requires one
+    /// from then on, whatever this says.
+    pub require_release: bool,
+    /// Accept a release statement older than one already accepted for the
+    /// same channel (an intended downgrade).
+    pub allow_downgrade: bool,
 }
 
 impl TrustPolicy {
@@ -193,11 +211,33 @@ impl TrustPolicy {
             .iter()
             .map(|k| if Path::new(k).is_file() { PublicKey::load(Path::new(k)) } else { PublicKey::parse(k) })
             .collect::<Result<_>>()?;
-        Ok(TrustPolicy { trusted, require_signature })
+        Ok(TrustPolicy { trusted, require_signature, ..Default::default() })
     }
 
     pub fn required(&self) -> bool {
         self.require_signature || !self.trusted.is_empty()
+    }
+
+    /// Checks a descriptor's snapshot signatures and its release statement's
+    /// signatures, and fails if the policy is not met. A trusted release
+    /// signature authenticates the snapshot too, since the statement covers
+    /// the snapshot identity.
+    pub fn enforce_descriptor(&self, d: &crate::Descriptor) -> Result<Authenticity> {
+        let mut auth = check(&d.snapshot, &d.signatures, &self.trusted)?;
+        if let Some(r) = &d.release {
+            match r.check_signatures(&d.snapshot, &self.trusted)? {
+                a @ Authenticity::Trusted { .. } => auth = a,
+                Authenticity::SignedUntrusted if auth == Authenticity::Unsigned => auth = Authenticity::SignedUntrusted,
+                _ => {}
+            }
+        }
+        if self.required() && !matches!(auth, Authenticity::Trusted { .. }) {
+            return Err(Error::Signature(match auth {
+                Authenticity::Unsigned => "snapshot is not signed".into(),
+                _ => "snapshot is not signed by a trusted key".into(),
+            }));
+        }
+        Ok(auth)
     }
 
     /// Checks a snapshot's signatures and fails if the policy is not met.

@@ -8,17 +8,19 @@ use std::fs;
 use common::*;
 use websnap_core::bucket::{self, DirBucket};
 use websnap_core::channel::{Channel, resolve_asset};
+use websnap_core::release::ReleaseOptions;
 use websnap_core::sign::{SecretKey, TrustPolicy};
 use websnap_core::{ErrorKind, ObjectId, PackOptions, Store, create_snapshot};
 
 struct Publisher {
     store: Store,
     bucket: DirBucket,
-    key: SecretKey,
+    key: std::sync::Arc<SecretKey>,
 }
 
 impl Publisher {
-    /// Packs `dir` and publishes it as `stable`, signed unless `sign` is false.
+    /// Packs `dir` and publishes it as `stable` with a signed snapshot and
+    /// release statement, or with neither if `sign` is false.
     fn release(&self, dir: &std::path::Path, sign: bool) -> ObjectId {
         let (m, _) = create_snapshot(&self.store, dir, &PackOptions::default()).unwrap();
         let id = m.snapshot_id();
@@ -27,7 +29,8 @@ impl Publisher {
             d.signatures.push(self.key.sign(&id));
             self.store.put_descriptor(&d).unwrap();
         }
-        bucket::publish(&self.store, &self.bucket, &id, Some("stable")).unwrap();
+        let release = ReleaseOptions { key: sign.then(|| self.key.clone()), ..Default::default() };
+        bucket::publish(&self.store, &self.bucket, &id, Some("stable"), &release).unwrap();
         id
     }
 }
@@ -38,7 +41,7 @@ fn an_installation_follows_signed_releases() {
     let p = Publisher {
         store: store_at(&t.join("publisher")),
         bucket: DirBucket::new(t.join("bucket")),
-        key: SecretKey::generate().unwrap(),
+        key: SecretKey::generate().unwrap().into(),
     };
     let url = url::Url::from_directory_path(t.join("bucket")).unwrap().to_string();
     let trust = || TrustPolicy::from_specs(&[p.key.public().to_string()], true).unwrap();
@@ -49,6 +52,8 @@ fn an_installation_follows_signed_releases() {
 
     sample_app(&t.join("v1"), 1);
     let v1 = p.release(&t.join("v1"), true);
+    let reference = t.join("bucket/refs/stable.snap.json");
+    let v1_reference = fs::read(&reference).unwrap();
     assert_eq!(channel.check_for_update().unwrap(), Some(v1));
     let u = channel.update().unwrap().expect("v1 is installed");
     assert_eq!(u.snapshot, v1);
@@ -68,6 +73,16 @@ fn an_installation_follows_signed_releases() {
     assert!(fetched.payload_bytes < 4096, "{fetched:?}");
     assert_eq!(channel.current().unwrap().unwrap().snapshot, v2);
     assert!(r1.dir.is_dir(), "the release the application may still run from is kept");
+
+    // Whoever can write the bucket cannot serve the older signed release
+    // again: its statement's sequence is lower than the accepted one.
+    let v2_reference = fs::read(&reference).unwrap();
+    fs::write(&reference, &v1_reference).unwrap();
+    let e = channel.update().unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Authentication, "{e}");
+    assert!(e.to_string().contains("rollback"), "{e}");
+    assert_eq!(channel.current().unwrap().unwrap().snapshot, v2);
+    fs::write(&reference, &v2_reference).unwrap();
 
     // Back to v1 without the network.
     assert_eq!(channel.rollback().unwrap().snapshot, v1);

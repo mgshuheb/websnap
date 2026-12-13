@@ -63,7 +63,7 @@ pub fn push_to(
             ));
         }
         let bucket = crate::bucket::open(dest, &crate::http::HttpOptions::from_env(false))?;
-        return crate::bucket::publish(store, bucket.as_ref(), id, send.name.as_deref());
+        return crate::bucket::publish(store, bucket.as_ref(), id, send.name.as_deref(), &Default::default());
     }
     if is_ssh(dest) {
         let target = SshTarget::parse(dest)?;
@@ -100,11 +100,12 @@ pub fn pull_from(
         let bucket = crate::bucket::open(source, &crate::http::HttpOptions::from_env(false))?;
         let key = crate::bucket::descriptor_key(spec)?;
         let name = key.starts_with("refs/").then_some(spec);
-        let policy =
-            crate::sign::TrustPolicy { trusted: recv.trusted_keys.clone(), require_signature: recv.require_signature };
-        return crate::bucket::fetch(store, bucket.as_ref(), &key, None, name, |d| {
-            policy.enforce(&d.snapshot, &d.signatures).map(|_| ())
-        });
+        let policy = crate::sign::TrustPolicy {
+            trusted: recv.trusted_keys.clone(),
+            require_signature: recv.require_signature,
+            ..Default::default()
+        };
+        return crate::bucket::fetch(store, bucket.as_ref(), &key, None, name, &policy);
     }
     if is_ssh(source) {
         let target = SshTarget::parse(source)?;
@@ -150,20 +151,20 @@ pub fn with_retries<T>(mut on_retry: impl FnMut(&Error, Duration, u32), mut f: i
 /// Imports a published bundle, or a snapshot from a bucket descriptor URL
 /// (`.../refs/<name>.snap.json`), over HTTPS, fetching only the objects the
 /// store lacks. `expected`, when given, is an identity or prefix the bundle's
-/// snapshot must match; `check` sees the descriptor before anything is
-/// imported (for authenticity policy).
+/// snapshot must match; `policy` is applied to the descriptor before
+/// anything is imported.
 #[cfg(feature = "http")]
 pub fn pull_http(
     store: &Store,
     url: &str,
     expected: Option<&str>,
     http: &crate::http::HttpOptions,
-    check: impl Fn(&crate::Descriptor) -> Result<()>,
+    policy: &crate::sign::TrustPolicy,
 ) -> Result<SyncReport> {
     if crate::bucket::is_descriptor_url(url) {
         let (bucket, key) = crate::bucket::open_descriptor_url(url, http)?;
         let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json"));
-        return crate::bucket::fetch(store, bucket.as_ref(), &key, expected, name, check);
+        return crate::bucket::fetch(store, bucket.as_ref(), &key, expected, name, policy);
     }
     let start = std::time::Instant::now();
     let source = crate::http::HttpSource::new(url, http)?;
@@ -175,7 +176,7 @@ pub fn pull_http(
             return Err(Error::InvalidArgument(format!("bundle contains {}, not {s}", desc.snapshot)));
         }
     }
-    check(&desc)?;
+    policy.enforce_descriptor(&desc)?;
     let rep = reader.import(store)?;
     Ok(SyncReport {
         snapshot: desc.snapshot,

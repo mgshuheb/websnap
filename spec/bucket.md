@@ -45,7 +45,8 @@ A publisher uploads, in this order:
 1. every blob of the snapshot that the bucket lacks,
 2. the manifest,
 3. `snapshots/<hex>.snap.json`,
-4. `refs/<name>.snap.json`, when a reference is published.
+4. `refs/<name>.snap.json`, when a reference is published, with a release
+   statement whose sequence follows the one it replaces.
 
 Each step starts only after the previous one completed, so a reader that
 finds a descriptor finds everything it refers to. Uploads are idempotent:
@@ -63,7 +64,8 @@ immutable`; references with `Cache-Control: no-cache`.
 
 A reader starts from a descriptor: a reference (`refs/<name>.snap.json`) or a
 snapshot (`snapshots/<hex>.snap.json`). It applies its trust policy to the
-descriptor first, then fetches the manifest unless it has it, checks that the
+descriptor first (for a reference, including its release statement, see
+[snapshot.md §8.1](snapshot.md)), then fetches the manifest unless it has it, checks that the
 manifest describes the descriptor's snapshot, and fetches the blobs it lacks.
 
 Over plain HTTPS the bucket's base URL is the descriptor URL without its
