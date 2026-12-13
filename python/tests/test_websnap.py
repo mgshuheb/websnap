@@ -134,7 +134,7 @@ def test_progress_and_cancel(tmp_path, store):
 
 def test_other_threads_run_meanwhile(tmp_path, store):
     (tmp_path / "src").mkdir()
-    for i in range(200):
+    for i in range(2000):
         (tmp_path / "src" / f"f{i}.bin").write_bytes(os.urandom(50_000))
     ticks = []
     stop = threading.Event()
@@ -142,16 +142,20 @@ def test_other_threads_run_meanwhile(tmp_path, store):
     def tick():
         while not stop.is_set():
             ticks.append(time.monotonic())
-            time.sleep(0.001)
+            time.sleep(0.0005)
 
     t = threading.Thread(target=tick)
     t.start()
     try:
+        time.sleep(0.01)
+        start = time.monotonic()
         websnap.pack(tmp_path / "src", store=store, fsync=False)
+        end = time.monotonic()
     finally:
         stop.set()
         t.join()
-    assert len(ticks) > 5, "the GIL was released during the operation"
+    during = [x for x in ticks if start < x < end]
+    assert during, f"no other thread ran during the {end - start:.3f} s operation; the GIL was held"
 
 
 def free_port():
