@@ -591,6 +591,72 @@ pub fn distribute(
     Ok(report)
 }
 
+/// Where the nodes of [`distribute_snapshot`] get the snapshot from.
+pub enum Deploy<'a> {
+    /// Publish it to this bucket (by identity, no reference) and have the
+    /// nodes sync from there.
+    Bucket { location: &'a str, http: &'a crate::http::HttpOptions },
+    /// Serve it from this machine as the fleet's `[origin]` node, on
+    /// `listen` (default: the origin's address), until every node is done.
+    OriginNode { credentials: &'a super::tls::Credentials, listen: Option<&'a str> },
+}
+
+/// Distributes `snapshot` from the store `open` opens: publishes it to a
+/// bucket or serves it as the fleet's origin node, then runs [`distribute`].
+pub fn distribute_snapshot(
+    fleet: &Fleet,
+    open: &(dyn Fn() -> Result<crate::Store> + Sync),
+    snapshot: &ObjectId,
+    how: Deploy,
+    run: &Runner,
+    control: &Control,
+    progress: &(dyn Fn(&NodeResult) + Sync),
+) -> Result<DistributeReport> {
+    let store = open()?;
+    let desc = store.get_descriptor(snapshot)?;
+    match how {
+        Deploy::Bucket { location, http } => {
+            if !crate::bucket::is_bucket(location) {
+                return Err(Error::InvalidArgument(format!(
+                    "{location} is not a bucket (s3://, gs://, azure://, oci://, file://)"
+                )));
+            }
+            let target = crate::bucket::open(location, http)?;
+            crate::remote::with_retries(
+                |_, _, _| {},
+                || crate::bucket::publish(&store, target.as_ref(), snapshot, None, &Default::default()),
+            )?;
+            drop(store);
+            distribute(fleet, snapshot, &Source::Bucket(location.to_string()), run, control, progress)
+        }
+        Deploy::OriginNode { credentials, listen } => {
+            let origin = fleet.origin.as_ref().ok_or_else(|| {
+                Error::InvalidArgument("the fleet file has no [origin] node; publish to a bucket instead".into())
+            })?;
+            if !store.has_manifest(&desc.manifest) {
+                return Err(Error::InvalidArgument(format!("the store does not hold snapshot {snapshot}'s content")));
+            }
+            super::admit(&store, fleet.group(), &desc)?;
+            drop(store);
+            let listen = listen.unwrap_or(&origin.address);
+            let listener = std::net::TcpListener::bind(listen)
+                .map_err(|e| Error::Transport(format!("cannot listen on {listen}: {e}")))?;
+            let opts = super::ServeOptions::new(fleet.group(), &origin.name);
+            let stats = super::ServerStats::default();
+            let server_control = Control::new();
+            std::thread::scope(|s| {
+                let server = s.spawn(|| super::serve(open, credentials, listener, &opts, &stats, &server_control));
+                let r = distribute(fleet, snapshot, &Source::OriginNode, run, control, progress);
+                server_control.cancel();
+                match server.join() {
+                    Ok(Err(e)) if e.kind() != crate::ErrorKind::Cancelled && r.is_ok() => Err(e),
+                    _ => r,
+                }
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use serde_json::json;
-use websnap_core::bucket::{self, Bucket};
-use websnap_core::mesh::fleet::{self, Fleet, NodeResult, Source};
+use websnap_core::bucket::Bucket;
+use websnap_core::mesh::fleet::{self, Deploy, Fleet, NodeResult};
 use websnap_core::mesh::issue::CaDir;
 use websnap_core::mesh::tls::Credentials;
 use websnap_core::mesh::{self, MeshBucket, MeshOptions, MeshStats, Neighbour, Origin, Peer, Role, ServeOptions};
@@ -15,7 +15,7 @@ use websnap_core::store::Access;
 use websnap_core::{Error, ErrorKind, Store};
 
 use crate::output::{Out, bytes, printable};
-use crate::{Global, signals, store_dir, store_opts};
+use crate::{Global, store_dir, store_opts};
 
 /// Mesh options of `websnap sync`.
 #[derive(Args, Default)]
@@ -439,9 +439,9 @@ pub fn distribute(g: &Global, out: &Out, a: DistributeArgs) -> Result<(), Error>
     }
     let opts = store_opts(g, true);
     let control = opts.control.clone();
-    let store = Store::open_with(store_dir(g), Access::Shared, opts)?;
-    let id = store.resolve(&a.snapshot)?;
-    let desc = store.get_descriptor(&id)?;
+    let dir = store_dir(g);
+    let open = || Store::open_with(&dir, Access::Shared, opts.clone());
+    let id = open()?.resolve(&a.snapshot)?;
     let runner = fleet::ssh_runner(websnap_core::ssh::SshOptions::default());
     let progress = |r: &NodeResult| {
         if out.json || out.quiet {
@@ -461,52 +461,25 @@ pub fn distribute(g: &Global, out: &Out, a: DistributeArgs) -> Result<(), Error>
             println!("  FAIL  {:<24} {}", printable(&r.name), printable(r.error.as_deref().unwrap_or("")));
         }
     };
-    let report = if let Some(dest) = &a.origin {
-        if !bucket::is_bucket(dest) {
-            return Err(Error::InvalidArgument(
-                "--origin takes a bucket (s3://, gs://, azure://, oci://, file://)".into(),
-            ));
+    let http = websnap_core::http::HttpOptions::from_env(a.allow_http);
+    let creds;
+    let how = match &a.origin {
+        Some(location) => {
+            out.note(&format!("Publishing {id} to {location}"));
+            Deploy::Bucket { location, http: &http }
         }
-        let target = bucket::open(dest, &websnap_core::http::HttpOptions::from_env(a.allow_http))?;
-        out.note(&format!("Publishing {id} to {dest}"));
-        crate::with_retries(out, || bucket::publish(&store, target.as_ref(), &id, None, &Default::default()))?;
-        drop(store);
-        fleet::distribute(&fleet, &id, &Source::Bucket(dest.clone()), &runner, &control, &progress)?
-    } else {
-        let origin = fleet.origin.clone().ok_or_else(|| {
-            Error::InvalidArgument("pass --origin BUCKET, or add an [origin] node to the fleet file".into())
-        })?;
-        let creds = Credentials::load(
-            a.credentials
-                .clone()
-                .ok_or_else(|| Error::InvalidArgument("serving as the [origin] node needs --credentials".into()))?,
-        )?;
-        let group = fleet.group().to_string();
-        if !store.has_manifest(&desc.manifest) {
-            return Err(Error::InvalidArgument(format!("the store does not hold snapshot {id}'s content")));
-        }
-        mesh::admit(&store, &group, &desc)?;
-        drop(store);
-        let listen = a.listen.clone().unwrap_or_else(|| origin.address.clone());
-        let listener = std::net::TcpListener::bind(&listen)
-            .map_err(|e| Error::Transport(format!("cannot listen on {listen}: {e}")))?;
-        out.note(&format!("Serving {id} as {} on {listen}", origin.name));
-        let serve_opts = ServeOptions::new(&group, &origin.name);
-        let stats = mesh::ServerStats::default();
-        let server_control = signals::control();
-        let dir = store_dir(g);
-        let sopts = store_opts(g, true);
-        let open = || Store::open_with(&dir, Access::Shared, sopts.clone());
-        std::thread::scope(|s| {
-            let server = s.spawn(|| mesh::serve(&open, &creds, listener, &serve_opts, &stats, &server_control));
-            let r = fleet::distribute(&fleet, &id, &Source::OriginNode, &runner, &control, &progress);
-            server_control.cancel();
-            match server.join() {
-                Ok(Err(e)) if e.kind() != ErrorKind::Cancelled && r.is_ok() => Err(e),
-                _ => r,
+        None => {
+            let dir = a.credentials.clone().ok_or_else(|| {
+                Error::InvalidArgument("pass --origin BUCKET, or --credentials to serve as the [origin] node".into())
+            })?;
+            creds = Credentials::load(dir)?;
+            if let Some(o) = &fleet.origin {
+                out.note(&format!("Serving {id} as {}", o.name));
             }
-        })?
+            Deploy::OriginNode { credentials: &creds, listen: a.listen.as_deref() }
+        }
     };
+    let report = fleet::distribute_snapshot(&fleet, &open, &id, how, &runner, &control, &progress)?;
     out.emit(json!(report), || {
         let mut rows = vec![
             ("Snapshot", report.snapshot.clone()),

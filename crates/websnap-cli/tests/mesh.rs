@@ -175,12 +175,9 @@ fn distribute_through_the_mesh_and_directly() {
     // Every node serves what it received.
     let s = ok(dir, &["--json", "mesh", "status", "--fleet", &p("fleet.toml"), "--credentials", &p("creds/deployer")]);
     assert_eq!(s["reachable"], 4, "{s}");
+    let want = format!("b3:{}", v1.trim_start_matches("b3:"));
     for n in s["nodes"].as_array().unwrap() {
-        assert_eq!(
-            n["snapshots"][0]["snapshot"].as_str().unwrap(),
-            format!("b3:{}", v1.trim_start_matches("b3:")),
-            "{n}"
-        );
+        assert_eq!(n["snapshots"][0]["snapshot"].as_str(), Some(want.as_str()), "{n}");
     }
 
     // A small change, sent to each node from a bucket without the mesh:
