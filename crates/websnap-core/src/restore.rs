@@ -236,17 +236,19 @@ impl<'a> TreeBuilder<'a> {
     pub(crate) fn build_all(&self) -> Result<u64> {
         let control = self.store.control();
         control.begin(Phase::Restore, self.manifest.stats().bytes);
-        self.manifest
-            .entries
-            .par_iter()
-            .map(|e| -> Result<u64> {
-                let EntryKind::File { size, .. } = e.kind else { return Ok(0) };
-                control.check()?;
-                let n = if self.keep(e)? { 0 } else { self.write(e)? };
-                control.advance(size)?;
-                Ok(n)
-            })
-            .try_reduce(|| 0, |a, b| Ok(a + b))
+        crate::par::install(|| {
+            self.manifest
+                .entries
+                .par_iter()
+                .map(|e| -> Result<u64> {
+                    let EntryKind::File { size, .. } = e.kind else { return Ok(0) };
+                    control.check()?;
+                    let n = if self.keep(e)? { 0 } else { self.write(e)? };
+                    control.advance(size)?;
+                    Ok(n)
+                })
+                .try_reduce(|| 0, |a, b| Ok(a + b))
+        })
     }
 
     /// Creates symbolic links, checks that the tree has exactly the
@@ -407,16 +409,21 @@ fn write_file(store: &Store, e: &Entry, dest: &Path, sync: bool, reuse: Option<(
         // Chunks of a window are read, decompressed and verified in
         // parallel, then written in order.
         for window in chunks.chunks(CHUNK_WINDOW) {
-            let pieces: Vec<Result<Vec<u8>>> = window
-                .par_iter()
-                .map(|c| {
-                    let data = store.get_blob(&c.id)?;
-                    if data.len() != c.len as usize {
-                        return Err(Error::CorruptObject { id: c.id, reason: "length differs from manifest".into() });
-                    }
-                    Ok(data)
-                })
-                .collect();
+            let pieces: Vec<Result<Vec<u8>>> = crate::par::install(|| {
+                window
+                    .par_iter()
+                    .map(|c| {
+                        let data = store.get_blob(&c.id)?;
+                        if data.len() != c.len as usize {
+                            return Err(Error::CorruptObject {
+                                id: c.id,
+                                reason: "length differs from manifest".into(),
+                            });
+                        }
+                        Ok(data)
+                    })
+                    .collect()
+            });
             for data in pieces {
                 let data = data?;
                 hasher.update(&data);

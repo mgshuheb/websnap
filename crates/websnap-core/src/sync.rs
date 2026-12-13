@@ -292,22 +292,24 @@ fn run_sender<R: Read, W: Write>(
         s.spawn(move || {
             for batch in batches {
                 let packed = pack.load(Ordering::Relaxed);
-                let objs = batch
-                    .par_iter()
-                    .map(|id| {
-                        let (codec, payload) = store.read_stored(id)?;
-                        let raw_len = blobs[id];
-                        if packed && codec != Codec::Raw {
-                            let raw = codec::decode(codec, &payload, raw_len as usize, *id)?;
-                            return Ok(WireObject { id: *id, codec: Codec::Raw, raw_len, payload: raw });
-                        }
-                        Ok(WireObject { id: *id, codec, raw_len, payload })
-                    })
-                    .collect::<Result<Vec<_>>>()
-                    .map(|objs| {
-                        let n = objs.iter().map(|o| o.raw_len).sum();
-                        (if packed { pack_objects(&objs) } else { Message::Objects(objs) }, n)
-                    });
+                let objs = crate::par::install(|| {
+                    batch
+                        .par_iter()
+                        .map(|id| {
+                            let (codec, payload) = store.read_stored(id)?;
+                            let raw_len = blobs[id];
+                            if packed && codec != Codec::Raw {
+                                let raw = codec::decode(codec, &payload, raw_len as usize, *id)?;
+                                return Ok(WireObject { id: *id, codec: Codec::Raw, raw_len, payload: raw });
+                            }
+                            Ok(WireObject { id: *id, codec, raw_len, payload })
+                        })
+                        .collect::<Result<Vec<_>>>()
+                        .map(|objs| {
+                            let n = objs.iter().map(|o| o.raw_len).sum();
+                            (if packed { pack_objects(&objs) } else { Message::Objects(objs) }, n)
+                        })
+                });
                 let failed = objs.is_err();
                 if tx.send(objs).is_err() || failed {
                     break;
@@ -463,7 +465,8 @@ fn run_receiver<R: Read, W: Write>(
     store.begin_transfer(&desc.manifest)?;
 
     let blobs = manifest.unique_blobs();
-    let missing: Vec<(ObjectId, u64)> = blobs.par_iter().filter(|(id, _)| !store.has_blob(id)).copied().collect();
+    let missing: Vec<(ObjectId, u64)> =
+        crate::par::install(|| blobs.par_iter().filter(|(id, _)| !store.has_blob(id)).copied().collect());
     report.missing_bytes = missing.iter().map(|(_, l)| l).sum();
     report.reused_bytes = desc.size.saturating_sub(report.missing_bytes);
     report.objects_sent = missing.len() as u64;
@@ -500,9 +503,11 @@ fn run_receiver<R: Read, W: Write>(
             let control = store.control();
             control.begin(Phase::Receive, expected_total);
             for batch in rx {
-                batch
-                    .par_iter()
-                    .try_for_each(|o| store.put_encoded_untrusted(&o.id, o.codec, &o.payload, o.raw_len).map(|_| ()))?;
+                crate::par::install(|| {
+                    batch.par_iter().try_for_each(|o| {
+                        store.put_encoded_untrusted(&o.id, o.codec, &o.payload, o.raw_len).map(|_| ())
+                    })
+                })?;
                 control.advance(batch.iter().map(|o| o.raw_len).sum())?;
                 if let Some(n) = &notify {
                     // A failed builder is reported after the transfer.
@@ -615,19 +620,21 @@ impl BuildPlan {
         let files: Vec<usize> = (0..manifest.entries.len())
             .filter(|&i| matches!(manifest.entries[i].kind, EntryKind::File { .. }))
             .collect();
-        let first = files
-            .par_iter()
-            .map(|&i| -> Result<(u64, Option<usize>)> {
-                let e = &manifest.entries[i];
-                if b.keep(e)? {
-                    Ok((0, None))
-                } else if self.remaining[i] == 0 {
-                    Ok((b.write(e)?, None))
-                } else {
-                    Ok((0, Some(i)))
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let first = crate::par::install(|| {
+            files
+                .par_iter()
+                .map(|&i| -> Result<(u64, Option<usize>)> {
+                    let e = &manifest.entries[i];
+                    if b.keep(e)? {
+                        Ok((0, None))
+                    } else if self.remaining[i] == 0 {
+                        Ok((b.write(e)?, None))
+                    } else {
+                        Ok((0, Some(i)))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()
+        })?;
         let mut written: u64 = first.iter().map(|(n, _)| n).sum();
         let mut deferred: HashSet<usize> = first.into_iter().filter_map(|(_, d)| d).collect();
         for ids in stored {
@@ -640,7 +647,8 @@ impl BuildPlan {
                     }
                 }
             }
-            written += ready.par_iter().map(|&i| b.write(&manifest.entries[i])).sum::<Result<u64>>()?;
+            written +=
+                crate::par::install(|| ready.par_iter().map(|&i| b.write(&manifest.entries[i])).sum::<Result<u64>>())?;
         }
         if !deferred.is_empty() {
             return Err(Error::Protocol("the transfer ended before every file could be built".into()));

@@ -304,6 +304,7 @@ impl<S: RangeSource> BundleReader<S> {
         let batches = coalesce(&wanted, 8 << 20, 64 << 10);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(8)
+            .stack_size(crate::par::WORKER_STACK)
             .build()
             .map_err(|e| Error::Unsupported(format!("thread pool: {e}")))?;
         let control = store.control();

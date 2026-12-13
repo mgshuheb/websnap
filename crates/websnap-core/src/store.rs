@@ -250,16 +250,18 @@ impl Store {
         let mut s = self.session.lock().unwrap();
         let Some(session) = s.take() else { return Ok(()) };
         if !sync_filesystem(&self.root)? {
-            session
-                .pending
-                .par_iter()
-                // Windows flushes only handles opened with write access.
-                .try_for_each(|p| {
-                    OpenOptions::new().write(true).open(p).and_then(|f| f.sync_all()).map_err(Error::io("sync", p))
-                })?;
+            crate::par::install(|| {
+                session
+                    .pending
+                    .par_iter()
+                    // Windows flushes only handles opened with write access.
+                    .try_for_each(|p| {
+                        OpenOptions::new().write(true).open(p).and_then(|f| f.sync_all()).map_err(Error::io("sync", p))
+                    })
+            })?;
             let dirs: HashSet<PathBuf> =
                 session.pending.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
-            dirs.par_iter().try_for_each(|d| sync_dir(d))?;
+            crate::par::install(|| dirs.par_iter().try_for_each(|d| sync_dir(d)))?;
         }
         drop(session._file);
         let _ = fs::remove_file(&session.marker);
@@ -764,7 +766,7 @@ impl Store {
         let mut ids = Vec::new();
         self.for_each_object(|id, _, size| ids.push((id, size)))?;
         let results: Vec<(ObjectId, u64, bool)> =
-            ids.par_iter().map(|(id, size)| (*id, *size, self.get_blob(id).is_ok())).collect();
+            crate::par::install(|| ids.par_iter().map(|(id, size)| (*id, *size, self.get_blob(id).is_ok())).collect());
         let mut report = VerifyReport::default();
         for (id, size, ok) in results {
             report.objects_checked += 1;

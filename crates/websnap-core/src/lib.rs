@@ -28,6 +28,7 @@ pub mod manifest;
 #[cfg(feature = "http")]
 pub mod oci;
 pub mod pack;
+mod par;
 #[cfg(feature = "http")]
 pub mod peer;
 pub mod protocol;

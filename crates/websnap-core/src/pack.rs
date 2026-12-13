@@ -144,22 +144,24 @@ fn build(store: Option<&Store>, dir: &Path, opts: &PackOptions) -> Result<(Manif
     let control = store.map(|s| s.control().clone()).unwrap_or_default();
     let total = items.iter().map(|i| if let Source::File { size, .. } = i.source { size } else { 0 }).sum();
     control.begin(Phase::Pack, total);
-    let results: Vec<Result<(Entry, FileStats)>> = items
-        .par_iter()
-        .map(|item| {
-            let kind = match &item.source {
-                Source::Dir => (EntryKind::Dir, FileStats::default()),
-                Source::Symlink(t) => (EntryKind::Symlink { target: t.clone() }, FileStats::default()),
-                Source::File { size, executable } => {
-                    control.check()?;
-                    let (content, chunks, size, stats) = pack_file(store, &item.abs, *size, opts)?;
-                    control.advance(size)?;
-                    (EntryKind::File { executable: *executable, size, content, chunks }, stats)
-                }
-            };
-            Ok((Entry { path: item.rel.clone(), kind: kind.0 }, kind.1))
-        })
-        .collect();
+    let results: Vec<Result<(Entry, FileStats)>> = crate::par::install(|| {
+        items
+            .par_iter()
+            .map(|item| {
+                let kind = match &item.source {
+                    Source::Dir => (EntryKind::Dir, FileStats::default()),
+                    Source::Symlink(t) => (EntryKind::Symlink { target: t.clone() }, FileStats::default()),
+                    Source::File { size, executable } => {
+                        control.check()?;
+                        let (content, chunks, size, stats) = pack_file(store, &item.abs, *size, opts)?;
+                        control.advance(size)?;
+                        (EntryKind::File { executable: *executable, size, content, chunks }, stats)
+                    }
+                };
+                Ok((Entry { path: item.rel.clone(), kind: kind.0 }, kind.1))
+            })
+            .collect()
+    });
 
     let mut entries = Vec::with_capacity(results.len());
     for r in results {
@@ -281,16 +283,17 @@ fn pack_file(
             put(store, &id, &data, opts, &mut stats)?;
             (id, Vec::new(), expected)
         } else {
-            let chunk_results: Vec<Result<(ChunkRef, FileStats)>> = cuts
-                .par_iter()
-                .map(|&(off, len)| {
-                    let piece = &data[off..off + len];
-                    let id = ObjectId::blob(piece);
-                    let mut s = FileStats::default();
-                    put(store, &id, piece, opts, &mut s)?;
-                    Ok((ChunkRef { id, len: len as u32 }, s))
-                })
-                .collect();
+            let chunk_results: Vec<Result<(ChunkRef, FileStats)>> = crate::par::install(|| {
+                cuts.par_iter()
+                    .map(|&(off, len)| {
+                        let piece = &data[off..off + len];
+                        let id = ObjectId::blob(piece);
+                        let mut s = FileStats::default();
+                        put(store, &id, piece, opts, &mut s)?;
+                        Ok((ChunkRef { id, len: len as u32 }, s))
+                    })
+                    .collect()
+            });
             let mut chunks = Vec::with_capacity(cuts.len());
             for r in chunk_results {
                 let (c, s) = r?;
@@ -311,15 +314,17 @@ fn pack_file(
         let mut window: Vec<Vec<u8>> = Vec::with_capacity(STREAM_WINDOW);
         let mut tail = Vec::new();
         let flush = |window: &mut Vec<Vec<u8>>, chunks: &mut Vec<ChunkRef>, stats: &mut FileStats| -> Result<()> {
-            let results: Vec<Result<(ChunkRef, FileStats)>> = window
-                .par_iter()
-                .map(|piece| {
-                    let id = ObjectId::blob(piece);
-                    let mut s = FileStats::default();
-                    put(store, &id, piece, opts, &mut s)?;
-                    Ok((ChunkRef { id, len: piece.len() as u32 }, s))
-                })
-                .collect();
+            let results: Vec<Result<(ChunkRef, FileStats)>> = crate::par::install(|| {
+                window
+                    .par_iter()
+                    .map(|piece| {
+                        let id = ObjectId::blob(piece);
+                        let mut s = FileStats::default();
+                        put(store, &id, piece, opts, &mut s)?;
+                        Ok((ChunkRef { id, len: piece.len() as u32 }, s))
+                    })
+                    .collect()
+            });
             for r in results {
                 let (c, s) = r?;
                 stats.new_blobs += s.new_blobs;
