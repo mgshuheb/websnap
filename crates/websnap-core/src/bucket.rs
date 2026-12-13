@@ -89,7 +89,8 @@ fn file_url_path(location: &str) -> Result<PathBuf> {
         ))
     };
     let url = url::Url::parse(location).map_err(|_| bad())?;
-    if url.query().is_some() || url.fragment().is_some() {
+    // A host would name a network share on Windows and nothing elsewhere.
+    if url.query().is_some() || url.fragment().is_some() || url.host_str().is_some_and(|h| !h.is_empty()) {
         return Err(bad());
     }
     url.to_file_path().map_err(|()| bad())
