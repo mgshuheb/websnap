@@ -51,6 +51,10 @@ pub struct Index {
     pub bases: Vec<ObjectId>,
     pub complete: bool,
     pub entries: Vec<IndexEntry>,
+    /// In an incremental bundle, the manifest may be stored as a delta
+    /// against this manifest (zstd with it as a prefix), which the
+    /// destination must hold.
+    pub manifest_base: Option<ObjectId>,
 }
 
 impl Index {
@@ -69,12 +73,16 @@ impl Index {
                 ])
             })
             .collect();
-        cbor::encode(&Value::Map(vec![
+        let mut map = vec![
             (0, Value::Text(self.descriptor.to_json())),
             (1, Value::Bool(self.complete)),
             (2, Value::Array(self.bases.iter().map(|b| Value::Bytes(b.0.to_vec())).collect())),
             (3, Value::Array(objects)),
-        ]))
+        ];
+        if let Some(b) = &self.manifest_base {
+            map.push((4, Value::Bytes(b.0.to_vec())));
+        }
+        cbor::encode(&Value::Map(map))
     }
 
     fn decode(bytes: &[u8], data_end: u64, limits: &Limits) -> Result<Index> {
@@ -124,6 +132,10 @@ impl Index {
             }
             entries.push(e);
         }
+        let manifest_base = m.optional(4).map(id).transpose()?;
+        if manifest_base.is_some() && complete {
+            return Err(Error::InvalidBundle("a portable bundle cannot hold a manifest delta".into()));
+        }
         m.finish().map_err(bad)?;
         if entries.len() as u64 > limits.max_entries * 2 + 16 {
             return Err(Error::LimitExceeded("bundle index has too many objects".into()));
@@ -131,7 +143,7 @@ impl Index {
         if !entries.iter().any(|e| e.kind == ObjectKind::Manifest && e.id == descriptor.manifest) {
             return Err(Error::InvalidBundle("bundle does not contain its manifest".into()));
         }
-        Ok(Index { descriptor, bases, complete, entries })
+        Ok(Index { descriptor, bases, complete, entries, manifest_base })
     }
 
     pub fn find(&self, kind: ObjectKind, id: &ObjectId) -> Option<&IndexEntry> {
@@ -242,20 +254,32 @@ impl<S: RangeSource> BundleReader<S> {
         &self.source
     }
 
-    /// Reads and verifies the manifest.
-    pub fn manifest_bytes(&self) -> Result<Vec<u8>> {
+    /// Reads and verifies the manifest. A manifest stored as a delta is
+    /// decoded against its base manifest from `store`.
+    pub fn manifest_bytes(&self, store: &Store) -> Result<Vec<u8>> {
         let id = self.index.descriptor.manifest;
         let e = *self.index.find(ObjectKind::Manifest, &id).expect("index validated");
         let payload = self.source.read_at(e.offset, e.len)?;
-        let raw = codec::decode(e.codec, &payload, e.raw_len as usize, id)?;
+        let raw = match &self.index.manifest_base {
+            None => codec::decode(e.codec, &payload, e.raw_len as usize, id)?,
+            Some(base) => {
+                if !store.has_manifest(base) {
+                    return Err(Error::MissingObject(*base));
+                }
+                if e.codec != Codec::Zstd {
+                    return Err(Error::InvalidBundle("a manifest delta must be a zstd frame".into()));
+                }
+                codec::delta_decode(&store.get_manifest_bytes(base)?, &payload, e.raw_len as usize, id)?
+            }
+        };
         if ObjectId::hash(domain::MANIFEST, &raw) != id {
             return Err(Error::CorruptObject { id, reason: "bundled manifest does not match its identity".into() });
         }
         Ok(raw)
     }
 
-    pub fn manifest(&self) -> Result<Manifest> {
-        let m = Manifest::decode(&self.manifest_bytes()?, &self.limits)?;
+    pub fn manifest(&self, store: &Store) -> Result<Manifest> {
+        let m = Manifest::decode(&self.manifest_bytes(store)?, &self.limits)?;
         self.index.descriptor.check_manifest(&m)?;
         Ok(m)
     }
@@ -265,7 +289,7 @@ impl<S: RangeSource> BundleReader<S> {
     /// Fails with [`Error::MissingObject`] when an incremental bundle's base
     /// content is not available, after keeping what was imported.
     pub fn import(&self, store: &Store) -> Result<ImportReport> {
-        let manifest_bytes = self.manifest_bytes()?;
+        let manifest_bytes = self.manifest_bytes(store)?;
         let manifest = store.put_manifest_for(&self.index.descriptor, &manifest_bytes)?;
         let mut report = ImportReport { snapshot: self.index.descriptor.snapshot, ..Default::default() };
         let wanted: Vec<IndexEntry> = self
@@ -361,6 +385,9 @@ pub struct ExportReport {
     pub objects: u64,
     pub omitted_objects: u64,
     pub bytes: u64,
+    /// Bytes of the manifest as written (a delta when `manifest_delta`).
+    pub manifest_bytes: u64,
+    pub manifest_delta: bool,
     pub complete: bool,
 }
 
@@ -372,9 +399,22 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
     let manifest_bytes = store.get_manifest_bytes(&desc.manifest)?;
     let manifest = Manifest::decode(&manifest_bytes, store.limits())?;
     let mut omit: HashSet<ObjectId> = HashSet::new();
+    // The manifest goes as a delta against the base manifest that gives the
+    // smallest one, when that beats compressing it alone: consecutive
+    // releases share most manifest entries.
+    let mut mfp = codec::encode(Codec::Zstd, &manifest_bytes);
+    let mut manifest_base = None;
     for b in bases {
         let bd = store.get_descriptor(b)?;
-        omit.extend(store.get_manifest(&bd.manifest)?.unique_blobs().into_iter().map(|(id, _)| id));
+        let base_bytes = store.get_manifest_bytes(&bd.manifest)?;
+        omit.extend(Manifest::decode(&base_bytes, store.limits())?.unique_blobs().into_iter().map(|(id, _)| id));
+        if bd.manifest != desc.manifest
+            && let Some(d) = codec::delta_encode(&base_bytes, &manifest_bytes)
+            && d.len() < mfp.len()
+        {
+            mfp = d;
+            manifest_base = Some(bd.manifest);
+        }
     }
     let blobs: Vec<(ObjectId, u64)> = manifest.unique_blobs();
     let mut report = ExportReport { snapshot: Some(*snapshot), complete: bases.is_empty(), ..Default::default() };
@@ -398,7 +438,6 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
         wr(&mut w, &(if report.complete { FLAG_COMPLETE } else { 0 }).to_le_bytes())?;
         let mut offset = HEADER_LEN;
         let mut entries = Vec::new();
-        let mfp = codec::encode(Codec::Zstd, &manifest_bytes);
         wr(&mut w, &mfp)?;
         entries.push(IndexEntry {
             kind: ObjectKind::Manifest,
@@ -409,6 +448,8 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
             raw_len: manifest_bytes.len() as u64,
         });
         offset += mfp.len() as u64;
+        report.manifest_bytes = mfp.len() as u64;
+        report.manifest_delta = manifest_base.is_some();
         // Blobs follow manifest order so that a sequential reader restores
         // files front to back.
         for (id, raw_len) in &blobs {
@@ -430,8 +471,14 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
             report.objects += 1;
         }
         entries.sort_by_key(|e| (e.kind, e.id));
-        let index =
-            Index { descriptor: desc.clone(), bases: bases.to_vec(), complete: report.complete, entries }.encode();
+        let index = Index {
+            descriptor: desc.clone(),
+            bases: bases.to_vec(),
+            complete: report.complete,
+            entries,
+            manifest_base,
+        }
+        .encode();
         wr(&mut w, &index)?;
         wr(&mut w, &offset.to_le_bytes())?;
         wr(&mut w, &(index.len() as u64).to_le_bytes())?;

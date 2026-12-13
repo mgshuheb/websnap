@@ -182,6 +182,7 @@ index = {
   1: bool,            ; complete
   2: [* bstr(32)],    ; base snapshots omitted from an incremental bundle
   3: [* object],      ; sorted by (kind, id), unique
+  ? 4: bstr(32),      ; incremental only: manifest delta base
 }
 object = [kind, id: bstr(32), codec, offset, length, raw_length]
 kind   = 0 blob / 1 manifest
@@ -194,6 +195,13 @@ to any store holding that content, however it was obtained. Readers MUST
 check the magic, version, flags, trailer, index checksum, that every object
 lies between offset 16 and the index, that sizes respect limits before
 allocating, and MUST verify every object against its identity.
+
+When key 4 is present, the manifest object is not the manifest itself but
+a zstd frame that decodes to it using the manifest with that identity as a
+raw prefix (zstd `--patch-from`); a reader needs that manifest and MUST
+verify the decoded manifest against its identity. Writers use it when it is
+smaller than compressing the manifest alone. Portable bundles MUST NOT have
+key 4.
 
 The index is at the end so a bundle can be written in one pass and read
 selectively, for example with HTTP range requests.

@@ -230,6 +230,38 @@ fn incremental_bundle_uses_content_from_several_releases() {
 }
 
 #[test]
+fn incremental_bundles_carry_a_manifest_delta() {
+    let t = TempDir::new("bundle-mdelta");
+    let src = store_at(&t.join("src"));
+    let dir = t.join("app");
+    for i in 0..3000 {
+        write(&dir, &format!("pages/p{i:04}.html"), format!("<p>{i}</p>").as_bytes());
+    }
+    let (m1, _) = create_snapshot(&src, &dir, &PackOptions::default()).unwrap();
+    write(&dir, "pages/p0042.html", b"<p>changed</p>");
+    let (m2, _) = create_snapshot(&src, &dir, &PackOptions::default()).unwrap();
+    let full = bundle::export(&src, &m2.snapshot_id(), &[], &t.join("v2.snap")).unwrap();
+    let delta = bundle::export(&src, &m2.snapshot_id(), &[m1.snapshot_id()], &t.join("v2.snap.delta")).unwrap();
+    assert!(delta.manifest_delta && !full.manifest_delta);
+    assert!(delta.manifest_bytes * 20 < full.manifest_bytes, "{} vs {}", delta.manifest_bytes, full.manifest_bytes);
+    assert!(delta.bytes * 10 < full.bytes);
+
+    let dst = store_at(&t.join("dst"));
+    bundle::export(&src, &m1.snapshot_id(), &[], &t.join("v1.snap")).unwrap();
+    BundleReader::open(&t.join("v1.snap"), dst.limits()).unwrap().import(&dst).unwrap();
+    let r = BundleReader::open(&t.join("v2.snap.delta"), dst.limits()).unwrap();
+    assert_eq!(r.manifest(&dst).unwrap(), m2);
+    r.import(&dst).unwrap();
+    assert_eq!(dst.get_manifest(&dst.get_descriptor(&m2.snapshot_id()).unwrap().manifest).unwrap(), m2);
+
+    // Without the base manifest the delta cannot be read, and nothing is kept.
+    let empty = store_at(&t.join("empty"));
+    let err = BundleReader::open(&t.join("v2.snap.delta"), empty.limits()).unwrap().import(&empty).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::NotFound);
+    assert!(!empty.has_manifest(&m2.id()));
+}
+
+#[test]
 fn truncated_or_tampered_bundles_are_rejected() {
     let t = TempDir::new("tamper");
     sample_app(&t.join("src"), 1);

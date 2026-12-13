@@ -757,7 +757,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let store = open_store(g, Access::Shared, true)?;
             let (d, m) = if let Input::Bundle(path) = input(&store, &snapshot)? {
                 let r = BundleReader::open(&path, store.limits())?;
-                (r.index.descriptor.clone(), r.manifest()?)
+                (r.index.descriptor.clone(), r.manifest(&store)?)
             } else {
                 load(&store, &snapshot, out, None)?
             };
@@ -790,7 +790,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let (d, m) = if let Input::Bundle(path) = input(&store, &snapshot)? {
                 // Verify the file itself without importing it.
                 let r = BundleReader::open(&path, store.limits())?;
-                let m = r.manifest()?;
+                let m = r.manifest(&store)?;
                 verify_bundle(&r, &m, &store)?;
                 (r.index.descriptor.clone(), m)
             } else {
