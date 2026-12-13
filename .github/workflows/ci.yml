@@ -234,10 +234,10 @@ jobs:
           fi
           bin="$RUNNER_TEMP/venv/bin"; [[ -d "$bin" ]] || bin="$RUNNER_TEMP/venv/Scripts"
           echo "$bin" >> "$GITHUB_PATH"
-      - run: python -m pip install --quiet maturin==1.16.0 pytest==9.2.0 'moto[server]==5.2.7' boto3==1.44.23
+      - run: python -m pip install --quiet maturin==1.16.0 pytest==8.4.2 'moto[server]==5.2.7' boto3==1.44.23
       - name: Build and install the wheel
         run: |
-          maturin build --release --locked -m python/pyproject.toml --out "$RUNNER_TEMP/wheels"
+          (cd python && maturin build --release --locked --out "$RUNNER_TEMP/wheels")
           python -m pip install --quiet "$RUNNER_TEMP"/wheels/*.whl
       - name: Test the installed wheel
         run: python -m pytest -q python/tests
