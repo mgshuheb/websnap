@@ -3,6 +3,7 @@
 mod dataset;
 mod http;
 mod netem;
+mod sim;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,8 @@ enum Cli {
     },
     /// Run the benchmark suite
     Suite(SuiteArgs),
+    /// Simulate fleet-wide distribution with a discrete-event model
+    Sim(Box<sim::SimArgs>),
 }
 
 #[derive(clap::Args)]
@@ -115,6 +118,7 @@ fn main() {
             }
         }
         Cli::Suite(a) => suite(a),
+        Cli::Sim(a) => sim::main(*a),
     }
 }
 
