@@ -227,6 +227,19 @@ First release.
   and the harness's `app` group (`--app LABEL=DIR`) deploys them over the
   emulated link with websnap and with rsync, in place and into a new release
   directory.
+- A concurrent-deploy stress test (Unix): separate `websnap` processes push
+  and activate, roll back, sync from a bucket and collect garbage on one
+  release root for 15 s (`WEBSNAP_STRESS_SECS`), while a checker confirms
+  that `current` always names a known release whose directory holds it. At
+  rest, no staging directory is left, every release directory holds its
+  release and the store verifies. It found activation of an existing release
+  directory failing when another activation removed that directory between
+  two lock acquisitions; activation now checks again under the lock and
+  rebuilds the release.
+- A load test of the peer server: 64 kept-alive connections fill it and the
+  next are answered 503; slots come back when connections close; three
+  rounds of 96 receivers pulling at once all end with the verified release,
+  and open file descriptors stay flat.
 
 ### Compatibility
 
