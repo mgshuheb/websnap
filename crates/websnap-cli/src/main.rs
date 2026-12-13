@@ -1470,11 +1470,30 @@ fn run_sync(
                 .into(),
         ));
     };
-    let target = websnap_core::peer::with_peers(target, &peers, allow_http)?;
+    // With peers, the bytes each side sent are reported.
+    let (plain, peered) = if peers.is_empty() {
+        (Some(target), None)
+    } else {
+        (None, Some(websnap_core::peer::PeerBucket::new(target, &peers, allow_http)?))
+    };
+    let target: &dyn bucket::Bucket = match (&plain, &peered) {
+        (Some(b), _) => b.as_ref(),
+        (_, Some(p)) => p,
+        _ => unreachable!(),
+    };
+    let sent_since = |last: &mut (u64, u64)| {
+        peered.as_ref().map(|p| {
+            let now = (p.peer_bytes(), p.origin_bytes());
+            let d = (now.0 - last.0, now.1 - last.1);
+            *last = now;
+            d
+        })
+    };
+    let mut last_sent = (0, 0);
     let check = &policy(trust)?;
     if let SyncMode::DryRun = mode {
         let rr = ReleaseRoot::new(root);
-        let u = with_retries(out, || bucket::check_release(&rr, target.as_ref(), &key, expected.as_deref(), check))?;
+        let u = with_retries(out, || bucket::check_release(&rr, target, &key, expected.as_deref(), check))?;
         out.emit(json!({"snapshot": u.snapshot, "changed": u.changed, "dry_run": true}), || {
             vec![
                 ("Reference names", u.snapshot.to_string()),
@@ -1498,8 +1517,7 @@ fn run_sync(
     let opts = store_opts(g, true);
     let step = || -> Result<bucket::ReleaseUpdate, Error> {
         let store = rr.open_store(Access::Shared, opts.clone())?;
-        let u =
-            bucket::update_release(&rr, &store, target.as_ref(), &key, expected.as_deref(), name.as_deref(), check)?;
+        let u = bucket::update_release(&rr, &store, target, &key, expected.as_deref(), name.as_deref(), check)?;
         drop(store);
         if u.changed {
             // Keep the content of the retained releases, for rollback.
@@ -1510,7 +1528,7 @@ fn run_sync(
     };
     let Some(every) = every else {
         let u = with_retries(out, step)?;
-        emit_update(out, &u);
+        emit_update(out, &u, sent_since(&mut last_sent));
         return Ok(());
     };
     // The same failure (a quarantined release, an unreachable bucket) is
@@ -1520,8 +1538,9 @@ fn run_sync(
         match with_retries(out, step) {
             Ok(u) => {
                 last_error = None;
+                let sent = sent_since(&mut last_sent);
                 if u.changed {
-                    emit_update(out, &u)
+                    emit_update(out, &u, sent)
                 }
             }
             Err(e) if e.kind() == ErrorKind::Cancelled => return Ok(()),
@@ -1544,8 +1563,15 @@ fn run_sync(
     }
 }
 
-fn emit_update(out: &Out, u: &bucket::ReleaseUpdate) {
-    out.emit(json!(u), || {
+/// `sent` is the bytes received from peers and from the origin, when
+/// peers were given.
+fn emit_update(out: &Out, u: &bucket::ReleaseUpdate, sent: Option<(u64, u64)>) {
+    let mut v = json!(u);
+    if let (Some((peer, origin)), Some(o)) = (sent, v.as_object_mut()) {
+        o.insert("peer_bytes".into(), json!(peer));
+        o.insert("origin_bytes".into(), json!(origin));
+    }
+    out.emit(v, || {
         let mut rows = vec![("Current", u.snapshot.to_string())];
         match (&u.fetched, &u.activated) {
             (Some(f), Some(a)) => {
@@ -1555,6 +1581,10 @@ fn emit_update(out: &Out, u: &bucket::ReleaseUpdate) {
                 rows.push(("Written", bytes(a.written_bytes)));
             }
             _ => rows.push(("Changed", "no (already current)".into())),
+        }
+        if let Some((peer, origin)) = sent {
+            rows.push(("From peers", bytes(peer)));
+            rows.push(("From the source", bytes(origin)));
         }
         rows
     });
