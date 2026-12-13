@@ -39,6 +39,19 @@ peer as untrusted input. In particular:
   signature from a trusted key mandatory for verify, restore, pull and receive.
   Integrity checks do not establish who produced a snapshot; use signatures
   for that.
+- **Rollback, freeze and channel substitution.** A bucket reference published
+  with `push --sign` carries a release statement signed over the snapshot,
+  the channel name, a growing sequence number, the issue time, an optional
+  expiry, platforms and a minimum receiver version. Receivers refuse a
+  statement for another channel, an expired one, an incompatible one and,
+  per bucket and channel, anything older than the highest trusted sequence
+  they accepted, or a reference without a statement once they saw one.
+  Desktop update channels require trusted statements from the start. The
+  accepted sequence is stored in the receiver's store
+  (`state/releases.json`): deleting the store resets it, and a receiver that
+  has never accepted a statement trusts the first one it sees. A compromised
+  signing key can publish any release; there are no separate roles,
+  thresholds or delegations, so this is not The Update Framework.
 - **No embedded execution.** Snapshots carry no hooks or commands. Runtime
   metadata recorded by integrations is informational and is never executed.
 - **Activation hooks.** Commands run around activation come only from a

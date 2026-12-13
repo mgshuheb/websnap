@@ -33,6 +33,11 @@ First release.
   `current` and `previous` are small pointer files replaced by an atomic
   rename instead of symbolic links.
 - Ed25519 signing and trust policies.
+- Signed release statements on bucket references (`push --sign`, `--expires`,
+  `--platform`, `--min-receiver`): receivers refuse rollbacks, expired
+  (frozen) references, references copied between channels and releases for
+  another platform or a newer receiver, before fetching anything.
+  `--allow-downgrade` and `--require-release` on `pull` and `sync`.
 - Cooperative cancellation and progress reporting.
 
 ### Distribution

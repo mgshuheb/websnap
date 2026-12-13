@@ -353,6 +353,36 @@ websnap sync s3://releases/shop production --root /srv/shop \
   --trusted-key release.pub --require-signature --every 30s
 ```
 
+#### Release statements
+
+A snapshot signature says what was built, not that it is the current release
+of `production`: whoever can write the bucket could serve an older signed
+snapshot again, keep serving a stale one, or copy one reference over another.
+`push --sign` therefore writes a signed release statement into the reference
+that binds the snapshot to the channel name, a sequence number that grows
+with each publication, the issue time and, optionally, an expiry, platforms
+and a minimum receiver version:
+
+```sh
+websnap push production s3://releases/shop --sign release.key \
+  --expires 30d --platform linux-x86_64 --min-receiver 0.1.0
+```
+
+Receivers check the statement before fetching anything. They refuse a
+statement for another channel, an expired one, one for another platform or
+a newer receiver, and, once they have accepted a trusted statement for a
+channel, any older one (a rollback) or a reference without one. The highest
+accepted sequence per bucket and channel is kept in the store
+(`state/releases.json`). `--allow-downgrade` accepts an intended downgrade;
+`--require-release` refuses references without a trusted statement from the
+start, and update channels always require one. With `--expires`, publish
+again before it runs out: the same snapshot gets the next sequence number.
+
+This guards against rollback, freeze and channel substitution with a single
+signing key. It is not The Update Framework: there are no separate roles,
+signature thresholds or delegations, and keys are rotated by changing the
+trusted keys.
+
 The bucket layout is specified in [spec/bucket.md](spec/bucket.md).
 Objects are uploaded with `Cache-Control` set: content is immutable and
 references are revalidated on every request, so a CDN in front of the bucket
@@ -499,11 +529,12 @@ the running one and activated atomically for the next start. The app binary
 itself is still updated by its normal updater.
 
 Publish with a signing key, to a bucket or to a directory you upload to any
-static host:
+static host. The key signs both the snapshot and the reference's release
+statement, which update channels require:
 
 ```sh
 websnap pack dist --name stable --sign release.key
-websnap push stable s3://updates/app            # or file:///srv/out/app, then upload
+websnap push stable s3://updates/app --sign release.key   # or file:///srv/out/app, then upload
 ```
 
 In Electron's main process, with `@websnap/electron`:
