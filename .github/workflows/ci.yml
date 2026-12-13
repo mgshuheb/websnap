@@ -185,6 +185,25 @@ jobs:
         run: |
           WEBSNAP="$PWD/target/release/websnap" PYTHON="$RUNNER_TEMP/venv/bin/python" \
             AZURITE="$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" e2e/object-storage.sh
+      - name: OCI registry (distribution 2.8.3), anonymous and with basic auth
+        run: |
+          docker run -d -p 127.0.0.1:5000:5000 registry:2.8.3
+          mkdir -p "$RUNNER_TEMP/auth"
+          docker run --rm --entrypoint htpasswd httpd:2.4 -Bbn ci ci-password > "$RUNNER_TEMP/auth/htpasswd"
+          docker run -d -p 127.0.0.1:5001:5000 -v "$RUNNER_TEMP/auth:/auth" -e REGISTRY_AUTH=htpasswd \
+            -e REGISTRY_AUTH_HTPASSWD_REALM=ci -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2.8.3
+          for p in 5000 5001; do
+            for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$p/v2/" && break; sleep 1; done
+          done
+          WEBSNAP_TEST_OCI_REGISTRY=127.0.0.1:5000 cargo test --release --locked -p websnap-core --test bucket oci
+          ws="$PWD/target/release/websnap"; dir="$(mktemp -d)"; mkdir "$dir/app"; echo hi > "$dir/app/index.html"
+          "$ws" --store "$dir/pub" pack "$dir/app" --name main -q
+          if "$ws" --store "$dir/pub" push main oci://127.0.0.1:5001/team/app --allow-http -q; then
+            echo "an unauthenticated push was accepted"; exit 1
+          fi
+          export WEBSNAP_OCI_USERNAME=ci WEBSNAP_OCI_PASSWORD=ci-password
+          "$ws" --store "$dir/pub" push main oci://127.0.0.1:5001/team/app --allow-http -q
+          "$ws" --store "$dir/rd" pull oci://127.0.0.1:5001/team/app main --allow-http -q
 
   ansible:
     runs-on: ubuntu-24.04
