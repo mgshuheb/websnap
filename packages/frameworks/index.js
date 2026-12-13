@@ -142,7 +142,14 @@ function reactRouter({ buildDir = 'build', copyManifest = true } = {}) {
         const install = withManifest(dir, root, copyManifest)
         return {
           root,
-          runtime: { framework: 'react-router', node: nodeMajor(), server: 'server/index.js', install },
+          // server/index.js exports the request handler; @react-router/serve runs it.
+          runtime: {
+            framework: 'react-router',
+            node: nodeMajor(),
+            server: 'server/index.js',
+            install,
+            start: 'npx react-router-serve server/index.js',
+          },
         }
       }
       throw missingBuild('React Router', root, 'Run `react-router build` first.')

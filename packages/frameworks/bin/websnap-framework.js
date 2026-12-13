@@ -63,7 +63,9 @@ function main() {
     console.log(`Snapshot   ${r.snapshot}`)
     console.log(`Directory  ${r.artifact.root}`)
     console.log(`Files      ${r.files}`)
-    if (r.artifact.runtime.server) console.log(`Server     node ${r.artifact.runtime.server}`)
+    const { server, start } = r.artifact.runtime
+    if (start) console.log(`Start      ${start}`)
+    else if (server) console.log(`Server     node ${server}`)
     if (r.artifact.runtime.install) console.log(`Install    ${r.artifact.runtime.install} (on the server, in the release)`)
     if (r.pushed) console.log(`Pushed     ${r.pushed.payloadBytes} bytes sent${r.pushed.activated ? ', activated' : ''}`)
   })

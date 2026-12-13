@@ -120,6 +120,7 @@ test('react router server and spa builds', () => {
   assert.equal(a.root, path.join(s, 'build'))
   assert.equal(a.runtime.server, 'server/index.js')
   assert.equal(a.runtime.install, 'yarn install --production --frozen-lockfile')
+  assert.equal(a.runtime.start, 'npx react-router-serve server/index.js')
 
   const spa = tree({
     'react-router.config.ts': '',
