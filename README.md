@@ -263,7 +263,15 @@ output and records the install command (for example `npm ci --omit=dev`) in
 the descriptor. Run it in the release directory on the server; presets never
 run it, or any other project code. Nuxt bundles its dependencies. From
 JavaScript, `packFramework(dir, options)` does the same, and each preset is
-also an adapter for `packArtifact`.
+also an adapter for `packArtifact`. React Router's server entry exports a
+request handler rather than starting a server, so its descriptor also records
+`start: npx react-router-serve server/index.js`.
+
+CI builds the projects in `examples/frameworks` (Astro and Angular static
+sites, SvelteKit with `adapter-node`, a Nuxt server and React Router with
+server rendering), pushes each into a release root, and serves the activated
+release (`e2e/frameworks.sh`). The other output modes are tested against
+fixture outputs only.
 
 ### Other Node.js applications and frameworks
 

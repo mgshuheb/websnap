@@ -91,7 +91,10 @@ First release.
   Astro, SvelteKit, Nuxt, React Router and Angular build output, static or
   with a Node.js server. Server builds that import packages from
   `node_modules` carry `package.json` and the lockfile, and the descriptor
-  records the install command to run on the server; presets never run it.
+  records the install command to run on the server (and, for React Router,
+  the `react-router-serve` start command); presets never run either. CI
+  builds real example projects for five output modes and serves each from
+  its activated release.
 - GitHub Action that installs a checksum-verified release.
 - Object storage: `push` publishes to `s3://`, `gs://` and `azure://`
   buckets, and `pull` fetches from them or from any HTTPS server in front of
