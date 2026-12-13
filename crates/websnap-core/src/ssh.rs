@@ -184,6 +184,89 @@ impl SshSession {
     }
 }
 
+/// A word of a one-off remote command: an option this program wrote
+/// (`--name`), or a value limited like [`validate_remote_word`] plus `:`
+/// (for `host:port`), which needs no shell quoting either.
+fn validate_remote_arg(s: &str) -> Result<()> {
+    let option = s.starts_with("--") && s.len() > 2 && s[2..].bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    let value = !s.is_empty()
+        && !s.starts_with('-')
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b'-' | b'/' | b'~' | b'+' | b'=' | b',' | b'@' | b':')
+        });
+    if option || value {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!("{s:?} contains characters not allowed in a remote command")))
+    }
+}
+
+/// Runs `websnap ARGS` on `target`'s host (its path is ignored) and returns
+/// its standard output. Stops it if `control` is cancelled.
+pub fn run(
+    target: &SshTarget,
+    opts: &SshOptions,
+    args: &[String],
+    control: &crate::control::Control,
+) -> Result<String> {
+    validate_remote_word(&opts.remote_command)?;
+    for a in args {
+        validate_remote_arg(a)?;
+    }
+    let mut remote = vec![opts.remote_command.clone()];
+    remote.extend(args.iter().cloned());
+    let mut cmd = Command::new(&opts.ssh[0]);
+    cmd.args(&opts.ssh[1..]).args(["-o", "BatchMode=yes", "-T", "-e", "none"]);
+    if let Some(p) = target.port {
+        cmd.args(["-p", &p.to_string()]);
+    }
+    cmd.arg(target.destination()).arg(remote.join(" "));
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| Error::Transport(format!("starting {}: {e}", opts.ssh[0])))?;
+    let mut out_pipe = child.stdout.take().expect("piped");
+    let mut err_pipe = child.stderr.take().expect("piped");
+    let out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = (&mut out_pipe).take(16 << 20).read_to_end(&mut b);
+        b
+    });
+    let err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = (&mut err_pipe).take(64 << 10).read_to_end(&mut b);
+        b
+    });
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| Error::Transport(format!("waiting for ssh: {e}")))? {
+            break s;
+        }
+        if control.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Cancelled);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let stdout = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).trim().to_string();
+    if status.success() { Ok(stdout) } else { Err(remote_failure(status.code(), &stdout, &stderr)) }
+}
+
+/// The error of a failed remote command: websnap's own JSON error when it
+/// printed one, else what SSH said.
+fn remote_failure(code: Option<i32>, stdout: &str, stderr: &str) -> Error {
+    let reported = stdout
+        .lines()
+        .chain(stderr.lines())
+        .rev()
+        .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .and_then(|v| v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()).map(String::from));
+    match reported {
+        Some(m) => Error::Transport(format!("remote websnap failed: {m}")),
+        None => classify(code, stderr),
+    }
+}
+
 fn classify(code: Option<i32>, stderr: &str) -> Error {
     let detail = if stderr.is_empty() { String::new() } else { format!(": {}", last_lines(stderr)) };
     match code {
@@ -262,5 +345,11 @@ mod tests {
             assert!(SshTarget::parse(s).is_err(), "{s}");
         }
         assert!(validate_remote_word("websnap;id").is_err());
+        for a in ["--mesh-peer", "node-1@10.0.0.1:7443/us-east", "b3:00ff", "/srv/app"] {
+            validate_remote_arg(a).unwrap();
+        }
+        for a in ["--x;id", "-x", "a b", "$(id)", "a`id`", "a|b", "", "--", "--Upper", "a\nb"] {
+            assert!(validate_remote_arg(a).is_err(), "{a}");
+        }
     }
 }
