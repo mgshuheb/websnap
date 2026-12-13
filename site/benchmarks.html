@@ -27,8 +27,8 @@
   <div class="wrap">
     <span class="label">Benchmarks</span>
     <h1 class="display">64.5 KiB for the next 1 GB release.</h1>
-    <p class="lede">A synthetic 1 GB web release and its one-edit successor, pushed over SSH through an emulated 20 ms, 100 Mbit/s link. WebSnap against rsync and tar with zstd, on the same data, machine and link. Medians of three runs.</p>
-    <nav class="toc" aria-label="On this page"><a href="#charts">Charts</a><a href="#recorded">Video</a><a href="#network">Network results</a><a href="#local">Local results</a><a href="#method">Method</a><a href="#not-measured">Not measured</a></nav>
+    <p class="lede">A synthetic 1 GB web release and its one-edit successor, pushed over SSH through an emulated 20 ms, 100 Mbit/s link. WebSnap against rsync and tar with zstd, and against the delta tools xdelta3, zsync and casync, on the same data and machine. Medians of three runs, all from one run of the suite on 2026-12-13.</p>
+    <nav class="toc" aria-label="On this page"><a href="#charts">Charts</a><a href="#recorded">Video</a><a href="#network">Network results</a><a href="#local">Local results</a><a href="#delta">Delta tools</a><a href="#method">Method</a><a href="#not-measured">Not measured</a></nav>
   </div>
 </section>
 
@@ -36,21 +36,21 @@
   <div class="wrap grid" style="gap:24px">
     <div class="grid g2">
 <figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Bytes on the wire, next release</span><span class="small muted">One edit to a 1 GB release. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
-<div class="figrow"><span class="who"><b>websnap push</b></span><div class="track" data-tip="websnap push: 64.5 KiB. Changed bundle, its source map, index.html and a manifest delta."><span class="fill me" style="--w:0.0558"></span><span class="val">64.5 KiB</span></div></div>
-<div class="figrow"><span class="who">rsync -az --delete</span><div class="track" data-tip="rsync -az --delete: 767.4 KiB. Size and mtime quick check; mostly per-file metadata."><span class="fill" style="--w:0.6636"></span><span class="val">767.4 KiB</span></div></div>
-<div class="figrow"><span class="who">rsync -az --delete -c</span><div class="track" data-tip="rsync -az --delete -c: 1156.5 KiB. Full checksums."><span class="fill" style="--w:1.0000"></span><span class="val">1156.5 KiB</span></div></div>
+<div class="figrow"><span class="who"><b>websnap push --activate</b></span><div class="track" data-tip="websnap push --activate: 64.5 KiB. Changed bundle, its source map, index.html and a manifest delta."><span class="fill me" style="--w:0.0556"></span><span class="val">64.5 KiB</span></div></div>
+<div class="figrow"><span class="who">rsync -az --delete</span><div class="track" data-tip="rsync -az --delete: 769.3 KiB. Size and mtime quick check; mostly per-file metadata."><span class="fill" style="--w:0.6641"></span><span class="val">769.3 KiB</span></div></div>
+<div class="figrow"><span class="who">rsync -az --delete -c</span><div class="track" data-tip="rsync -az --delete -c: 1158.4 KiB. Full checksums."><span class="fill" style="--w:1.0000"></span><span class="val">1158.4 KiB</span></div></div>
 </div></figure>
-<figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Time to the next release</span><span class="small muted">Wall time including 0.34 s of SSH connection setup. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
-<div class="figrow"><span class="who"><b>websnap push --activate</b></span><div class="track" data-tip="websnap push --activate: 0.829 s. Verified and activated atomically; two older releases kept."><span class="fill me" style="--w:0.5505"></span><span class="val">0.829 s</span></div></div>
-<div class="figrow"><span class="who"><b>websnap push</b></span><div class="track" data-tip="websnap push: 0.587 s. Verified in the store, not activated."><span class="fill me" style="--w:0.3898"></span><span class="val">0.587 s</span></div></div>
-<div class="figrow"><span class="who">rsync -az --delete</span><div class="track" data-tip="rsync -az --delete: 1.142 s. Updates files in place; no atomic switch."><span class="fill" style="--w:0.7583"></span><span class="val">1.142 s</span></div></div>
-<div class="figrow"><span class="who">rsync -az --delete -c</span><div class="track" data-tip="rsync -az --delete -c: 1.506 s. In place, full checksums."><span class="fill" style="--w:1.0000"></span><span class="val">1.506 s</span></div></div>
+<figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Time to the next release</span><span class="small muted">Wall time including 0.37 s of SSH connection setup. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
+<div class="figrow"><span class="who"><b>websnap push --activate</b></span><div class="track" data-tip="websnap push --activate: 0.992 s. Verified and activated atomically; two older releases kept."><span class="fill me" style="--w:0.5653"></span><span class="val">0.992 s</span></div></div>
+<div class="figrow"><span class="who"><b>websnap push</b></span><div class="track" data-tip="websnap push: 0.691 s. Verified in the store, not activated."><span class="fill me" style="--w:0.3941"></span><span class="val">0.691 s</span></div></div>
+<div class="figrow"><span class="who">rsync -az --delete</span><div class="track" data-tip="rsync -az --delete: 1.306 s. Updates files in place; no atomic switch."><span class="fill" style="--w:0.7444"></span><span class="val">1.306 s</span></div></div>
+<div class="figrow"><span class="who">rsync -az --delete -c</span><div class="track" data-tip="rsync -az --delete -c: 1.754 s. In place, full checksums."><span class="fill" style="--w:1.0000"></span><span class="val">1.754 s</span></div></div>
 </div></figure>
     </div>
 <figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Cold distribution of 1 GB</span><span class="small muted">Empty destination. Network-bound for all three. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
-<div class="figrow"><span class="who"><b>websnap push --activate</b></span><div class="track" data-tip="websnap push --activate: 49.8 s. Verified and activated. 579.7 MiB on the wire."><span class="fill me" style="--w:1.0000"></span><span class="val">49.8 s</span></div></div>
-<div class="figrow"><span class="who">rsync -az</span><div class="track" data-tip="rsync -az: 48.7 s. 574.6 MiB on the wire."><span class="fill" style="--w:0.9781"></span><span class="val">48.7 s</span></div></div>
-<div class="figrow"><span class="who">tar | zstd -3 | ssh</span><div class="track" data-tip="tar | zstd -3 | ssh: 48.4 s. 572.8 MiB on the wire."><span class="fill" style="--w:0.9725"></span><span class="val">48.4 s</span></div></div>
+<div class="figrow"><span class="who"><b>websnap push --activate</b></span><div class="track" data-tip="websnap push --activate: 49.9 s. Verified and activated. 579.7 MiB on the wire."><span class="fill me" style="--w:1.0000"></span><span class="val">49.9 s</span></div></div>
+<div class="figrow"><span class="who">rsync -az</span><div class="track" data-tip="rsync -az: 48.7 s. 574.6 MiB on the wire."><span class="fill" style="--w:0.9758"></span><span class="val">48.7 s</span></div></div>
+<div class="figrow"><span class="who">tar | zstd -3 | ssh</span><div class="track" data-tip="tar | zstd -3 | ssh: 48.4 s. 572.8 MiB on the wire."><span class="fill" style="--w:0.9709"></span><span class="val">48.4 s</span></div></div>
 </div></figure>
     <p class="small muted">Highlighted bars are WebSnap. Hover a bar for what the command guarantees. WebSnap verifies every object end to end; rsync and tar do not, and rsync updates files in place.</p>
   </div>
@@ -61,7 +61,7 @@
     <div class="head" style="margin:0">
       <span class="label">Recorded</span>
       <h2 class="h1">Watch the next release go out.</h2>
-      <p class="muted">The same 1 GB dataset and link, recorded with <code>site/video/record.mjs</code>: three runs of each method, the median shown. These runs include websnap's local <code>pack</code> step, which the tables below measure separately.</p>
+      <p class="muted">The same 1 GB dataset and link, recorded with <code>site/video/record.mjs</code>: three runs of each method, the median shown. Recorded on 2026-12-12, separately from the tables below; these runs include websnap's local <code>pack</code> step, which the tables measure on its own.</p>
     </div>
     <figure class="video">
       <video controls playsinline preload="none" poster="video/poster-light.png" data-theme-src="video/comparison-{theme}" data-theme-poster="video/poster-{theme}.png" aria-describedby="video-cap">
@@ -77,26 +77,26 @@
   <div class="wrap grid" style="gap:24px">
     <div class="head" style="margin:0">
       <span class="label">Network · 20 ms RTT, 100 Mbit/s</span>
-      <h2 class="h1">Next release in 0.83 s, cold within 2.5%.</h2>
-      <p class="muted">The wire column counts bytes in both directions through the link emulator, SSH overhead included. A second run measured 49.764 s cold, 0.885 s for the next release, 1.964 s without an older release directory and 0.625 s for the identical release; rsync's rows were within 3%.</p>
+      <h2 class="h1">Next release in 0.99 s, cold within 2.5%.</h2>
+      <p class="muted">The wire column counts bytes in both directions through the link emulator, SSH overhead included.</p>
     </div>
 <div class="scroll"><table class="stack"><thead><tr><th>Scenario</th><th>Tool</th><th class="n">Median</th><th class="n">Range</th><th class="n">Wire</th><th>Notes</th></tr></thead><tbody>
-<tr class="me"><td>cold distribution</td><td>websnap push --activate</td><td class="n">49.784 s</td><td class="n">49.716–49.841</td><td class="n">579.7 MiB</td><td>verified and activated</td></tr>
-<tr><td>cold distribution</td><td>rsync -az</td><td class="n">48.693 s</td><td class="n">48.688–48.708</td><td class="n">574.6 MiB</td><td></td></tr>
-<tr><td>cold distribution</td><td>tar | zstd -3 | ssh</td><td class="n">48.413 s</td><td class="n">48.401–48.418</td><td class="n">572.8 MiB</td><td></td></tr>
-<tr class="me"><td>next release</td><td>websnap push --activate</td><td class="n">0.829 s</td><td class="n">0.816–0.849</td><td class="n">64.5 KiB</td><td>v1 active, two older releases kept; v2 verified and activated atomically</td></tr>
-<tr class="me"><td>next release, no older release directory</td><td>websnap push --activate</td><td class="n">1.317 s</td><td class="n">1.308–2.549</td><td class="n">64.4 KiB</td><td>only v1 present, so v2 is written in full</td></tr>
-<tr class="me"><td>next release</td><td>websnap push</td><td class="n">0.587 s</td><td class="n">0.555–0.589</td><td class="n">64.4 KiB</td><td>verified in the store, not activated</td></tr>
-<tr><td>next release</td><td>rsync -az --delete</td><td class="n">1.142 s</td><td class="n">1.102–1.161</td><td class="n">767.4 KiB</td><td>in place, size and mtime quick check</td></tr>
-<tr><td>next release</td><td>rsync -az --delete -c</td><td class="n">1.506 s</td><td class="n">1.506–1.533</td><td class="n">1156.5 KiB</td><td>in place, full checksums</td></tr>
-<tr class="me"><td>identical release</td><td>websnap push --activate</td><td class="n">1.086 s</td><td class="n">0.773–1.509</td><td class="n">8146 B</td><td>already active</td></tr>
-<tr><td>identical release</td><td>rsync -az --delete</td><td class="n">1.075 s</td><td class="n">1.070–1.084</td><td class="n">561.3 KiB</td><td>quick check</td></tr>
-<tr><td>SSH connection setup</td><td>ssh true</td><td class="n">0.335 s</td><td class="n"></td><td class="n"></td><td>included in every row above</td></tr>
+<tr class="me"><td data-l="Scenario">cold distribution</td><td data-l="Tool">websnap push --activate</td><td data-l="Median" class="n">49.897 s</td><td data-l="Range" class="n">49.868–50.306</td><td data-l="Wire" class="n">579.7 MiB</td><td data-l="Notes">verified and activated</td></tr>
+<tr><td data-l="Scenario">cold distribution</td><td data-l="Tool">rsync -az</td><td data-l="Median" class="n">48.688 s</td><td data-l="Range" class="n">48.685–48.729</td><td data-l="Wire" class="n">574.6 MiB</td><td data-l="Notes"></td></tr>
+<tr><td data-l="Scenario">cold distribution</td><td data-l="Tool">tar | zstd -3 | ssh</td><td data-l="Median" class="n">48.445 s</td><td data-l="Range" class="n">48.421–48.456</td><td data-l="Wire" class="n">572.8 MiB</td><td data-l="Notes"></td></tr>
+<tr class="me"><td data-l="Scenario">next release</td><td data-l="Tool">websnap push --activate</td><td data-l="Median" class="n">0.992 s</td><td data-l="Range" class="n">0.924–1.035</td><td data-l="Wire" class="n">64.5 KiB</td><td data-l="Notes">v1 active, two older releases kept; v2 verified and activated atomically</td></tr>
+<tr class="me"><td data-l="Scenario">next release, no older release directory</td><td data-l="Tool">websnap push --activate</td><td data-l="Median" class="n">1.720 s</td><td data-l="Range" class="n">1.702–1.767</td><td data-l="Wire" class="n">64.4 KiB</td><td data-l="Notes">only v1 present, so v2 is written in full</td></tr>
+<tr class="me"><td data-l="Scenario">next release</td><td data-l="Tool">websnap push</td><td data-l="Median" class="n">0.691 s</td><td data-l="Range" class="n">0.670–0.710</td><td data-l="Wire" class="n">64.4 KiB</td><td data-l="Notes">verified in the store, not activated</td></tr>
+<tr><td data-l="Scenario">next release</td><td data-l="Tool">rsync -az --delete</td><td data-l="Median" class="n">1.306 s</td><td data-l="Range" class="n">1.250–1.312</td><td data-l="Wire" class="n">769.3 KiB</td><td data-l="Notes">in place, size and mtime quick check</td></tr>
+<tr><td data-l="Scenario">next release</td><td data-l="Tool">rsync -az --delete -c</td><td data-l="Median" class="n">1.754 s</td><td data-l="Range" class="n">1.723–2.578</td><td data-l="Wire" class="n">1158.4 KiB</td><td data-l="Notes">in place, full checksums</td></tr>
+<tr class="me"><td data-l="Scenario">identical release</td><td data-l="Tool">websnap push --activate</td><td data-l="Median" class="n">0.659 s</td><td data-l="Range" class="n">0.589–0.835</td><td data-l="Wire" class="n">8146 B</td><td data-l="Notes">already active</td></tr>
+<tr><td data-l="Scenario">identical release</td><td data-l="Tool">rsync -az --delete</td><td data-l="Median" class="n">1.188 s</td><td data-l="Range" class="n">1.159–1.203</td><td data-l="Wire" class="n">563.2 KiB</td><td data-l="Notes">quick check</td></tr>
+<tr><td data-l="Scenario">SSH connection setup</td><td data-l="Tool">ssh true</td><td data-l="Median" class="n">0.368 s</td><td data-l="Range" class="n"></td><td data-l="Wire" class="n"></td><td data-l="Notes">included in every row above</td></tr>
 </tbody></table></div>
     <div class="grid g3">
-      <div class="card"><h3>Next release</h3><p>WebSnap sends the changed bundle and a manifest delta. rsync sends mostly per-file metadata for 24,782 files. Of WebSnap's 0.83 s, 0.34 s is SSH connection setup.</p></div>
-      <div class="card"><h3>Activation stays cheap</h3><p>Activation recycles the oldest of three kept release directories, re-hashing every file and rewriting only what differs. A server's first releases have no older directory and write in full: 1.3–2.7 s.</p></div>
-      <div class="card"><h3>Cold distribution</h3><p>WebSnap is 2.2% slower than rsync and sends 0.9% more bytes while verifying every object and activating atomically. Before batch compression and the overlapped build, this took 56.5 s.</p></div>
+      <div class="card"><h3>Next release</h3><p>WebSnap sends the changed bundle and a manifest delta. rsync sends mostly per-file metadata for 24,782 files. Of WebSnap's 0.99 s, 0.37 s is SSH connection setup.</p></div>
+      <div class="card"><h3>Activation stays cheap</h3><p>Activation recycles the oldest of three kept release directories, re-hashing every file and rewriting only what differs. A server's first releases have no older directory and write in full: 1.7 s.</p></div>
+      <div class="card"><h3>Cold distribution</h3><p>WebSnap is 2.5% slower than rsync and sends 0.9% more bytes while verifying every object and activating atomically. Before batch compression and the overlapped build, this took 56.5 s.</p></div>
     </div>
   </div>
 </section>
@@ -105,21 +105,59 @@
   <div class="wrap grid" style="gap:24px">
     <div class="head" style="margin:0">
       <span class="label">Local · same machine</span>
-      <h2 class="h1">Pack 1 GB in 2.6 s. Restore within 6% of a copy.</h2>
-      <p class="muted">Repacking an unchanged or slightly changed tree takes about 0.7 s, dominated by reading and hashing every file. Modification times are never trusted as proof that content is unchanged.</p>
+      <h2 class="h1">Pack 1 GB in 3.3 s. Restore faster than a copy.</h2>
+      <p class="muted">Repacking an unchanged or slightly changed tree takes 0.9–1.0 s, dominated by reading and hashing every file. Modification times are never trusted as proof that content is unchanged. Restore verifies every object and syncs before an atomic rename, and still took 1.59 s against 2.02 s for <code>rsync -a</code>.</p>
     </div>
 <div class="scroll"><table class="stack"><thead><tr><th>Scenario</th><th>Tool</th><th class="n">Median</th><th class="n">Range</th><th class="n">CPU</th><th class="n">Peak RSS</th><th>Notes</th></tr></thead><tbody>
-<tr class="me"><td>pack, cold store</td><td>websnap</td><td class="n">2.567 s</td><td class="n">2.403–2.699</td><td class="n">6.83 s</td><td class="n">49 MiB</td><td>chunk, hash, compress, durable store</td></tr>
-<tr class="me"><td>pack, unchanged (rescan)</td><td>websnap</td><td class="n">0.751 s</td><td class="n">0.660–0.786</td><td class="n">1.41 s</td><td class="n">45 MiB</td><td>reads and hashes all content</td></tr>
-<tr class="me"><td>pack, next release</td><td>websnap</td><td class="n">0.671 s</td><td class="n">0.611–0.686</td><td class="n">1.45 s</td><td class="n">44 MiB</td><td>store holds the previous release</td></tr>
-<tr class="me"><td>restore</td><td>websnap</td><td class="n">1.600 s</td><td class="n">1.592–1.609</td><td class="n">2.42 s</td><td class="n">21 MiB</td><td>verified, durable, atomic</td></tr>
-<tr><td>copy tree</td><td>rsync -a</td><td class="n">1.516 s</td><td class="n">1.484–1.946</td><td class="n">2.03 s</td><td class="n">7 MiB</td><td>no verification</td></tr>
-<tr><td>archive</td><td>tar | zstd -3 -T0</td><td class="n">1.705 s</td><td class="n">1.616–1.754</td><td class="n">5.66 s</td><td class="n">107 MiB</td><td></td></tr>
-<tr><td>extract</td><td>zstd -d | tar</td><td class="n">1.721 s</td><td class="n">1.705–1.776</td><td class="n">3.35 s</td><td class="n">7 MiB</td><td>no verification</td></tr>
+<tr class="me"><td data-l="Scenario">pack, cold store</td><td data-l="Tool">websnap</td><td data-l="Median" class="n">3.320 s</td><td data-l="Range" class="n">3.240–3.749</td><td data-l="CPU" class="n">8.76 s</td><td data-l="Peak RSS" class="n">43 MiB</td><td data-l="Notes">chunk, hash, compress, durable store</td></tr>
+<tr class="me"><td data-l="Scenario">pack, unchanged (rescan)</td><td data-l="Tool">websnap</td><td data-l="Median" class="n">1.015 s</td><td data-l="Range" class="n">0.773–1.094</td><td data-l="CPU" class="n">1.60 s</td><td data-l="Peak RSS" class="n">41 MiB</td><td data-l="Notes">reads and hashes all content</td></tr>
+<tr class="me"><td data-l="Scenario">pack, next release</td><td data-l="Tool">websnap</td><td data-l="Median" class="n">0.861 s</td><td data-l="Range" class="n">0.794–0.962</td><td data-l="CPU" class="n">1.82 s</td><td data-l="Peak RSS" class="n">32 MiB</td><td data-l="Notes">store holds the previous release</td></tr>
+<tr class="me"><td data-l="Scenario">restore</td><td data-l="Tool">websnap</td><td data-l="Median" class="n">1.591 s</td><td data-l="Range" class="n">1.578–1.835</td><td data-l="CPU" class="n">2.60 s</td><td data-l="Peak RSS" class="n">28 MiB</td><td data-l="Notes">verified, durable, atomic</td></tr>
+<tr><td data-l="Scenario">copy tree</td><td data-l="Tool">rsync -a</td><td data-l="Median" class="n">2.018 s</td><td data-l="Range" class="n">1.923–2.448</td><td data-l="CPU" class="n">2.59 s</td><td data-l="Peak RSS" class="n">7 MiB</td><td data-l="Notes">no verification</td></tr>
+<tr><td data-l="Scenario">archive</td><td data-l="Tool">tar | zstd -3 -T0</td><td data-l="Median" class="n">2.183 s</td><td data-l="Range" class="n">2.000–2.215</td><td data-l="CPU" class="n">7.27 s</td><td data-l="Peak RSS" class="n">105 MiB</td><td data-l="Notes"></td></tr>
+<tr><td data-l="Scenario">extract</td><td data-l="Tool">zstd -d | tar</td><td data-l="Median" class="n">2.152 s</td><td data-l="Range" class="n">1.953–2.277</td><td data-l="CPU" class="n">3.90 s</td><td data-l="Peak RSS" class="n">6 MiB</td><td data-l="Notes">no verification</td></tr>
 </tbody></table></div>
   </div>
 </section>
 
+<section class="band" id="delta">
+  <div class="wrap grid" style="gap:24px">
+    <div class="head" style="margin:0">
+      <span class="label">Delta tools · no network</span>
+      <h2 class="h1">Not the smallest update. The fastest to a verified tree.</h2>
+      <p class="muted">Each tool produces an update from v2 for a receiver holding v1, and the receiver applies it. xdelta3 and zsync work on deterministic tarballs of each release; tarring is not timed, and their apply step ends with a tarball that still has to be unpacked.</p>
+    </div>
+    <div class="grid g2">
+<figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Update size</span><span class="small muted">For a receiver holding v1. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
+<div class="figrow"><span class="who"><b>websnap</b></span><div class="track" data-tip="websnap: 56.5 KiB, a .snap.delta: changed content plus the manifest as a delta against v1."><span class="fill me" style="--w:0.0284"></span><span class="val">56.5 KiB</span></div></div>
+<div class="figrow"><span class="who">xdelta3</span><div class="track" data-tip="xdelta3: 5,101 B, VCDIFF of the v2 tarball against the v1 tarball; byte-level."><span class="fill" style="--w:0.0025"></span><span class="val">5,101 B</span></div></div>
+<div class="figrow"><span class="who">zsync</span><div class="track" data-tip="zsync: 1.94 MiB, everything served to zsync, control file included."><span class="fill" style="--w:1.0000"></span><span class="val">1.94 MiB</span></div></div>
+<div class="figrow"><span class="who">casync</span><div class="track" data-tip="casync: 1.03 MiB, new compressed chunks plus the index."><span class="fill" style="--w:0.5291"></span><span class="val">1.03 MiB</span></div></div>
+</div></figure>
+<figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Produce and apply</span><span class="small muted">Sum of the two medians. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
+<div class="figrow"><span class="who"><b>websnap</b></span><div class="track" data-tip="websnap: 3.8 s; ends with the verified 1 GB tree in place."><span class="fill me" style="--w:0.1793"></span><span class="val">3.8 s</span></div></div>
+<div class="figrow"><span class="who">xdelta3</span><div class="track" data-tip="xdelta3: 8.5 s; ends with a tarball still to unpack."><span class="fill" style="--w:0.4021"></span><span class="val">8.5 s</span></div></div>
+<div class="figrow"><span class="who">zsync</span><div class="track" data-tip="zsync: 8.0 s; ends with a tarball still to unpack."><span class="fill" style="--w:0.3806"></span><span class="val">8.0 s</span></div></div>
+<div class="figrow"><span class="who">casync</span><div class="track" data-tip="casync: 21.1 s; ends with the extracted tree."><span class="fill" style="--w:1.0000"></span><span class="val">21.1 s</span></div></div>
+</div></figure>
+    </div>
+<div class="scroll"><table class="stack"><thead><tr><th>Step</th><th>Tool</th><th class="n">Median</th><th class="n">Range</th><th class="n">CPU</th><th class="n">Peak RSS</th><th class="n">Bytes</th><th>Notes</th></tr></thead><tbody>
+<tr class="me"><td data-l="Step">produce</td><td data-l="Tool">websnap</td><td data-l="Median" class="n">0.854 s</td><td data-l="Range" class="n">0.817–0.949</td><td data-l="CPU" class="n">1.76 s</td><td data-l="Peak RSS" class="n">41 MiB</td><td data-l="Bytes" class="n">57,878</td><td data-l="Notes">pack v2 into a store holding v1, export a .snap.delta (manifest as a delta against v1)</td></tr>
+<tr class="me"><td data-l="Step">apply</td><td data-l="Tool">websnap</td><td data-l="Median" class="n">2.930 s</td><td data-l="Range" class="n">2.670–3.284</td><td data-l="CPU" class="n">4.51 s</td><td data-l="Peak RSS" class="n">29 MiB</td><td data-l="Bytes" class="n">57,878</td><td data-l="Notes">import, then restore the 1 GB tree, verified and synced</td></tr>
+<tr><td data-l="Step">produce</td><td data-l="Tool">xdelta3</td><td data-l="Median" class="n">6.167 s</td><td data-l="Range" class="n">4.876–7.010</td><td data-l="CPU" class="n">5.98 s</td><td data-l="Peak RSS" class="n">1529 MiB</td><td data-l="Bytes" class="n">5,101</td><td data-l="Notes">VCDIFF of v2.tar against v1.tar, 1 GiB source window</td></tr>
+<tr><td data-l="Step">apply</td><td data-l="Tool">xdelta3</td><td data-l="Median" class="n">2.320 s</td><td data-l="Range" class="n">2.045–2.866</td><td data-l="CPU" class="n">2.27 s</td><td data-l="Peak RSS" class="n">982 MiB</td><td data-l="Bytes" class="n">5,101</td><td data-l="Notes">decode v2.tar; not untarred</td></tr>
+<tr><td data-l="Step">produce</td><td data-l="Tool">zsyncmake</td><td data-l="Median" class="n">3.308 s</td><td data-l="Range" class="n">3.211–3.431</td><td data-l="CPU" class="n">3.28 s</td><td data-l="Peak RSS" class="n">2 MiB</td><td data-l="Bytes" class="n">1,990,609</td><td data-l="Notes">control file for v2.tar</td></tr>
+<tr><td data-l="Step">apply</td><td data-l="Tool">zsync</td><td data-l="Median" class="n">4.726 s</td><td data-l="Range" class="n">4.693–5.047</td><td data-l="CPU" class="n">4.67 s</td><td data-l="Peak RSS" class="n">11 MiB</td><td data-l="Bytes" class="n">2,035,665</td><td data-l="Notes">range requests over local HTTP; SHA-1 of v2.tar checked; not untarred</td></tr>
+<tr><td data-l="Step">produce</td><td data-l="Tool">casync</td><td data-l="Median" class="n">7.117 s</td><td data-l="Range" class="n">7.084–7.184</td><td data-l="CPU" class="n">7.07 s</td><td data-l="Peak RSS" class="n">7 MiB</td><td data-l="Bytes" class="n">1,077,109</td><td data-l="Notes">chunk v2 into a store holding v1</td></tr>
+<tr><td data-l="Step">apply</td><td data-l="Tool">casync</td><td data-l="Median" class="n">13.991 s</td><td data-l="Range" class="n">13.295–14.217</td><td data-l="CPU" class="n">12.47 s</td><td data-l="Peak RSS" class="n">18 MiB</td><td data-l="Bytes" class="n">1,077,109</td><td data-l="Notes">extract the v2 tree, seeded with v1</td></tr>
+</tbody></table></div>
+    <div class="grid g3">
+      <div class="card"><h3>xdelta3 is smaller</h3><p>It encodes byte-level differences, including the renamed paths inside the tarball: 5.0 KiB. It held 1.5 GiB of memory to produce the delta and almost 1 GiB to apply it.</p></div>
+      <div class="card"><h3>What websnap sends</h3><p>56.5 KiB: the changed content plus the manifest of 24,782 files as a delta against v1's manifest. Before bundles carried manifest deltas, the same update was 1.46 MiB.</p></div>
+      <div class="card"><h3>Chunk-based tools</h3><p>casync's new chunks came to 1.03 MiB and its extract took 14.0 s. zsync fetched 1.94 MiB, control file included.</p></div>
+    </div>
+  </div>
+</section>
 <section class="band" id="method">
   <div class="wrap grid g2" style="align-items:start">
     <div class="prose">
@@ -128,14 +166,14 @@
       <p><strong>Dataset.</strong> A deterministic synthetic web release: about 55% minified JavaScript bundles with content-hashed names and source maps, 35% incompressible media and 10% small JSON, CSS, HTML, SVG and text, plus an <code>index.html</code> referencing every bundle. 1,000,020,684 bytes in 24,782 files.</p>
       <p><strong>Next release.</strong> Derived the way a one-line source change does with a bundler: one bundle gets a short statement, which renames it and its source map, and <code>index.html</code> is rewritten.</p>
       <p><strong>Link.</strong> A userspace TCP proxy adds half the round-trip time each way and paces each direction. It applies to every tool alike but does not model loss, reordering or congestion control.</p>
-      <p><strong>Machine.</strong> 4-core Intel Xeon at 2.30 GHz, 15 GiB RAM, Linux 6.18, ext4, rsync 3.2.8, zstd 1.5.5, OpenSSH 9.6p1, GNU tar 1.35, websnap 0.1.0. Sender and receiver on the same machine. Page caches warm for every tool.</p>
+      <p><strong>Machine.</strong> 4-core Intel Xeon at 2.10 GHz, 15 GiB RAM, Linux 6.18, ext4, rsync 3.2.8, zstd 1.5.5, OpenSSH 9.6p1, GNU tar 1.35, xdelta3 3.0.11, zsync 0.6.2, casync 2, websnap 0.1.0. Sender and receiver on the same machine. Page caches warm for every tool. Compare rows within this run, not with runs on other machines.</p>
     </div>
     <div class="grid" style="gap:12px">
       <div class="code"><pre><span class="p">$ </span>cargo build --release -p websnap-cli -p websnap-bench
 <span class="p">$ </span>target/release/websnap-bench suite --work /tmp/wsb \
     --websnap target/release/websnap --size 1000000000 --reps 3 \
-    --ssh user@127.0.0.1:22 --ssh-key ~/.ssh/bench \
-    --rtt-ms 20 --mbps 100 --out results.json &gt; results.md</pre></div>
+    --groups local,network,delta --ssh user@127.0.0.1:22 \
+    --ssh-key ~/.ssh/bench --rtt-ms 20 --mbps 100 --out results.json &gt; results.md</pre></div>
       <p class="small muted">Full method and raw-sample format: <a href="https://github.com/mgshuheb/websnap/blob/main/benchmarks/README.md">benchmarks/README.md</a>.</p>
     </div>
   </div>
@@ -149,7 +187,7 @@
       <li>Real wide-area links, packet loss, and high-latency satellite or mobile links.</li>
       <li>Cold page caches and spinning disks.</li>
       <li>macOS and Windows hosts.</li>
-      <li>desync, OSTree, Docker layer pulls and similar tools. They were not run, so no comparison with them is claimed. xdelta3, zsync and casync were compared locally; see <a href="https://github.com/mgshuheb/websnap/blob/main/benchmarks/README.md#delta-tools-no-network">benchmarks/README.md</a>.</li>
+      <li>desync, OSTree, Docker layer pulls and similar tools. They were not run, so no comparison with them is claimed. xdelta3, zsync and casync were compared locally, without a network; see <a href="#delta">Delta tools</a>.</li>
       <li>Static HTTPS retrieval against a real server or CDN.</li>
     </ul>
   </div></div>

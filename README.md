@@ -708,28 +708,33 @@ shells that load a directory of web content.
 
 Measured on a 4-core Linux machine with a synthetic 1 GB web release
 (24,782 files) and its one-edit successor, over SSH through an emulated
-20 ms, 100 Mbit/s link. Medians of 3 runs; the method, the full results and
-what was not measured are in [benchmarks/README.md](benchmarks/README.md).
+20 ms, 100 Mbit/s link. Medians of 3 runs, all from one run of the suite;
+the method, the full results (including xdelta3, zsync and casync) and what
+was not measured are in [benchmarks/README.md](benchmarks/README.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/readme/bench-dark.png">
-  <img alt="Next release of a 1 GB web release after one edit. Bytes sent: websnap 64.5 KiB, rsync -az --delete 767.4 KiB, rsync with checksums 1156.5 KiB. Time: websnap push --activate 0.829 s, websnap push 0.587 s, rsync 1.142 s, rsync with checksums 1.506 s." src="site/readme/bench-light.png" width="880">
+  <img alt="Next release of a 1 GB web release after one edit. Bytes sent: websnap push --activate 64.5 KiB, rsync -az --delete 769.3 KiB, rsync with checksums 1158.4 KiB. Time: websnap push --activate 0.992 s, websnap push 0.691 s, rsync 1.306 s, rsync with checksums 1.754 s." src="site/readme/bench-light.png" width="880">
 </picture>
 
 | Scenario | websnap | rsync -az |
 |---|---:|---:|
-| Next release (one edit), sent bytes | 64.5 KiB | 767.4 KiB |
-| Next release, verified and activated atomically | 0.83 s | 1.14 s (in place) |
-| Next release, verified in store | 0.59 s | |
-| Identical release, already active | 0.6–1.1 s, 8 KiB | 1.08 s, 561 KiB |
-| Cold distribution of 1 GB, verified and activated | 49.8 s, 580 MiB | 48.7 s, 575 MiB |
-| Pack 1 GB into an empty store (local) | 2.6 s | |
+| Next release (one edit), sent bytes | 64.5 KiB | 769.3 KiB |
+| Next release, verified and activated atomically | 0.99 s | 1.31 s (in place) |
+| Next release, verified in store | 0.69 s | |
+| Identical release, already active | 0.66 s, 8 KiB | 1.19 s, 563 KiB |
+| Cold distribution of 1 GB, verified and activated | 49.9 s, 580 MiB | 48.7 s, 575 MiB |
+| Pack 1 GB into an empty store (local) | 3.3 s | |
+| Restore 1 GB, verified (local) | 1.59 s | 2.02 s (`rsync -a` copy) |
 
 Activation recycles the oldest of the three release directories a release
 root keeps, rewriting only files that differ after hashing every file. A
 server's first activations, which have no older directory to recycle, write
-the whole release (1.3–2.7 s for 1 GB here). Cold distribution is within
-2.5% of rsync and `tar | zstd | ssh`.
+the whole release (1.7 s for 1 GB here). Cold distribution is within
+2.5% of rsync and 3.0% of `tar | zstd | ssh`. As an offline update file, a
+`.snap.delta` for this change is 56.5 KiB; xdelta3's is smaller (5.0 KiB)
+but needed 1.5 GiB of memory to produce, and zsync and casync moved
+1.94 MiB and 1.03 MiB.
 
 ## Supported platforms
 
