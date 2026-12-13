@@ -124,6 +124,20 @@ jobs:
           node -e 'const r = JSON.parse(process.env.PUSH); if (!r.activated) process.exit(1)'
           test -f "$RUNNER_TEMP/site/current/index.html"
 
+  frameworks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w @websnap/core
+      - name: Astro, Angular, SvelteKit, Nuxt and React Router builds served from activated releases
+        run: e2e/frameworks.sh
+
   container:
     runs-on: ubuntu-24.04
     steps:

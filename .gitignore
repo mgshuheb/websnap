@@ -22,3 +22,13 @@ python/websnap/_native*.pyd
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/
+
+# Framework examples: build output and caches
+examples/frameworks/*/dist/
+examples/frameworks/*/build/
+examples/frameworks/*/.output/
+examples/frameworks/*/.nuxt/
+examples/frameworks/*/.svelte-kit/
+examples/frameworks/*/.astro/
+examples/frameworks/*/.react-router/
+examples/frameworks/*/.angular/
