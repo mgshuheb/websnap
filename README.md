@@ -713,6 +713,12 @@ settings. CI deploys [`examples/rails`](examples/rails), a Rails 8.1
 application, with `cap` over SSH, serves it with puma and checks shared data,
 migrations, transfer sizes and both kinds of rollback (`e2e/rails.sh`).
 
+On that application, over an emulated 20 ms, 100 Mbit/s link, a release
+with a view and a migration changed sent 9 KiB and was live in 0.63 s;
+rsync sent 172 KiB and took 0.75 s in place or 1.23 s into a new release
+directory. A puma update sent 860 KiB. The method and every number are in
+[benchmarks/README.md](benchmarks/README.md#rails-application).
+
 ### Desktop apps (Electron, Tauri)
 
 An installed app can follow a signed channel for the content it loads: its

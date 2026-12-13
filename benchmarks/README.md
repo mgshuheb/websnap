@@ -19,6 +19,11 @@ target/release/websnap-bench suite --work /tmp/wsb --websnap target/release/webs
 target/release/websnap-bench suite --work /tmp/wsb --websnap target/release/websnap \
   --size 1000000000 --reps 3 --ssh user@127.0.0.1:22 --ssh-key ~/.ssh/bench \
   --rtt-ms 20 --mbps 100 --out results.json > results.md
+
+# A Rails application: three real releases built from examples/rails (needs
+# Ruby, Bundler and rubygems.org), over the same kind of SSH server
+benchmarks/rails.sh /tmp/wsr --ssh user@127.0.0.1:22 --ssh-key ~/.ssh/bench \
+  --reps 3 --rtt-ms 20 --mbps 100 --out rails.json
 ```
 
 `--work` must be empty or absent and on the filesystem you want to measure.
@@ -136,6 +141,58 @@ tarring is not timed.
 Byte counts are exact, from the JSON output; CPU time and peak RSS are the
 medians of the samples.
 
+### Rails application
+
+Three successive releases of [examples/rails](../examples/rails) (Rails
+8.1.4.1, Ruby 3.3.6, Bundler 4.0.18), each built with vendored gems
+(`BUNDLE_DEPLOYMENT`) and precompiled assets and cut down to what the Rails
+preset packs (its exclusions: `log/`, `tmp/`, `storage/`, keys and so on):
+
+1. **first deploy**: 81,137,584 bytes in 4,773 files, almost all of it
+   `vendor/bundle` (15.8 MB of that is Bundler's gem cache);
+2. **view and migration**: one view edited, one migration added;
+3. **gem update**: puma 8.1.4 to 8.2.0, a gem with a native extension,
+   installed and the old version cleaned away.
+
+The releases are built one after another in the same workspace, so files a
+change does not touch keep their modification times, as in a cached CI
+workspace or on a build server. That is rsync's best case. Each later
+release goes to a destination holding the earlier ones, the last active.
+Two rsync baselines: updating the live tree in place, and a new release
+directory with unchanged files hard-linked from the previous one
+(`--link-dest`), the rsync way of keeping releases side by side as
+Capistrano does. Same machine, link and repetitions as above, from one run
+(2026-12-13) of:
+
+```sh
+benchmarks/rails.sh /tmp/wsr --ssh root@127.0.0.1:2222 --ssh-key ~/.ssh/bench \
+  --reps 3 --rtt-ms 20 --mbps 100 --out rails.json
+```
+
+| Release | Tool | Median | Range | Wire | Notes |
+|---|---|---:|---:|---:|---|
+| first deploy | websnap push --activate | 3.431 s | 3.425–3.472 | 32.6 MiB | empty destination; verified and activated |
+| first deploy | rsync -az | 3.457 s | 3.449–3.468 | 34.6 MiB | empty destination |
+| first deploy | tar \| zstd -3 \| ssh | 3.293 s | 3.293–3.313 | 34.7 MiB | empty destination |
+| view and migration | websnap push --activate | 0.633 s | 0.629–0.663 | 9,226 B | verified and activated atomically |
+| view and migration | rsync -az --delete --link-dest | 1.229 s | 1.129–1.230 | 171.6 KiB | new release directory |
+| view and migration | rsync -az --delete | 0.751 s | 0.738–0.763 | 171.6 KiB | in place, not atomic |
+| gem update | websnap push --activate | 0.634 s | 0.633–0.638 | 859.7 KiB | verified and activated atomically |
+| gem update | rsync -az --delete --link-dest | 1.190 s | 1.119–1.224 | 1074.5 KiB | new release directory |
+| gem update | rsync -az --delete | 0.869 s | 0.840–0.878 | 1075.0 KiB | in place, not atomic |
+
+Packing, on the same machine (`websnap pack`, CPU time and peak RSS as
+medians):
+
+| Release | Median | Range | CPU | Peak RSS | Stored | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| first deploy | 0.277 s | 0.274–0.281 | 0.71 s | 26 MiB | 36,069,679 B in 5,225 objects | cold store |
+| view and migration | 0.094 s | 0.090–0.110 | 0.18 s | 21 MiB | 316 B in 2 objects | store holds the previous release |
+| gem update | 0.109 s | 0.098–0.117 | 0.22 s | 22 MiB | 862,214 B in 66 objects | store holds the previous release |
+
+Building the releases (`bundle install`, `assets:precompile`) is not timed:
+it is the same whichever tool ships the result.
+
 ## Reading the results
 
 - **Next release.** WebSnap sends 64.5 KiB for the one-edit successor of a
@@ -168,6 +225,17 @@ medians of the samples.
 - **Restore** took 1.59 s against 2.02 s for `rsync -a` copying the same
   tree, while verifying every object and syncing before an atomic rename.
   Page caches were warm for both.
+- **A Rails release** with a view and a migration changed costs WebSnap
+  9 KiB on the wire, the two changed files plus the manifest delta, against
+  172 KiB for rsync, which sends metadata for 4,774 files. It is live in
+  0.63 s against 0.75 s for rsync in place and 1.23 s for rsync into a new
+  release directory. A puma update sends 860 KiB (66 new objects) against
+  1.05 MiB, in 0.63 s against 0.87 s and 1.19 s. The first deploy is
+  network-bound for every tool: WebSnap is 0.8% faster than rsync and 4% slower
+  than tar, and sends 6% fewer bytes than either. Part of that is
+  duplicate content: 110 files holding 4.97 MB repeat other files in the
+  tree (Bundler keeps each compiled extension in two places), and WebSnap
+  stores and sends each content once.
 - **Against delta tools, websnap's update file is not the smallest.**
   xdelta3 needs 5.0 KiB for this change because it encodes byte-level
   differences, including the renamed paths inside the tarball. It held

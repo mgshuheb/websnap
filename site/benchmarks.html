@@ -28,7 +28,7 @@
     <span class="label">Benchmarks</span>
     <h1 class="display">64.5 KiB for the next 1 GB release.</h1>
     <p class="lede">A synthetic 1 GB web release and its one-edit successor, pushed over SSH through an emulated 20 ms, 100 Mbit/s link. WebSnap against rsync and tar with zstd, and against the delta tools xdelta3, zsync and casync, on the same data and machine. Medians of three runs, all from one run of the suite on 2026-12-13.</p>
-    <nav class="toc" aria-label="On this page"><a href="#charts">Charts</a><a href="#recorded">Video</a><a href="#network">Network results</a><a href="#local">Local results</a><a href="#delta">Delta tools</a><a href="#method">Method</a><a href="#not-measured">Not measured</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#charts">Charts</a><a href="#recorded">Video</a><a href="#network">Network results</a><a href="#rails">Rails</a><a href="#local">Local results</a><a href="#delta">Delta tools</a><a href="#method">Method</a><a href="#not-measured">Not measured</a></nav>
   </div>
 </section>
 
@@ -101,6 +101,44 @@
   </div>
 </section>
 
+<section class="band" id="rails">
+  <div class="wrap grid" style="gap:24px">
+    <div class="head" style="margin:0">
+      <span class="label">Rails application · 20 ms RTT, 100 Mbit/s</span>
+      <h2 class="h1">A Rails release in 0.63 s and 9 KiB.</h2>
+      <p class="muted">Three real releases of <a href="https://github.com/mgshuheb/websnap/tree/main/examples/rails">examples/rails</a> (Rails 8.1.4.1, Ruby 3.3.6), built with vendored gems and precompiled assets and cut down to what the <a href="integrations.html#rails">Rails preset</a> packs: 81.1 MB in 4,773 files, almost all of it <code>vendor/bundle</code>. Then a view edit with a new migration, then puma 8.1.4 to 8.2.0, a gem with a native extension. Each later release goes to a server holding the earlier ones. Unchanged files keep their modification times, rsync's best case.</p>
+    </div>
+    <div class="grid g2">
+<figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Time to live</span><span class="small muted">View and migration release. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
+<div class="figrow"><span class="who"><b>websnap</b></span><div class="track" data-tip="websnap push --activate: 0.633 s; a new release directory, verified and activated atomically."><span class="fill me" style="--w:0.5151"></span><span class="val">0.63 s</span></div></div>
+<div class="figrow"><span class="who">rsync in place</span><div class="track" data-tip="rsync -az --delete: 0.751 s; updates the live tree in place, not atomic."><span class="fill" style="--w:0.6111"></span><span class="val">0.75 s</span></div></div>
+<div class="figrow"><span class="who">rsync new dir</span><div class="track" data-tip="rsync -az --delete --link-dest: 1.229 s; a new release directory, unchanged files hard-linked."><span class="fill" style="--w:1.0000"></span><span class="val">1.23 s</span></div></div>
+</div></figure>
+<figure class="fig card" style="margin:0"><figcaption style="display:grid;gap:4px"><span class="h2">Bytes on the wire</span><span class="small muted">View and migration release. Lower is better.</span></figcaption><div class="fig" style="margin-top:8px">
+<div class="figrow"><span class="who"><b>websnap</b></span><div class="track" data-tip="websnap: 9,226 B in both directions, SSH included: two changed files and the manifest delta."><span class="fill me" style="--w:0.0525"></span><span class="val">9.0 KiB</span></div></div>
+<div class="figrow"><span class="who">rsync in place</span><div class="track" data-tip="rsync -az --delete: 175,734 B, mostly metadata for 4,774 files."><span class="fill" style="--w:1.0000"></span><span class="val">171.6 KiB</span></div></div>
+<div class="figrow"><span class="who">rsync new dir</span><div class="track" data-tip="rsync -az --delete --link-dest: 175,686 B."><span class="fill" style="--w:0.9997"></span><span class="val">171.6 KiB</span></div></div>
+</div></figure>
+    </div>
+<div class="scroll"><table class="stack"><thead><tr><th>Release</th><th>Tool</th><th class="n">Median</th><th class="n">Range</th><th class="n">Wire</th><th>Notes</th></tr></thead><tbody>
+<tr class="me"><td data-l="Release">first deploy</td><td data-l="Tool">websnap push --activate</td><td data-l="Median" class="n">3.431 s</td><td data-l="Range" class="n">3.425–3.472</td><td data-l="Wire" class="n">32.6 MiB</td><td data-l="Notes">empty destination; verified and activated</td></tr>
+<tr><td data-l="Release">first deploy</td><td data-l="Tool">rsync -az</td><td data-l="Median" class="n">3.457 s</td><td data-l="Range" class="n">3.449–3.468</td><td data-l="Wire" class="n">34.6 MiB</td><td data-l="Notes">empty destination</td></tr>
+<tr><td data-l="Release">first deploy</td><td data-l="Tool">tar | zstd -3 | ssh</td><td data-l="Median" class="n">3.293 s</td><td data-l="Range" class="n">3.293–3.313</td><td data-l="Wire" class="n">34.7 MiB</td><td data-l="Notes">empty destination</td></tr>
+<tr class="me"><td data-l="Release">view and migration</td><td data-l="Tool">websnap push --activate</td><td data-l="Median" class="n">0.633 s</td><td data-l="Range" class="n">0.629–0.663</td><td data-l="Wire" class="n">9,226 B</td><td data-l="Notes">verified and activated atomically</td></tr>
+<tr><td data-l="Release">view and migration</td><td data-l="Tool">rsync -az --delete --link-dest</td><td data-l="Median" class="n">1.229 s</td><td data-l="Range" class="n">1.129–1.230</td><td data-l="Wire" class="n">171.6 KiB</td><td data-l="Notes">new release directory</td></tr>
+<tr><td data-l="Release">view and migration</td><td data-l="Tool">rsync -az --delete</td><td data-l="Median" class="n">0.751 s</td><td data-l="Range" class="n">0.738–0.763</td><td data-l="Wire" class="n">171.6 KiB</td><td data-l="Notes">in place, not atomic</td></tr>
+<tr class="me"><td data-l="Release">gem update</td><td data-l="Tool">websnap push --activate</td><td data-l="Median" class="n">0.634 s</td><td data-l="Range" class="n">0.633–0.638</td><td data-l="Wire" class="n">859.7 KiB</td><td data-l="Notes">verified and activated atomically</td></tr>
+<tr><td data-l="Release">gem update</td><td data-l="Tool">rsync -az --delete --link-dest</td><td data-l="Median" class="n">1.190 s</td><td data-l="Range" class="n">1.119–1.224</td><td data-l="Wire" class="n">1074.5 KiB</td><td data-l="Notes">new release directory</td></tr>
+<tr><td data-l="Release">gem update</td><td data-l="Tool">rsync -az --delete</td><td data-l="Median" class="n">0.869 s</td><td data-l="Range" class="n">0.840–0.878</td><td data-l="Wire" class="n">1075.0 KiB</td><td data-l="Notes">in place, not atomic</td></tr>
+</tbody></table></div>
+    <div class="grid g3">
+      <div class="card"><h3>Code changes</h3><p>WebSnap sends the two changed files and a manifest delta. rsync sends metadata for all 4,774 files, 19 times the bytes, and into a new release directory it also hard-links every unchanged file.</p></div>
+      <div class="card"><h3>Gem updates</h3><p>The puma update is 66 new objects, 860 KiB on the wire against 1.05 MiB for rsync, live in 0.63 s against 0.87 s in place and 1.19 s into a new directory.</p></div>
+      <div class="card"><h3>First deploy</h3><p>Network-bound for every tool: 0.8% faster than rsync, 4% slower than tar, 6% fewer bytes than either. Bundler keeps each compiled extension twice; WebSnap sends repeated content once. Packing it took 0.28 s; the later packs 0.09–0.11 s.</p></div>
+    </div>
+  </div>
+</section>
+
 <section class="band" id="local">
   <div class="wrap grid" style="gap:24px">
     <div class="head" style="margin:0">
@@ -165,6 +203,7 @@
       <h2 class="h1" style="margin-top:12px">Rerun it yourself.</h2>
       <p><strong>Dataset.</strong> A deterministic synthetic web release: about 55% minified JavaScript bundles with content-hashed names and source maps, 35% incompressible media and 10% small JSON, CSS, HTML, SVG and text, plus an <code>index.html</code> referencing every bundle. 1,000,020,684 bytes in 24,782 files.</p>
       <p><strong>Next release.</strong> Derived the way a one-line source change does with a bundler: one bundle gets a short statement, which renames it and its source map, and <code>index.html</code> is rewritten.</p>
+      <p><strong>Rails.</strong> <code>benchmarks/rails.sh</code> builds the three releases with Bundler 4.0.18 in one workspace and runs the same harness on them. Building is not timed; it is the same whichever tool ships the result.</p>
       <p><strong>Link.</strong> A userspace TCP proxy adds half the round-trip time each way and paces each direction. It applies to every tool alike but does not model loss, reordering or congestion control.</p>
       <p><strong>Machine.</strong> 4-core Intel Xeon at 2.10 GHz, 15 GiB RAM, Linux 6.18, ext4, rsync 3.2.8, zstd 1.5.5, OpenSSH 9.6p1, GNU tar 1.35, xdelta3 3.0.11, zsync 0.6.2, casync 2, websnap 0.1.0. Sender and receiver on the same machine. Page caches warm for every tool. Compare rows within this run, not with runs on other machines.</p>
     </div>
@@ -173,7 +212,9 @@
 <span class="p">$ </span>target/release/websnap-bench suite --work /tmp/wsb \
     --websnap target/release/websnap --size 1000000000 --reps 3 \
     --groups local,network,delta --ssh user@127.0.0.1:22 \
-    --ssh-key ~/.ssh/bench --rtt-ms 20 --mbps 100 --out results.json &gt; results.md</pre></div>
+    --ssh-key ~/.ssh/bench --rtt-ms 20 --mbps 100 --out results.json &gt; results.md
+<span class="p">$ </span>benchmarks/rails.sh /tmp/wsr --ssh user@127.0.0.1:22 \
+    --ssh-key ~/.ssh/bench --reps 3 --rtt-ms 20 --mbps 100 --out rails.json</pre></div>
       <p class="small muted">Full method and raw-sample format: <a href="https://github.com/mgshuheb/websnap/blob/main/benchmarks/README.md">benchmarks/README.md</a>.</p>
     </div>
   </div>

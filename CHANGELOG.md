@@ -222,6 +222,11 @@ First release.
   once faults stop, all converge. Failures print the seed to replay.
 - Benchmarks of update size and time against xdelta3, zsync and casync on
   the 1 GB release pair (benchmarks/README.md).
+- Rails benchmarks: `benchmarks/rails.sh` builds three releases of
+  `examples/rails` (first deploy, a view and migration change, a gem update)
+  and the harness's `app` group (`--app LABEL=DIR`) deploys them over the
+  emulated link with websnap and with rsync, in place and into a new release
+  directory.
 
 ### Compatibility
 

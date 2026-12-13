@@ -326,6 +326,7 @@ module.exports = {
       <h2 class="h1" style="margin-top:12px">Pack once. Send only what changed.</h2>
       <p>The <code>websnap</code> gem's Rails preset packs a built application with its vendored gems and precompiled assets, and leaves out logs, <code>tmp/</code>, <code>storage/</code> and keys. It reads the project and never runs its code.</p>
       <p>Its Capistrano plugin replaces <code>capistrano/deploy</code>: one pack on your machine, then each server receives only the objects it lacks and switches atomically. The server's hooks file shares <code>log</code>, <code>storage</code> and <code>config/master.key</code> between releases, migrates before the switch and switches back if the health check fails.</p>
+      <p>Measured on <a href="https://github.com/mgshuheb/websnap/tree/main/examples/rails">examples/rails</a> over an emulated 20 ms, 100 Mbit/s link: after the first deploy, a view and migration change sent 9 KiB and was live in 0.63 s; rsync sent 172 KiB. <a href="benchmarks.html#rails">Rails benchmarks</a>.</p>
     </div>
     <div class="code"><span class="cap">Capfile</span><pre>require "capistrano/setup"
 require "websnap/capistrano"
