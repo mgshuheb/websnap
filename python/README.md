@@ -55,6 +55,7 @@ Point the web server at `/srv/shop/current`.
 | `diff(old, new)` | Compare two snapshots |
 | `export_bundle(snapshot, output, *, bases)`, `import_bundle(file)` | Portable `.snap` and `.snap.delta` files |
 | `push(snapshot, destination, *, activate, name)` | Send to a release root (`ssh://` or a directory) or a bucket |
+| `deploy(snapshot, destination, *, preview, branch)` | Publish to Netlify, Vercel or Cloudflare Pages, uploading only missing files |
 | `pull(source, snapshot=None)` | Fetch from a bucket, a descriptor or bundle URL, or a release root |
 | `sync(source, snapshot, root, *, keep_releases, dry_run, hooks)` | Bring a release root to a bucket reference |
 | `rollback(root, snapshot=None, *, hooks)` | Activate the previous (or a named) release |

@@ -27,6 +27,7 @@ from ._types import (
     ActivateResult,
     Authenticity,
     CurrentRelease,
+    DeploymentResult,
     DiffResult,
     ExportResult,
     GcResult,
@@ -45,15 +46,15 @@ from ._types import (
 
 __all__ = [
     "pack", "inspect", "verify", "restore", "diff", "export_bundle", "import_bundle",
-    "push", "pull", "sync", "rollback", "current", "tag", "history", "gc",
+    "push", "deploy", "pull", "sync", "rollback", "current", "tag", "history", "gc",
     "generate_key", "public_key", "version", "__version__",
     "CancelToken", "Progress",
     "WebSnapError", "IoError", "InvalidInputError", "NotFoundError", "IntegrityError", "LimitError",
     "UnsupportedError", "AuthenticationError", "ProtocolError", "TransportError", "ConflictError",
     "CancelledError", "HookError",
-    "ActivateResult", "Authenticity", "CurrentRelease", "DiffResult", "ExportResult", "GcResult", "HistoryResult", "Id",
-    "ImportResult", "InspectResult", "KeyResult", "PackResult", "RestoreResult", "SyncResult", "TagResult",
-    "TransferResult", "VerifyResult",
+    "ActivateResult", "Authenticity", "CurrentRelease", "DeploymentResult", "DiffResult", "ExportResult", "GcResult",
+    "HistoryResult", "Id", "ImportResult", "InspectResult", "KeyResult", "PackResult", "RestoreResult", "SyncResult",
+    "TagResult", "TransferResult", "VerifyResult",
 ]  # fmt: skip
 
 Path = Union[str, "os.PathLike[str]"]
@@ -317,6 +318,31 @@ def push(
     """
     opts = {"activate": activate, "name": name, "retry": retry, "allow_http": allow_http, **_common(store, True)}
     return cast(TransferResult, _call("push", [snapshot, os.fspath(destination)], opts, progress, cancel))
+
+
+def deploy(
+    snapshot: str,
+    destination: str,
+    *,
+    preview: bool = False,
+    branch: str | None = None,
+    retry: bool = True,
+    allow_http: bool = False,
+    store: Path | None = None,
+    progress: Progress | None = None,
+    cancel: CancelToken | None = None,
+) -> DeploymentResult:
+    """Publishes a snapshot to Netlify (``netlify://SITE``), Vercel
+    (``vercel://PROJECT`` or ``vercel://TEAM/PROJECT``) or Cloudflare Pages
+    (``cloudflare-pages://ACCOUNT_ID/PROJECT``), uploading only the files the
+    platform lacks, and waits for the deployment to go live.
+
+    ``preview`` creates a preview deployment; ``branch`` names the branch on
+    Netlify and Cloudflare Pages. The API token comes from
+    ``NETLIFY_AUTH_TOKEN``, ``VERCEL_TOKEN`` or ``CLOUDFLARE_API_TOKEN``.
+    """
+    opts = {"preview": preview, "branch": branch, "retry": retry, "allow_http": allow_http, **_common(store, True)}
+    return cast(DeploymentResult, _call("deploy", [snapshot, destination], opts, progress, cancel))
 
 
 def pull(

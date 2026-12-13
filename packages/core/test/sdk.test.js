@@ -202,3 +202,78 @@ test('sync follows buckets and descriptor URLs only', async () => {
   })
   await assert.rejects(ws.sync('s3://releases/shop', null, path.join(root, 'site')), { code: 'WEBSNAP_INVALID_INPUT' })
 })
+
+// A stand-in for Netlify's deploy API: digests in, missing digests out,
+// uploads by path, then a ready deploy.
+function netlifyMock() {
+  const http = require('node:http')
+  const crypto = require('node:crypto')
+  const state = { held: new Map(), uploads: 0, files: null, deploys: 0 }
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks)
+      const reply = (status, value) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(value))
+      }
+      if (req.headers.authorization !== 'Bearer node-token') return reply(401, { message: 'unauthorized' })
+      if (req.method === 'POST' && req.url === '/sites/site1/deploys') {
+        state.files = JSON.parse(body).files
+        state.deploys += 1
+        state.required = [...new Set(Object.values(state.files))].filter((s) => !state.held.has(s))
+        return reply(200, { id: `d${state.deploys}`, state: 'prepared', required: state.required })
+      }
+      if (req.method === 'PUT' && req.url.startsWith('/deploys/')) {
+        state.held.set(crypto.createHash('sha1').update(body).digest('hex'), body)
+        state.uploads += 1
+        return reply(200, {})
+      }
+      if (req.method === 'GET' && req.url.startsWith('/sites/site1/deploys/')) {
+        const ready = state.required.every((s) => state.held.has(s))
+        return reply(200, { id: 'd', state: ready ? 'ready' : 'prepared', ssl_url: 'https://site1.netlify.app' })
+      }
+      reply(404, { message: 'not found' })
+    })
+  })
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, state })))
+}
+
+test('deploy publishes to a hosting platform, uploading only what it lacks', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const { server, state } = await netlifyMock()
+  const env = { ...process.env }
+  process.env.WEBSNAP_NETLIFY_API_URL = `http://127.0.0.1:${server.address().port}`
+  process.env.NETLIFY_AUTH_TOKEN = 'node-token'
+  try {
+    const a = await ws.pack(src, { store })
+    const first = await ws.deploy(a.snapshot, 'netlify://site1', { store, allowHttp: true })
+    assert.equal(first.platform, 'netlify')
+    assert.equal(first.url, 'https://site1.netlify.app')
+    assert.equal(first.uploadedFiles, first.files)
+    app(src, '\n// v2')
+    const b = await ws.pack(src, { store })
+    const second = await ws.deploy(b.snapshot, 'netlify://site1', { store, allowHttp: true, preview: true })
+    assert.equal(second.uploadedFiles, 1)
+    assert.equal(second.preview, true)
+    assert.equal(state.uploads, first.files + 1)
+    await assert.rejects(ws.deploy(a.snapshot, path.join(root, 'dir'), { store }), { code: 'WEBSNAP_INVALID_INPUT' })
+    await assert.rejects(ws.push(a.snapshot, path.join(root, 'dir'), { store, preview: true }), {
+      code: 'WEBSNAP_INVALID_INPUT',
+    })
+    process.env.NETLIFY_AUTH_TOKEN = 'wrong'
+    await assert.rejects(ws.deploy(a.snapshot, 'netlify://site1', { store, allowHttp: true }), {
+      code: 'WEBSNAP_AUTHENTICATION',
+    })
+  } finally {
+    for (const k of ['WEBSNAP_NETLIFY_API_URL', 'NETLIFY_AUTH_TOKEN']) {
+      if (env[k] === undefined) delete process.env[k]
+      else process.env[k] = env[k]
+    }
+    server.close()
+  }
+})

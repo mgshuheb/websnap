@@ -293,3 +293,80 @@ except KeyboardInterrupt:
     r = subprocess.run([sys.executable, "-c", script, str(src), str(store)], timeout=60)
     assert r.returncode == 42
     assert websnap.history(store=store)["refs"] == [], "the cancelled pack published nothing"
+
+
+@pytest.fixture
+def netlify(monkeypatch):
+    """A stand-in for Netlify's deploy API: digests in, missing digests out,
+    uploads by path, then a ready deploy."""
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    state = {"held": {}, "uploads": 0, "required": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, value):
+            body = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def body(self):
+            return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+
+        def authorized(self):
+            if self.headers.get("Authorization") != "Bearer py-token":
+                self.body()
+                self.reply(401, {"message": "unauthorized"})
+                return False
+            return True
+
+        def do_POST(self):
+            if self.authorized():
+                files = json.loads(self.body())["files"]
+                state["required"] = sorted({s for s in files.values() if s not in state["held"]})
+                self.reply(200, {"id": "d1", "state": "prepared", "required": state["required"]})
+
+        def do_PUT(self):
+            if self.authorized():
+                data = self.body()
+                state["held"][hashlib.sha1(data).hexdigest()] = data
+                state["uploads"] += 1
+                self.reply(200, {})
+
+        def do_GET(self):
+            if self.authorized():
+                ready = all(s in state["held"] for s in state["required"])
+                self.reply(
+                    200, {"id": "d1", "state": "ready" if ready else "prepared", "ssl_url": "https://site1.netlify.app"}
+                )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("WEBSNAP_NETLIFY_API_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setenv("NETLIFY_AUTH_TOKEN", "py-token")
+    yield state
+    server.shutdown()
+
+
+def test_deploy_to_hosting_platform(tmp_path, store, netlify, monkeypatch):
+    app(tmp_path / "src")
+    a = websnap.pack(tmp_path / "src", store=store)
+    first = websnap.deploy(a["snapshot"], "netlify://site1", store=store, allow_http=True)
+    assert first["platform"] == "netlify" and first["url"] == "https://site1.netlify.app"
+    assert first["uploaded_files"] == first["files"] == 3
+    app(tmp_path / "src", "\n// v2")
+    b = websnap.pack(tmp_path / "src", store=store)
+    second = websnap.deploy(b["snapshot"], "netlify://site1", store=store, allow_http=True, branch="main")
+    assert second["uploaded_files"] == 1 and netlify["uploads"] == 4
+    with pytest.raises(websnap.InvalidInputError):
+        websnap.deploy(a["snapshot"], str(tmp_path / "dir"), store=store)
+    monkeypatch.setenv("NETLIFY_AUTH_TOKEN", "wrong")
+    with pytest.raises(websnap.AuthenticationError) as e:
+        websnap.deploy(a["snapshot"], "netlify://site1", store=store, allow_http=True)
+    assert "wrong" not in str(e.value)

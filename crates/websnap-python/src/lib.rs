@@ -80,6 +80,10 @@ fn job(op: &str, args: Vec<Option<String>>) -> PyResult<Job> {
             let (s, d) = (req("snapshot")?, req("destination")?);
             Box::new(move |o| websnap_ops::push(&s, &d, o))
         }
+        "deploy" => {
+            let (s, d) = (req("snapshot")?, req("destination")?);
+            Box::new(move |o| websnap_ops::deploy(&s, &d, o))
+        }
         "pull" => {
             let src = req("source")?;
             let s = args.next().flatten();

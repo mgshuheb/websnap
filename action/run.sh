@@ -38,6 +38,7 @@ websnap "${args[@]}" verify "$snapshot" > /dev/null
 if [[ -n "${IN_DESTINATION:-}" ]]; then
   push=(push)
   if [[ "${IN_ACTIVATE:-false}" == true ]]; then push+=(--activate); fi
+  if [[ "${IN_PREVIEW:-false}" == true ]]; then push+=(--preview); fi
   push+=(-- "$snapshot" "$IN_DESTINATION")
   result="$(websnap "${args[@]}" "${push[@]}")"
   echo "push=$(printf '%s' "$result" | tr -d '\n')" >> "$GITHUB_OUTPUT"

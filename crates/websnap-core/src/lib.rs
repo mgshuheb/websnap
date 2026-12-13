@@ -20,6 +20,8 @@ pub mod diff;
 mod error;
 pub mod hooks;
 #[cfg(feature = "http")]
+pub mod hosting;
+#[cfg(feature = "http")]
 pub mod http;
 pub mod id;
 pub mod manifest;

@@ -117,6 +117,14 @@ First release.
   request paths to files inside a release for custom protocols, refusing
   traversal; `createAssetHandler` serves a release through
   `protocol.handle`.
+- Publishing to Netlify (`netlify://SITE`), Vercel (`vercel://[TEAM/]PROJECT`)
+  and Cloudflare Pages (`cloudflare-pages://ACCOUNT_ID/PROJECT`) with
+  `websnap push`, `deploy` (Node.js, Python) and `Client.Deploy` (Go). Each
+  platform's content digests are computed from the verified snapshot and
+  only the files it lacks are uploaded; the command waits until the
+  deployment is live. `--preview` and `--branch` create preview deployments.
+  API tokens come from `NETLIFY_AUTH_TOKEN`, `VERCEL_TOKEN` and
+  `CLOUDFLARE_API_TOKEN`. The GitHub Action gains a `preview` input.
 - `websnap current --root DIR` and the SDK functions `current` (Node.js,
   Python) and `Client.Current` (Go) report the active release of a release
   root and its directory.

@@ -55,6 +55,7 @@ const ops = {
   exportBundle: 2,
   importBundle: 1,
   push: 2,
+  deploy: 2,
   pull: 2,
   sync: 3,
   rollback: 2,

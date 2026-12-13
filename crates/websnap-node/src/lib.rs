@@ -257,6 +257,19 @@ pub fn push(
     run(options, progress, cancel, move |o| websnap_ops::push(&snapshot, &destination, o))
 }
 
+/// Publishes a snapshot to Netlify, Vercel or Cloudflare Pages, uploading
+/// only the files the platform lacks.
+#[napi(ts_return_type = "Promise<DeploymentResult>")]
+pub fn deploy(
+    snapshot: String,
+    destination: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    run(options, progress, cancel, move |o| websnap_ops::deploy(&snapshot, &destination, o))
+}
+
 /// Fetches a snapshot into the store from a release root (local or
 /// `ssh://`), a bucket, a descriptor URL or a published bundle.
 #[napi(ts_return_type = "Promise<TransferResult>")]

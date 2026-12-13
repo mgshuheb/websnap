@@ -40,11 +40,19 @@ inputs:
     required: false
     default: ""
   destination:
-    description: Release root to push to, a directory or ssh://user@host/path. SSH credentials come from the runner's ssh configuration.
+    description: >-
+      Where to push: a release root (a directory or ssh://user@host/path, with SSH credentials from the runner's
+      ssh configuration), a bucket (s3://, gs://, azure://) or a hosting platform (netlify://SITE,
+      vercel://[TEAM/]PROJECT, cloudflare-pages://ACCOUNT_ID/PROJECT, with NETLIFY_AUTH_TOKEN, VERCEL_TOKEN or
+      CLOUDFLARE_API_TOKEN in the step's environment).
     required: false
     default: ""
   activate:
     description: Activate the pushed release atomically.
+    required: false
+    default: "false"
+  preview:
+    description: Create a preview deployment instead of a production one (hosting platforms only).
     required: false
     default: "false"
 
@@ -56,7 +64,7 @@ outputs:
     description: Pack result as JSON.
     value: ${{ steps.pack.outputs.report }}
   push-report:
-    description: Transfer result as JSON (empty without a destination).
+    description: Transfer or deployment result as JSON (empty without a destination).
     value: ${{ steps.pack.outputs.push }}
 
 runs:
@@ -81,4 +89,5 @@ runs:
         IN_DESCRIPTOR: ${{ inputs.descriptor }}
         IN_DESTINATION: ${{ inputs.destination }}
         IN_ACTIVATE: ${{ inputs.activate }}
+        IN_PREVIEW: ${{ inputs.preview }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'

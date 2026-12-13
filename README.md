@@ -122,7 +122,7 @@ websnap restore <snapshot> --output ./app
 | Retention | references, pins, history, garbage collection, rollback |
 | Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, all with cancellation and progress |
-| Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, signed update channels for desktop apps |
+| Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments, signed update channels for desktop apps |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
 
 ## Examples
@@ -354,6 +354,38 @@ websnap sync s3://releases/shop production --root /srv/shop \
 ```
 
 The bucket layout is specified in [spec/bucket.md](spec/bucket.md).
+Objects are uploaded with `Cache-Control` set: content is immutable and
+references are revalidated on every request, so a CDN in front of the bucket
+needs no purge.
+
+### Netlify, Vercel and Cloudflare Pages
+
+`push` also publishes to static hosting platforms. WebSnap computes each
+platform's own content digests from the verified snapshot, asks which files
+the platform lacks, uploads only those and then creates the deployment, so
+a release that changes three files uploads three files:
+
+```sh
+NETLIFY_AUTH_TOKEN=... websnap push web netlify://my-site.netlify.app
+VERCEL_TOKEN=...       websnap push web vercel://my-team/web
+CLOUDFLARE_API_TOKEN=... websnap push web cloudflare-pages://ACCOUNT_ID/web
+
+websnap push web netlify://my-site.netlify.app --preview --branch feature-x
+```
+
+- Tokens are read from the environment only, never from arguments, and sent
+  only to the platform's API over HTTPS.
+- `push` waits until the deployment is live and reports its URL and how
+  much was uploaded. `--preview` creates a Netlify draft, a Vercel preview
+  or a Cloudflare Pages preview branch instead of a production deployment.
+- Vercel receives the files through its Build Output API, so it serves them
+  as they are and runs no build. On Cloudflare Pages, a top-level `_headers`
+  and `_redirects` are sent with the deployment; Pages Functions
+  (`_worker.js`, `_routes.json`) are refused and stay with Wrangler.
+- Symbolic links are published as the files they point to.
+- The SDKs expose this as `deploy` (Node.js and Python) and `Client.Deploy`
+  (Go), and the GitHub Action takes a hosting platform as its
+  `destination`, with a `preview` input.
 
 ### Kubernetes
 

@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use websnap_core::control::Control;
 use websnap_core::deploy::ReleaseRoot;
 use websnap_core::descriptor::Descriptor;
+use websnap_core::hosting::{self, HostingOptions};
 use websnap_core::http::HttpOptions;
 use websnap_core::sign::{SecretKey, TrustPolicy};
 use websnap_core::store::{Access, GcOptions, StoreOptions};
@@ -231,13 +232,27 @@ pub fn import_bundle(file: &str, o: &Options) -> Result<Value> {
     Ok(to_value(&reader.import(&store)?))
 }
 
-/// Sends a snapshot to a release root (directory or `ssh://host/path`) or a
-/// bucket (`s3://`, `gs://`, `azure://`, `file://`), transferring only missing content.
-/// Options: `activate` (release roots), `name`, `retry`.
+/// Sends a snapshot to a release root (directory or `ssh://host/path`), a
+/// bucket (`s3://`, `gs://`, `azure://`, `file://`) or a hosting platform
+/// (`netlify://`, `vercel://`, `cloudflare-pages://`), transferring only
+/// missing content. Options: `activate` (release roots), `name`, `preview`
+/// and `branch` (hosting platforms), `retry`.
 pub fn push(snapshot: &str, destination: &str, o: &Options) -> Result<Value> {
     let store = o.store(Access::Shared)?;
     let id = store.resolve(snapshot)?;
     let activate = o.bool("activate", false)?;
+    if hosting::is_hosting(destination) {
+        if activate || o.str("name")?.is_some() {
+            return Err(Error::InvalidArgument(
+                "hosting platforms activate every production deployment; `activate` and `name` do not apply".into(),
+            ));
+        }
+        drop(store);
+        return deploy(snapshot, destination, o);
+    }
+    if o.bool("preview", false)? || o.str("branch")?.is_some() {
+        return Err(Error::InvalidArgument("`preview` and `branch` apply to hosting platforms only".into()));
+    }
     let mut send = remote::send_options(&store, snapshot, &id, activate);
     if let Some(name) = o.str("name")? {
         send.name = Some(name);
@@ -253,6 +268,27 @@ pub fn push(snapshot: &str, destination: &str, o: &Options) -> Result<Value> {
     }
     let sopts = o.store_options()?;
     Ok(to_value(&o.retry(|| remote::push_to(&store, &id, destination, &send, &sopts))?))
+}
+
+/// Publishes a snapshot to a hosting platform (`netlify://SITE`,
+/// `vercel://[TEAM/]PROJECT`, `cloudflare-pages://ACCOUNT/PROJECT`),
+/// uploading only the files it lacks. Options: `preview`, `branch`, `retry`.
+/// The API token comes from the platform's environment variable.
+pub fn deploy(snapshot: &str, destination: &str, o: &Options) -> Result<Value> {
+    if !hosting::is_hosting(destination) {
+        return Err(Error::InvalidArgument(format!(
+            "{destination}: expected netlify://, vercel:// or cloudflare-pages://"
+        )));
+    }
+    let store = o.store(Access::Shared)?;
+    let id = store.resolve(snapshot)?;
+    let opts = HostingOptions {
+        http: o.http()?,
+        preview: o.bool("preview", false)?,
+        branch: o.str("branch")?,
+        ..Default::default()
+    };
+    Ok(to_value(&o.retry(|| hosting::deploy(&store, &id, destination, &opts))?))
 }
 
 /// Where a bucket-backed snapshot comes from: the bucket, the descriptor's

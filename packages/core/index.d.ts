@@ -155,6 +155,34 @@ export interface PushOptions extends StoreOptions {
   allowHttp?: boolean
 }
 
+export interface DeployOptions extends StoreOptions {
+  /** Create a preview (Netlify draft, Vercel preview, Cloudflare Pages preview branch) instead of a production deployment. */
+  preview?: boolean
+  /** Branch name for Netlify and Cloudflare Pages deployments. */
+  branch?: string
+  /** Retry transient failures (default `true`). */
+  retry?: boolean
+  /** Permit a plain `http://` API URL (`WEBSNAP_*_API_URL`). Local development only. */
+  allowHttp?: boolean
+}
+
+export interface DeploymentResult {
+  snapshot: Id
+  platform: 'netlify' | 'vercel' | 'cloudflare-pages'
+  /** The platform's deployment identifier. */
+  deployment: string
+  /** Where the deployment is served, when the platform reports it. */
+  url: string | null
+  preview: boolean
+  files: number
+  /** Files the platform lacked and that were uploaded. */
+  uploadedFiles: number
+  uploadedBytes: number
+  /** Bytes of files the platform already held. */
+  reusedBytes: number
+  elapsedMs: number
+}
+
 export interface PullOptions extends StoreOptions, TrustOptions {
   /** Permit plain `http://` sources. Default `false`. */
   allowHttp?: boolean
@@ -296,6 +324,14 @@ export declare function exportBundle(snapshot: string, output: string, options?:
 export declare function importBundle(file: string, options?: StoreOptions & TrustOptions): Promise<ImportResult>
 /** Sends a snapshot to a release root (a local directory or `ssh://host/path`) or a bucket (`s3://`, `gs://`, `azure://`, `file://`). */
 export declare function push(snapshot: string, destination: string, options?: PushOptions): Promise<TransferResult>
+/**
+ * Publishes a snapshot to Netlify (`netlify://SITE`), Vercel
+ * (`vercel://PROJECT` or `vercel://TEAM/PROJECT`) or Cloudflare Pages
+ * (`cloudflare-pages://ACCOUNT_ID/PROJECT`), uploading only the files the
+ * platform lacks, and waits for the deployment to go live. The API token
+ * comes from `NETLIFY_AUTH_TOKEN`, `VERCEL_TOKEN` or `CLOUDFLARE_API_TOKEN`.
+ */
+export declare function deploy(snapshot: string, destination: string, options?: DeployOptions): Promise<DeploymentResult>
 /** Fetches a snapshot from a release root, a bucket (`s3://`, `gs://`, `azure://`, `file://` with a reference name), a descriptor URL (`https://.../refs/NAME.snap.json`) or a published bundle (`https://.../app.snap`). */
 export declare function pull(source: string, snapshot?: string | null, options?: PullOptions): Promise<TransferResult>
 /** Brings the release root `root` to the snapshot a bucket reference (or descriptor URL) names, fetching only what it lacks and activating it atomically. */

@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#hooks">Activation hooks</a><a href="#desktop">Desktop apps</a><a href="#hosting">Netlify, Vercel, Pages</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -274,6 +274,20 @@ const dir = await updater.contentDir(path.join(__dirname, 'dist'))
 protocol.handle('app', createAssetHandler({ dir: () =&gt; dir, net }))
 
 const { restartRequired } = await updater.update()</pre></div>
+  </div>
+</section>
+
+<section class="band" id="hosting">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Netlify, Vercel and Cloudflare Pages</span>
+      <h2 class="h1" style="margin-top:12px">Upload the three files that changed.</h2>
+      <p><code>push</code> publishes a snapshot to static hosting. WebSnap computes each platform's own content digests from the verified snapshot, asks which files it lacks, uploads only those and waits until the deployment is live.</p>
+      <p>Tokens come from the environment, never from arguments. <code>--preview</code> creates a draft or preview deployment. Vercel receives the files through its Build Output API, so no build runs.</p>
+    </div>
+    <div class="code"><span class="cap">Terminal</span><pre>NETLIFY_AUTH_TOKEN=... websnap push web netlify://my-site.netlify.app
+VERCEL_TOKEN=... websnap push web vercel://my-team/web
+CLOUDFLARE_API_TOKEN=... websnap push web cloudflare-pages://ACCOUNT_ID/web</pre></div>
   </div>
 </section>
 

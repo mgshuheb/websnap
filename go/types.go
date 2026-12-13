@@ -169,6 +169,25 @@ type CurrentRelease struct {
 	Previous *string `json:"previous"`
 }
 
+// DeploymentResult describes a deployment to a hosting platform.
+type DeploymentResult struct {
+	Snapshot string `json:"snapshot"`
+	// Platform is netlify, vercel or cloudflare-pages.
+	Platform string `json:"platform"`
+	// Deployment is the platform's deployment identifier.
+	Deployment string `json:"deployment"`
+	// URL is where the deployment is served, when the platform reports it.
+	URL     *string `json:"url"`
+	Preview bool    `json:"preview"`
+	Files   uint64  `json:"files"`
+	// UploadedFiles counts files the platform lacked.
+	UploadedFiles uint64 `json:"uploaded_files"`
+	UploadedBytes uint64 `json:"uploaded_bytes"`
+	// ReusedBytes counts bytes of files the platform already held.
+	ReusedBytes uint64 `json:"reused_bytes"`
+	ElapsedMs   uint64 `json:"elapsed_ms"`
+}
+
 // ActivateResult describes an activation.
 type ActivateResult struct {
 	Snapshot string  `json:"snapshot"`

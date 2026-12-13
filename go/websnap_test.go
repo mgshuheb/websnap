@@ -4,13 +4,21 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -346,5 +354,91 @@ func TestBucket(t *testing.T) {
 	stop()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// netlifyMock stands in for Netlify's deploy API: digests in, missing
+// digests out, uploads by path, then a ready deploy.
+func netlifyMock(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	var mu sync.Mutex
+	held := map[string]bool{}
+	var required []string
+	uploads := new(atomic.Int64)
+	reply := func(w http.ResponseWriter, status int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Authorization") != "Bearer go-token" {
+			reply(w, 401, map[string]string{"message": "unauthorized"})
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/sites/site1/deploys":
+			var req struct {
+				Files map[string]string `json:"files"`
+			}
+			must(t, json.Unmarshal(body, &req))
+			required = required[:0]
+			for _, s := range req.Files {
+				if !held[s] && !slices.Contains(required, s) {
+					required = append(required, s)
+				}
+			}
+			reply(w, 200, map[string]any{"id": "d1", "state": "prepared", "required": required})
+		case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/deploys/d1/files/"):
+			sum := sha1.Sum(body)
+			held[hex.EncodeToString(sum[:])] = true
+			uploads.Add(1)
+			reply(w, 200, map[string]any{})
+		case r.Method == "GET" && r.URL.Path == "/sites/site1/deploys/d1":
+			state := "ready"
+			for _, s := range required {
+				if !held[s] {
+					state = "prepared"
+				}
+			}
+			reply(w, 200, map[string]any{"id": "d1", "state": state, "ssl_url": "https://site1.netlify.app"})
+		default:
+			reply(w, 404, map[string]string{"message": "not found"})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, uploads
+}
+
+func TestDeploy(t *testing.T) {
+	c := client(t)
+	ctx := context.Background()
+	srv, uploads := netlifyMock(t)
+	c.Env = []string{"WEBSNAP_NETLIFY_API_URL=" + srv.URL, "NETLIFY_AUTH_TOKEN=go-token"}
+	src := filepath.Join(t.TempDir(), "src")
+	app(t, src, "")
+	a, err := c.Pack(ctx, src, nil)
+	must(t, err)
+	first, err := c.Deploy(ctx, a.Snapshot, "netlify://site1", &websnap.DeployOptions{AllowHTTP: true})
+	must(t, err)
+	if first.Platform != "netlify" || first.URL == nil || *first.URL != "https://site1.netlify.app" || first.UploadedFiles != first.Files {
+		t.Fatalf("first deploy: %+v", first)
+	}
+	app(t, src, "\n// v2")
+	b, err := c.Pack(ctx, src, nil)
+	must(t, err)
+	second, err := c.Deploy(ctx, b.Snapshot, "netlify://site1", &websnap.DeployOptions{AllowHTTP: true, Preview: true, Branch: "main"})
+	must(t, err)
+	if second.UploadedFiles != 1 || !second.Preview || uploads.Load() != int64(first.Files)+1 {
+		t.Fatalf("second deploy: %+v, %d uploads", second, uploads.Load())
+	}
+	if _, err := c.Deploy(ctx, a.Snapshot, t.TempDir(), nil); !errors.Is(err, websnap.ErrInvalidInput) {
+		t.Fatalf("a directory is not a hosting platform: %v", err)
+	}
+	c.Env = []string{"WEBSNAP_NETLIFY_API_URL=" + srv.URL, "NETLIFY_AUTH_TOKEN=wrong"}
+	_, err = c.Deploy(ctx, a.Snapshot, "netlify://site1", &websnap.DeployOptions{AllowHTTP: true})
+	if !errors.Is(err, websnap.ErrAuthentication) || strings.Contains(err.Error(), "wrong") {
+		t.Fatalf("a refused token: %v", err)
 	}
 }

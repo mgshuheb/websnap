@@ -8,6 +8,7 @@ use websnap_core::bucket;
 use websnap_core::bundle::{self, BundleReader, RangeSource};
 use websnap_core::deploy::ReleaseRoot;
 use websnap_core::hooks::Hooks;
+use websnap_core::hosting::{self, HostingOptions};
 use websnap_core::protocol::Conn;
 use websnap_core::remote;
 use websnap_core::sign::{self, Authenticity, PublicKey, SecretKey};
@@ -135,10 +136,12 @@ enum Command {
     /// Manage signing keys
     #[command(subcommand)]
     Key(KeyCommand),
-    /// Send a snapshot to a release root (local directory or ssh://host/path)
+    /// Send a snapshot to a release root (local directory or ssh://host/path), a
+    /// bucket, or a hosting platform (netlify://, vercel://, cloudflare-pages://)
     Push {
         snapshot: String,
-        /// Release root (directory, ssh://host/path) or bucket (s3://, gs://, azure://, file://)
+        /// Release root (directory, ssh://host/path), bucket (s3://, gs://, azure://, file://)
+        /// or hosting platform (netlify://SITE, vercel://[TEAM/]PROJECT, cloudflare-pages://ACCOUNT/PROJECT)
         destination: String,
         /// Publish it as the destination's current release (release roots only)
         #[arg(long)]
@@ -146,6 +149,12 @@ enum Command {
         /// Reference to set at the destination (default: SNAPSHOT, when it is a reference)
         #[arg(long)]
         name: Option<String>,
+        /// Create a preview deployment instead of a production one (hosting platforms)
+        #[arg(long)]
+        preview: bool,
+        /// Branch to deploy as (Netlify, Cloudflare Pages)
+        #[arg(long)]
+        branch: Option<String>,
         /// Allow a plain http:// object storage endpoint (local development only)
         #[arg(long)]
         allow_http: bool,
@@ -777,7 +786,45 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             let k = SecretKey::load(&key)?;
             out.emit(json!({"public_key": k.public().to_string()}), || vec![("Public key", k.public().to_string())]);
         }
-        Command::Push { snapshot, destination, activate, name, allow_http } if bucket::is_bucket(&destination) => {
+        Command::Push { snapshot, destination, activate, name, preview, branch, allow_http }
+            if hosting::is_hosting(&destination) =>
+        {
+            if activate || name.is_some() {
+                return Err(Error::InvalidArgument(
+                    "hosting platforms activate every production deployment; --activate and --name do not apply".into(),
+                ));
+            }
+            let store = open_store(g, Access::Shared, true)?;
+            let id = store.resolve(&snapshot)?;
+            let opts = HostingOptions {
+                http: websnap_core::http::HttpOptions::from_env(allow_http),
+                preview,
+                branch,
+                ..Default::default()
+            };
+            let r = with_retries(out, || hosting::deploy(&store, &id, &destination, &opts))?;
+            out.emit(json!(r), || {
+                let mut rows = vec![
+                    ("Snapshot", r.snapshot.to_string()),
+                    ("Platform", r.platform.to_string()),
+                    ("Deployment", r.deployment.clone()),
+                ];
+                if let Some(u) = &r.url {
+                    rows.push(("URL", u.clone()));
+                }
+                rows.extend([
+                    ("Kind", if r.preview { "preview".into() } else { "production".to_string() }),
+                    ("Uploaded", format!("{} in {} of {} files", bytes(r.uploaded_bytes), r.uploaded_files, r.files)),
+                    ("Already held", bytes(r.reused_bytes)),
+                    ("Elapsed", format!("{} ms", r.elapsed_ms)),
+                ]);
+                rows
+            });
+        }
+        Command::Push { preview, branch, .. } if preview || branch.is_some() => {
+            return Err(Error::InvalidArgument("--preview and --branch apply to hosting platforms only".into()));
+        }
+        Command::Push { snapshot, destination, activate, name, allow_http, .. } if bucket::is_bucket(&destination) => {
             if activate {
                 return Err(Error::InvalidArgument(
                     "buckets have no current release to activate; publish a reference with --name and pull it".into(),

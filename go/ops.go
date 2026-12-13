@@ -3,6 +3,7 @@ package websnap
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -158,6 +159,49 @@ func (c *Client) Push(ctx context.Context, snapshot, destination string, o *Push
 	}
 	var r TransferResult
 	return &r, c.run(ctx, &r, a, snapshot, destination)
+}
+
+// DeployOptions configures Deploy.
+type DeployOptions struct {
+	// Preview creates a preview deployment instead of a production one.
+	Preview bool
+	// Branch names the branch on Netlify and Cloudflare Pages.
+	Branch string
+	// AllowHTTP permits a plain http:// API URL. Local development only.
+	AllowHTTP bool
+}
+
+// Deploy publishes a snapshot to Netlify (netlify://SITE), Vercel
+// (vercel://PROJECT or vercel://TEAM/PROJECT) or Cloudflare Pages
+// (cloudflare-pages://ACCOUNT_ID/PROJECT), uploading only the files the
+// platform lacks, and waits for the deployment to go live. The API token
+// comes from NETLIFY_AUTH_TOKEN, VERCEL_TOKEN or CLOUDFLARE_API_TOKEN in the
+// environment; see Client.Env.
+func (c *Client) Deploy(ctx context.Context, snapshot, destination string, o *DeployOptions) (*DeploymentResult, error) {
+	if !isHosting(destination) {
+		return nil, &Error{Kind: "invalid_input", Message: destination + ": expected netlify://, vercel:// or cloudflare-pages://"}
+	}
+	a := []string{"push"}
+	if o != nil {
+		if o.Preview {
+			a = append(a, "--preview")
+		}
+		a = appendOpt(a, "--branch", o.Branch)
+		if o.AllowHTTP {
+			a = append(a, "--allow-http")
+		}
+	}
+	var r DeploymentResult
+	return &r, c.run(ctx, &r, a, snapshot, destination)
+}
+
+func isHosting(destination string) bool {
+	for _, s := range []string{"netlify://", "vercel://", "cloudflare-pages://"} {
+		if strings.HasPrefix(destination, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // PullOptions configures Pull.

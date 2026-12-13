@@ -11,6 +11,7 @@ export const {
   exportBundle,
   importBundle,
   push,
+  deploy,
   pull,
   sync,
   rollback,

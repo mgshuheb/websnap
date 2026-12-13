@@ -99,6 +99,12 @@ peer as untrusted input. In particular:
   by the deploying user, not group- or world-writable and still match their
   hash; everything else is rewritten. Restored directories get mode 755 and
   files 644 (or 755 when executable) whatever the umask.
+- **Hosting platforms.** Netlify, Vercel and Cloudflare Pages tokens are
+  read from environment variables only, so they never appear in process
+  arguments, and are sent only to the platform's API, over HTTPS unless
+  plain HTTP is explicitly allowed for local testing. Error messages do not
+  include them. A deployment publishes the verified snapshot's files;
+  Pages Functions are refused rather than published as static files.
 - **Update channels.** Desktop update channels (`websnap_core::channel`,
   `@websnap/electron`) refuse to open without trusted keys and required
   signatures, since whoever can write the bucket could otherwise change the

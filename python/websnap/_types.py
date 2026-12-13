@@ -139,6 +139,23 @@ class CurrentRelease(TypedDict):
     previous: Optional[Id]
 
 
+class DeploymentResult(TypedDict):
+    snapshot: Id
+    platform: Literal["netlify", "vercel", "cloudflare-pages"]
+    deployment: str
+    """The platform's deployment identifier."""
+    url: Optional[str]
+    """Where the deployment is served, when the platform reports it."""
+    preview: bool
+    files: int
+    uploaded_files: int
+    """Files the platform lacked and that were uploaded."""
+    uploaded_bytes: int
+    reused_bytes: int
+    """Bytes of files the platform already held."""
+    elapsed_ms: int
+
+
 class ActivateResult(TypedDict):
     snapshot: Id
     previous: Optional[Id]

@@ -50,6 +50,7 @@ _, err = ws.Rollback(ctx, "/srv/shop", "", nil) // back to the previous release
 | `Pack`, `Inspect`, `Verify`, `Restore`, `Diff` | Create, describe, re-verify, reconstruct and compare snapshots |
 | `Export`, `Import` | Portable `.snap` and incremental `.snap.delta` files |
 | `Push`, `Pull` | Transfer to and from release roots (`ssh://` or directories), buckets and HTTPS |
+| `Deploy` | Publish to Netlify, Vercel or Cloudflare Pages, uploading only missing files |
 | `Sync`, `Follow` | Bring a release root to a bucket reference, once or continuously |
 | `Rollback` | Activate the previous (or a named) release |
 | `Current` | The active release of a release root and its directory, or nil |
