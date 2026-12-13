@@ -232,8 +232,24 @@ impl ReleaseRoot {
         let desc = store.get_descriptor(snapshot)?;
         let manifest = store.get_manifest(&desc.manifest)?;
         desc.check_manifest(&manifest)?;
-        let Some(act) = self.begin(store, snapshot, true)? else {
-            return self.activate_existing(store, snapshot, trust_existing, start);
+        // The directory found by `begin` can be pruned or recycled by another
+        // activation before this one takes the lock again; it is then built.
+        let mut attempts = 0;
+        let act = loop {
+            match self.begin(store, snapshot, true)? {
+                Some(act) => break act,
+                None => {
+                    if let Some(r) = self.activate_existing(store, snapshot, trust_existing, start)? {
+                        return Ok(r);
+                    }
+                }
+            }
+            attempts += 1;
+            if attempts == 8 {
+                return Err(Error::Conflict(format!(
+                    "the release directory of {snapshot} keeps being removed by other activations"
+                )));
+            }
         };
         let build = |act: &Activation| -> Result<u64> {
             let b = act.builder(store, &manifest);
@@ -265,15 +281,20 @@ impl ReleaseRoot {
         }
     }
 
+    /// Switches to the existing release directory of `snapshot`, or returns
+    /// `None` if it no longer exists once the lock is held.
     fn activate_existing(
         &self,
         store: &Store,
         snapshot: &ObjectId,
         trust_existing: bool,
         start: Instant,
-    ) -> Result<ActivateReport> {
+    ) -> Result<Option<ActivateReport>> {
         let _lock = self.lock()?;
         let dir = self.release_dir(snapshot);
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Ok(None);
+        }
         let shared = self.shared();
         if !trust_existing {
             let opts = PackOptions {
@@ -309,7 +330,7 @@ impl ReleaseRoot {
         store.record_history(snapshot, "activate")?;
         let removed = self.prune(store, snapshot)?;
         self.after_hooks(store, snapshot, previous)?;
-        Ok(ActivateReport {
+        Ok(Some(ActivateReport {
             snapshot: *snapshot,
             previous,
             materialized: false,
@@ -317,7 +338,7 @@ impl ReleaseRoot {
             written_bytes: 0,
             removed,
             elapsed_ms: start.elapsed().as_millis() as u64,
-        })
+        }))
     }
 
     fn event<'a>(
