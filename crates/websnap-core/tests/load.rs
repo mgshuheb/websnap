@@ -16,7 +16,7 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use common::*;
-use websnap_core::bucket::{self, DirBucket};
+use websnap_core::bucket::{self, Bucket, DirBucket, Mutability};
 use websnap_core::peer::{PeerBucket, serve};
 use websnap_core::sign::TrustPolicy;
 use websnap_core::{ErrorKind, PackOptions, RestoreOptions, create_snapshot, restore};
@@ -64,6 +64,26 @@ fn eventually(what: &str, f: impl Fn() -> bool) {
     while !f() {
         assert!(Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The origin as receivers see a remote bucket: each request takes
+/// [`ORIGIN_LATENCY`]. A local directory answers at once, which would make
+/// falling back to the origin free and the peer's share a matter of timing.
+struct Remote(DirBucket);
+
+const ORIGIN_LATENCY: Duration = Duration::from_millis(20);
+
+impl Bucket for Remote {
+    fn get(&self, key: &str, limit: u64) -> websnap_core::Result<Option<Vec<u8>>> {
+        std::thread::sleep(ORIGIN_LATENCY);
+        self.0.get(key, limit)
+    }
+    fn put(&self, key: &str, body: &[u8], content_type: &str, m: Mutability) -> websnap_core::Result<()> {
+        self.0.put(key, body, content_type, m)
+    }
+    fn describe(&self) -> String {
+        self.0.describe()
     }
 }
 
@@ -155,7 +175,7 @@ fn share_server_under_load() {
                     std::thread::Builder::new()
                         .name(format!("receiver-{i}"))
                         .spawn_scoped(s, move || {
-                            let b = PeerBucket::new(Box::new(DirBucket::new(origin)), &[share], false).unwrap();
+                            let b = PeerBucket::new(Box::new(Remote(DirBucket::new(origin))), &[share], false).unwrap();
                             let store = store_at(&t.join(&format!("r{round}-{i}/store")));
                             barrier.wait();
                             let f =
@@ -196,9 +216,7 @@ fn share_server_under_load() {
     }
     eprintln!("open descriptors after each round: {fds:?}");
     // Receivers turned away (503) wait and ask again before using the
-    // origin, so the peer carries a good share of the load. The origin here
-    // is a local directory and always answers at once; the share is higher
-    // when the origin is slower.
+    // origin, so the peer carries a good share of the load.
     let share = totals.0 as f64 / (totals.0 + totals.1) as f64;
     eprintln!("the peer sent {:.0}% of the bytes", share * 100.0);
     assert!(share >= 0.2, "the peer sent only {:.0}% of the bytes", share * 100.0);
