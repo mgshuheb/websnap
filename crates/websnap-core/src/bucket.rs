@@ -67,6 +67,25 @@ pub trait Bucket: Send + Sync {
     fn put(&self, key: &str, body: &[u8], content_type: &str, mutability: Mutability) -> Result<()>;
     /// A description safe to print: no credentials.
     fn describe(&self) -> String;
+    /// Fetches the content-addressed objects `wanted` (identity and length)
+    /// of `snapshot`, handing each to `put` in the bucket encoding as it
+    /// arrives. `put` checks what it is given and fails with
+    /// [`Error::CorruptObject`] without storing anything if it is not the
+    /// object; other errors end the fetch. The default asks for each object
+    /// with [`Bucket::get`], several at a time.
+    fn get_objects(
+        &self,
+        store: &Store,
+        snapshot: &Descriptor,
+        wanted: &[(ObjectId, u64)],
+        put: &(dyn Fn(ObjectId, u64, Vec<u8>) -> Result<()> + Sync),
+    ) -> Result<()> {
+        let _ = snapshot;
+        parallel(store, wanted, |&(id, len)| {
+            let body = self.get(&object_key(&id), object_limit(len))?.ok_or(Error::MissingObject(id))?;
+            put(id, len, body)
+        })
+    }
 }
 
 /// Whether `location` names a bucket that can be published to.
@@ -151,12 +170,12 @@ pub fn descriptor_key(spec: &str) -> Result<String> {
     Ok(format!("refs/{spec}.snap.json"))
 }
 
-fn object_key(id: &ObjectId) -> String {
+pub(crate) fn object_key(id: &ObjectId) -> String {
     let hex = id.to_hex();
     format!("objects/{}/{hex}", &hex[..2])
 }
 
-fn manifest_key(id: &ObjectId) -> String {
+pub(crate) fn manifest_key(id: &ObjectId) -> String {
     format!("manifests/{}", id.to_hex())
 }
 
@@ -176,7 +195,7 @@ fn object_body(codec: Codec, payload: &[u8], raw_len: u64, id: ObjectId) -> Resu
 }
 
 /// The largest object a blob of `raw_len` bytes may be stored as.
-fn object_limit(raw_len: u64) -> u64 {
+pub(crate) fn object_limit(raw_len: u64) -> u64 {
     raw_len + raw_len / 64 + 4096
 }
 
@@ -428,9 +447,7 @@ pub fn fetch(
             manifest.unique_blobs().into_iter().filter(|(id, _)| !store.has_blob(id)).collect();
         let fetched = AtomicU64::new(0);
         store.control().begin(Phase::Receive, wanted.iter().map(|(_, n)| n).sum());
-        parallel(store, &wanted, |&(id, len)| {
-            let body = bucket.get(&object_key(&id), object_limit(len))?.ok_or(Error::MissingObject(id))?;
-            fetched.fetch_add(body.len() as u64, Ordering::Relaxed);
+        bucket.get_objects(store, &desc, &wanted, &|id, len, body| {
             if body.starts_with(&ZSTD_MAGIC) {
                 store.put_encoded_untrusted(&id, Codec::Zstd, &body, len)?;
             } else if body.len() as u64 != len {
@@ -438,6 +455,7 @@ pub fn fetch(
             } else {
                 store.put_blob_untrusted(&id, &body, Compression::Auto)?;
             }
+            fetched.fetch_add(body.len() as u64, Ordering::Relaxed);
             store.control().advance(len)
         })?;
         report.objects_sent = wanted.len() as u64;
