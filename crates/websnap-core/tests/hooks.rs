@@ -156,3 +156,43 @@ fn hook_failures_reach_the_pushing_side() {
     assert_eq!(e.kind(), ErrorKind::Hook, "{e}");
     assert!(e.to_string().contains("after_activate hook `false` failed"), "{e}");
 }
+
+#[test]
+fn a_release_whose_hooks_failed_is_quarantined() {
+    use websnap_core::bucket::{self, DirBucket};
+    use websnap_core::sign::TrustPolicy;
+    let s = site("hooks-quarantine", 3);
+    let b = DirBucket::new(s.t.join("bucket"));
+    let publish = |id: &ObjectId| bucket::publish(&s.src, &b, id, Some("main"), &Default::default()).unwrap();
+    // Fails whenever the second release is about to go live.
+    let check =
+        format!("[[before_activate]]\ncommand = [\"sh\", \"-c\", 'test \"$WEBSNAP_SNAPSHOT\" != {}']\n", s.ids[1]);
+    let r = root(&s, hooks(&s, &check));
+    let update = || bucket::update_release(&r, &s.dst, &b, "refs/main.snap.json", None, None, &TrustPolicy::default());
+
+    publish(&s.ids[0]);
+    update().unwrap();
+    publish(&s.ids[1]);
+    let e = update().unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Hook);
+    let q = r.quarantined().unwrap().expect("quarantined");
+    assert_eq!(q.snapshot, s.ids[1]);
+    let runs = log(&s).len();
+
+    // Later rounds skip it without running hooks again.
+    let e = update().unwrap_err();
+    assert!(e.to_string().contains("quarantined"), "{e}");
+    assert_eq!(log(&s).len(), runs);
+    assert_eq!(r.current().unwrap(), Some(s.ids[0]));
+
+    // Released, it is tried (and fails) again.
+    r.release_quarantine().unwrap();
+    assert!(!update().unwrap_err().to_string().contains("quarantined"));
+    assert!(log(&s).len() > runs);
+
+    // A new release goes through and clears the quarantine.
+    publish(&s.ids[2]);
+    assert!(update().unwrap().changed);
+    assert_eq!(r.current().unwrap(), Some(s.ids[2]));
+    assert_eq!(r.quarantined().unwrap(), None);
+}

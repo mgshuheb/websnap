@@ -272,6 +272,9 @@ type SyncOptions struct {
 	// Hooks is a hooks file of commands to run before and after each
 	// activation (see the README). A failed hook gives an ErrHook error.
 	Hooks string
+	// RetryQuarantined tries again a release whose activation hooks failed;
+	// it is otherwise skipped until the reference names another release.
+	RetryQuarantined bool
 	// AllowHTTP permits plain http:// endpoints. Local development only.
 	AllowHTTP bool
 }
@@ -289,6 +292,9 @@ func (o *SyncOptions) args() []string {
 	}
 	if o.Hooks != "" {
 		a = append(a, "--hooks", o.Hooks)
+	}
+	if o.RetryQuarantined {
+		a = append(a, "--retry-quarantined")
 	}
 	return a
 }

@@ -99,6 +99,16 @@ pub struct ActivateReport {
     pub elapsed_ms: u64,
 }
 
+/// A release that failed its activation hooks; see [`ReleaseRoot::quarantined`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Quarantine {
+    pub snapshot: ObjectId,
+    /// The hook failure.
+    pub reason: String,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
+}
+
 impl ReleaseRoot {
     pub fn new(root: impl Into<PathBuf>) -> ReleaseRoot {
         ReleaseRoot { root: root.into(), keep: DEFAULT_KEEP_RELEASES, hooks: None }
@@ -121,6 +131,40 @@ impl ReleaseRoot {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    fn quarantine_file(&self) -> PathBuf {
+        self.root.join("state").join("quarantine.json")
+    }
+
+    /// The release whose activation hooks failed when it was last brought
+    /// in by an update, if any. [`crate::bucket::update_release`] does not
+    /// try it again until it is released (or a different release activates).
+    pub fn quarantined(&self) -> Result<Option<Quarantine>> {
+        let path = self.quarantine_file();
+        match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map(Some)
+                .map_err(|e| Error::InvalidManifest(format!("{}: {e}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io { op: "read", path, source: e }),
+        }
+    }
+
+    /// Records that `snapshot` failed its activation hooks.
+    pub fn quarantine(&self, snapshot: &ObjectId, reason: &str) -> Result<()> {
+        let q = Quarantine { snapshot: *snapshot, reason: reason.to_string(), at: crate::release::now() };
+        crate::release::write_atomic(&self.quarantine_file(), &serde_json::to_vec_pretty(&q).expect("serializes"))
+    }
+
+    /// Allows a quarantined release to be tried again.
+    pub fn release_quarantine(&self) -> Result<()> {
+        let path = self.quarantine_file();
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Error::Io { op: "remove", path, source: e }),
+        }
     }
 
     pub fn open_store(&self, access: Access, opts: StoreOptions) -> Result<Store> {

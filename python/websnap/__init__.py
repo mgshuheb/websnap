@@ -416,6 +416,7 @@ def sync(
     keep_releases: int = 3,
     dry_run: bool = False,
     hooks: Path | None = None,
+    retry_quarantined: bool = False,
     retry: bool = True,
     allow_http: bool = False,
     fsync: bool = True,
@@ -429,12 +430,15 @@ def sync(
 
     ``dry_run`` reads only the descriptor and reports whether it would change.
     ``hooks`` names a hooks file of commands to run before and after the
-    activation (see the README); a failed hook raises :class:`HookError`.
+    activation (see the README); a failed hook raises :class:`HookError`
+    and quarantines the release: later calls skip it until the reference
+    names another release, unless ``retry_quarantined``.
     """
     opts = {
         "keep_releases": keep_releases,
         "dry_run": dry_run,
         "hooks": _path(hooks),
+        "retry_quarantined": retry_quarantined,
         "retry": retry,
         "allow_http": allow_http,
         "fsync": fsync,

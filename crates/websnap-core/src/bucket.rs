@@ -409,13 +409,28 @@ pub fn check_release(
     Ok(ReleaseUpdate { snapshot: desc.snapshot, changed, fetched: None, activated: None })
 }
 
+/// Fails when `snapshot` is the release root's quarantined release.
+fn refuse_quarantined(root: &ReleaseRoot, snapshot: &ObjectId) -> Result<()> {
+    match root.quarantined()? {
+        Some(q) if q.snapshot == *snapshot => Err(Error::Hook(format!(
+            "{snapshot} is quarantined: its activation hooks failed ({}); publish another release, or release \
+             the quarantine to try it again",
+            q.reason
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Brings a release root up to the snapshot a bucket descriptor names: when
 /// it differs from the current release, fetches only the objects the release
 /// root's store lacks and activates it atomically. `policy` is applied to
 /// every descriptor before anything is fetched or activated.
 ///
 /// When the current release already matches, this costs one small GET and
-/// writes nothing, so it can be called on a timer.
+/// writes nothing, so it can be called on a timer. A release whose
+/// activation hooks fail is quarantined ([`ReleaseRoot::quarantined`]) and
+/// refused, before anything is fetched, until the reference names another
+/// release or the quarantine is released.
 pub fn update_release(
     root: &ReleaseRoot,
     store: &Store,
@@ -430,10 +445,22 @@ pub fn update_release(
     if root.current()? == Some(desc.snapshot) && store.has_snapshot(&desc.snapshot) {
         return Ok(ReleaseUpdate { snapshot: desc.snapshot, changed: false, fetched: None, activated: None });
     }
+    refuse_quarantined(root, &desc.snapshot)?;
     // The reference may move between the two reads; whatever `fetch`
     // verified is what gets activated.
     let fetched = fetch(store, bucket, descriptor, expected, name, policy)?;
-    let activated = root.activate(store, &fetched.snapshot, false)?;
+    refuse_quarantined(root, &fetched.snapshot)?;
+    let activated = match root.activate(store, &fetched.snapshot, false) {
+        Err(e) if e.kind() == crate::ErrorKind::Hook => {
+            root.quarantine(&fetched.snapshot, &e.to_string())?;
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+        Ok(a) => a,
+    };
+    if root.quarantined()?.is_some() {
+        root.release_quarantine()?;
+    }
     Ok(ReleaseUpdate { snapshot: fetched.snapshot, changed: true, fetched: Some(fetched), activated: Some(activated) })
 }
 

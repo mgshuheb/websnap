@@ -491,6 +491,11 @@ command = ["/usr/bin/systemctl", "reload", "nginx"]
 timeout = 30              # seconds; default 60, at most 3600
 on_failure = "rollback"   # or "fail" (default) or "ignore"
 
+# A health check: the new release must answer, or the previous one returns.
+[[after_activate]]
+command = ["/usr/bin/curl", "-fsS", "--retry", "5", "--retry-connrefused", "http://127.0.0.1:8080/healthz"]
+on_failure = "rollback"
+
 [[after_activate]]
 command = ["/usr/bin/curl", "-fsS", "-X", "POST", "https://cdn.example.com/purge"]
 on_failure = "ignore"
@@ -518,6 +523,11 @@ websnap sync s3://releases/shop production --root /srv/shop --hooks /etc/websnap
   `WEBSNAP_HOOK` (Node.js). They also take the hooks file as the `hooks`
   option of `sync` and `rollback`.
 - Activating the release that is already current runs no hooks.
+- `sync` quarantines a release whose hooks failed (`state/quarantine.json`
+  in the release root): later runs, and every round of `--every`, skip it
+  without fetching anything until the reference names another release, so a
+  broken release is not activated and rolled back again and again. The
+  error is reported once. `--retry-quarantined` tries it again.
 
 ### Desktop apps (Electron, Tauri)
 

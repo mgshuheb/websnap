@@ -243,6 +243,11 @@ export interface SyncOptions extends StoreOptions, TrustOptions {
    * (see the README). Read from this machine, never from the snapshot.
    */
   hooks?: string
+  /**
+   * Try again a release whose activation hooks failed. Such a release is
+   * otherwise quarantined: skipped until the reference names another release.
+   */
+  retryQuarantined?: boolean
   /** Permit plain `http://` endpoints. Default `false`. */
   allowHttp?: boolean
   /** Retry transient transport failures (default `true`). */

@@ -207,6 +207,27 @@ pub fn statement(
     Ok(r)
 }
 
+/// Replaces a small state file atomically, creating its directory.
+pub(crate) fn write_atomic(path: &Path, body: &[u8]) -> Result<()> {
+    let dir = path.parent().expect("state files have a directory");
+    std::fs::create_dir_all(dir).map_err(Error::io("create directory", dir))?;
+    let mut rnd = [0u8; 6];
+    getrandom::fill(&mut rnd).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let tmp = dir.join(format!(".{name}-{}.tmp", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(body)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        Error::Io { op: "write", path: path.to_path_buf(), source: e }
+    })
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Accepted {
     sequence: u64,
@@ -251,23 +272,7 @@ impl ReleaseState {
             _ => {}
         }
         all.insert(a.key, a.accepted);
-        let dir = self.path.parent().expect("state dir");
-        std::fs::create_dir_all(dir).map_err(Error::io("create directory", dir))?;
-        let mut rnd = [0u8; 6];
-        let _ = getrandom::fill(&mut rnd);
-        let tmp = dir.join(format!(".releases-{}.tmp", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-        let body = serde_json::to_vec_pretty(&all).expect("state serializes");
-        let write = || -> std::io::Result<()> {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&body)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, &self.path)
-        };
-        write().map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            Error::Io { op: "write", path: self.path.clone(), source: e }
-        })
+        write_atomic(&self.path, &serde_json::to_vec_pretty(&all).expect("state serializes"))
     }
 
     /// Admits a descriptor read from `descriptor_key` of the source

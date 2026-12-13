@@ -38,6 +38,9 @@ First release.
   (frozen) references, references copied between channels and releases for
   another platform or a newer receiver, before fetching anything.
   `--allow-downgrade` and `--require-release` on `pull` and `sync`.
+- `sync` quarantines a release whose activation hooks failed and skips it
+  until the reference moves (`--retry-quarantined` to try again); `--every`
+  reports a repeated failure once.
 - Cooperative cancellation and progress reporting.
 
 ### Distribution

@@ -221,6 +221,10 @@ enum Command {
         /// Commands to run before and after each activation (a TOML file; see README)
         #[arg(long, value_name = "FILE")]
         hooks: Option<PathBuf>,
+        /// Try again a release whose activation hooks failed (it is otherwise skipped
+        /// until the reference names another release)
+        #[arg(long)]
+        retry_quarantined: bool,
         #[command(flatten)]
         trust: TrustArgs,
         /// Allow plain http:// URLs (local development only)
@@ -990,14 +994,26 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 }
             }
         }
-        Command::Sync { source, snapshot, root, every, dry_run, keep_releases, hooks, trust, allow_http } => {
+        Command::Sync {
+            source,
+            snapshot,
+            root,
+            every,
+            dry_run,
+            keep_releases,
+            hooks,
+            retry_quarantined,
+            trust,
+            allow_http,
+        } => {
             let mode = match (every, dry_run) {
                 (_, true) => SyncMode::DryRun,
                 (Some(i), _) => SyncMode::Every(i),
                 (None, false) => SyncMode::Once,
             };
             let hooks = load_hooks(hooks.as_deref())?;
-            run_sync(g, out, &source, snapshot, &root, mode, keep_releases, hooks, &trust, allow_http)?;
+            let sync = SyncArgs { keep: keep_releases, hooks, retry_quarantined, allow_http };
+            run_sync(g, out, &source, snapshot, &root, mode, sync, &trust)?;
         }
         Command::Serve { root, trust, keep_releases, hooks } => {
             let hooks = load_hooks(hooks.as_deref())?;
@@ -1135,6 +1151,13 @@ enum SyncMode {
     DryRun,
 }
 
+struct SyncArgs {
+    keep: usize,
+    hooks: Option<std::sync::Arc<Hooks>>,
+    retry_quarantined: bool,
+    allow_http: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sync(
     g: &Global,
@@ -1143,11 +1166,10 @@ fn run_sync(
     snapshot: Option<String>,
     root: &Path,
     mode: SyncMode,
-    keep: usize,
-    hooks: Option<std::sync::Arc<Hooks>>,
+    sync: SyncArgs,
     trust: &TrustArgs,
-    allow_http: bool,
 ) -> Result<(), Error> {
+    let SyncArgs { keep, hooks, retry_quarantined, allow_http } = sync;
     let http = websnap_core::http::HttpOptions::from_env(allow_http);
     let (target, key, expected, name) = if bucket::is_bucket(source) {
         let spec = snapshot.ok_or_else(|| {
@@ -1184,6 +1206,9 @@ fn run_sync(
     };
     std::fs::create_dir_all(root).map_err(|e| Error::Io { op: "create directory", path: root.into(), source: e })?;
     let rr = ReleaseRoot::new(root).with_keep_releases(keep).with_hooks(hooks);
+    if retry_quarantined {
+        rr.release_quarantine()?;
+    }
     // SIGTERM (as Kubernetes sends, which a process running as PID 1 would
     // otherwise ignore) cancels a transfer in progress and ends the loop;
     // activation itself is a single atomic rename.
@@ -1205,13 +1230,26 @@ fn run_sync(
         emit_update(out, &u);
         return Ok(());
     };
+    // The same failure (a quarantined release, an unreachable bucket) is
+    // reported once, not at every interval.
+    let mut last_error = None;
     loop {
         match with_retries(out, step) {
-            Ok(u) if u.changed => emit_update(out, &u),
-            Ok(_) => {}
+            Ok(u) => {
+                last_error = None;
+                if u.changed {
+                    emit_update(out, &u)
+                }
+            }
             Err(e) if e.kind() == ErrorKind::Cancelled => return Ok(()),
             // Keep serving the current release and try again next time.
-            Err(e) => out.error(&e),
+            Err(e) => {
+                let m = e.to_string();
+                if last_error.as_ref() != Some(&m) {
+                    out.error(&e);
+                    last_error = Some(m);
+                }
+            }
         }
         let deadline = std::time::Instant::now() + every;
         while std::time::Instant::now() < deadline {

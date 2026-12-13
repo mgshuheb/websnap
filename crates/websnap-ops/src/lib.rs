@@ -370,7 +370,8 @@ pub fn pull(source: &str, snapshot: Option<&str>, o: &Options) -> Result<Value> 
 /// Brings the release root `root` to the snapshot a bucket reference or
 /// descriptor URL names, fetching only missing objects, activating it
 /// atomically and collecting content no kept release needs. Options:
-/// `keep_releases` (default 3), `dry_run` (read only the descriptor).
+/// `keep_releases` (default 3), `dry_run` (read only the descriptor),
+/// `retry_quarantined` (try again a release whose activation hooks failed).
 pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Result<Value> {
     let (b, key, expected, name) = bucket_source(source, snapshot, o, "syncing")?.ok_or_else(|| {
         Error::InvalidArgument(
@@ -392,6 +393,9 @@ pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Re
     }
     std::fs::create_dir_all(root).map_err(io("create directory", root))?;
     let rr = ReleaseRoot::new(root).with_keep_releases(keep).with_hooks(hooks);
+    if o.bool("retry_quarantined", false)? {
+        rr.release_quarantine()?;
+    }
     let sopts = o.store_options()?;
     let u = o.retry(|| {
         let store = rr.open_store(Access::Shared, sopts.clone())?;
