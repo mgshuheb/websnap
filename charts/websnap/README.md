@@ -48,7 +48,7 @@ repository's `Dockerfile` and set `websnap.image.repository` and
 | `source.location` | Credentials (keys of `source.credentialsSecret`) |
 | --- | --- |
 | `s3://bucket/prefix` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optionally `AWS_SESSION_TOKEN`; set `AWS_REGION`, or `AWS_ENDPOINT_URL` for R2 and MinIO, in `source.env` |
-| `gs://bucket/prefix` | HMAC keys in the same `AWS_*` variables |
+| `gs://bucket/prefix` | HMAC keys in the same `AWS_*` variables, or an OAuth access token in `GOOGLE_OAUTH_ACCESS_TOKEN` |
 | `azure://account/container/prefix` | `AZURE_STORAGE_SAS_TOKEN` with read and list permission |
 | `https://host/prefix/refs/NAME.snap.json` | none: any web server or CDN in front of the bucket |
 

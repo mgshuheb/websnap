@@ -96,7 +96,8 @@ First release.
   builds real example projects for five output modes and serves each from
   its activated release.
 - GitHub Action that installs a checksum-verified release.
-- Object storage: `push` publishes to `s3://`, `gs://` and `azure://`
+- Object storage: `push` publishes to `s3://`, `gs://` (HMAC keys or an
+  OAuth access token in `GOOGLE_OAUTH_ACCESS_TOKEN`) and `azure://`
   buckets, and `pull` fetches from them or from any HTTPS server in front of
   one (`.../refs/<name>.snap.json`), moving only missing objects in either
   direction (`spec/bucket.md`).
