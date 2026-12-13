@@ -508,6 +508,8 @@ fn previous_link_names_the_replaced_release_and_is_never_recycled() {
         root.activate(&dst, &ids[i], false).unwrap();
         assert_eq!(root.current().unwrap(), Some(ids[i]));
         assert_eq!(root.previous_release().unwrap(), Some(ids[i - 1]));
+        assert!(root.release_dir(&ids[i - 1]).join("index.html").is_file());
+        #[cfg(unix)]
         assert!(root.root().join("previous/index.html").is_file());
     }
     // The fourth activation recycled the oldest release, not previous.
