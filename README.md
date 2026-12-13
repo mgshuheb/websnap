@@ -325,8 +325,8 @@ so that its deploy key accepts only signed releases.
 
 ### Object storage
 
-Publish to S3, Cloudflare R2, Google Cloud Storage, MinIO or Azure Blob
-Storage, and pull from the bucket or from any web server in front of it.
+Publish to S3, Cloudflare R2, Google Cloud Storage, MinIO, Azure Blob
+Storage or an OCI registry, and pull from the bucket or from any web server in front of it.
 Each blob is its own object, so both directions move only what is missing:
 
 ```sh
@@ -335,6 +335,12 @@ Each blob is its own object, so both directions move only what is missing:
 websnap push production s3://releases/shop
 websnap push production gs://releases/shop
 AZURE_STORAGE_SAS_TOKEN=... websnap push production azure://account/releases/shop
+
+# An OCI registry (GHCR, Docker Hub, ECR, Harbor, registry:2): each object is
+# a small tagged artifact. Credentials: WEBSNAP_OCI_USERNAME and
+# WEBSNAP_OCI_PASSWORD (exchanged for a token when the registry asks), or
+# WEBSNAP_OCI_TOKEN; anonymous otherwise.
+WEBSNAP_OCI_USERNAME=me WEBSNAP_OCI_PASSWORD=$GITHUB_TOKEN websnap push production oci://ghcr.io/me/shop
 
 # A local or mounted directory in the same layout, to upload with any tool.
 websnap push production file:///srv/out/shop

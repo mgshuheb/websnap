@@ -82,6 +82,17 @@ Over plain HTTPS the bucket's base URL is the descriptor URL without its
 `refs/…` or `snapshots/…` suffix, so a bucket served by any web server can be
 read with only the descriptor's URL.
 
+## OCI registries
+
+In an OCI registry repository, each key is an OCI image manifest whose
+single layer holds the key's bytes (media type
+`application/vnd.websnap.object.v1`, empty config), tagged by key:
+`objects/<xx>/<hex>` as `o-<hex>`, `manifests/<hex>` as `m-<hex>`,
+`snapshots/<hex>.snap.json` as `s-<hex>`, `refs/<name>.snap.json` as
+`r-<name>` (names of at most 126 characters) and `roots/<n>.root.json` as
+`root-<n>`. Readers check each layer against its SHA-256 digest and size.
+A missing tag is a missing key.
+
 ## Peers
 
 A receiver that holds a snapshot may serve the content-addressed keys of

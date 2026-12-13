@@ -51,6 +51,9 @@ First release.
 - `.snap.delta` bundles carry the manifest as a delta against a base
   manifest when that is smaller (57,878 bytes instead of 1,531,093 for a
   one-file change to a 24,782-file release).
+- OCI registries as buckets (`oci://registry/repository`), with anonymous,
+  basic and bearer-token authentication; tested against the distribution
+  registry 2.8.
 - `websnap share` serves a store's content to other machines, and `--peer`
   on `pull` and `sync` fetches content-addressed objects from them before
   the bucket, verifying everything they return.

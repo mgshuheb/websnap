@@ -99,6 +99,11 @@ peer as untrusted input. In particular:
   must use `https://` unless `--allow-http` is given. Everything read from a
   bucket is verified like any other untrusted input, and the trust policy is
   applied to the descriptor before the manifest or any object is fetched.
+  OCI registry credentials (`WEBSNAP_OCI_*`) are sent only to the registry
+  and to a token realm that uses `https://`; never to a host a blob
+  download redirects to. Plain HTTP to a registry is allowed only on
+  loopback with `--allow-http`. Each layer is checked against its SHA-256
+  digest before use.
 - **Kubernetes.** The Helm chart requires releases to be signed by a listed
   key unless told otherwise, and refuses to render without one. Its pods run
   as non-root users with read-only root filesystems, no capabilities, the
