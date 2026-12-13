@@ -19,6 +19,8 @@ Gem::Specification.new do |s|
     "rubygems_mfa_required" => "true"
   }
   s.required_ruby_version = ">= 3.1"
-  s.files = Dir["lib/**/*.rb"] + ["README.md", "LICENSE"]
+  s.files = Dir["lib/**/*.{rb,rake}"] + Dir["exe/*"] + ["README.md", "LICENSE"]
+  s.bindir = "exe"
+  s.executables = ["websnap-rails"]
   s.require_paths = ["lib"]
 end

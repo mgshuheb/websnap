@@ -1,0 +1,107 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# websnap-rails pack [DIR]   snapshot a built Rails application
+# websnap-rails hooks        print the hooks file for a server
+
+require "optparse"
+require "websnap"
+require "websnap/rails"
+
+def fail!(message)
+  warn "websnap-rails: #{message}"
+  exit 2
+end
+
+command = ARGV.shift
+case command
+when "pack"
+  o = { vendor: true, activate: false, json: false }
+  parser = OptionParser.new do |p|
+    p.banner = "Usage: websnap-rails pack [DIR] [options]\n\n" \
+               "Snapshots a Rails application after its build (bundle install with deployment\n" \
+               "settings, assets:precompile). Runs none of the application's code.\n\n"
+    p.on("--name NAME", "Tag the snapshot with this name") { |v| o[:name] = v }
+    p.on("--sign KEY", "Sign the snapshot with this secret key") { |v| o[:signing_key] = v }
+    p.on("--no-vendor", "Leave vendor/bundle out; the server installs gems") { o[:vendor] = false }
+    p.on("--exclude GLOB", "Also exclude these paths (repeatable)") { |v| (o[:exclude] ||= []) << v }
+    p.on("--push DEST", "Then push to a release root or bucket") { |v| o[:push] = v }
+    p.on("--activate", "With --push, activate the release") { o[:activate] = true }
+    p.on("--store DIR", "The local content store") { |v| o[:store] = v }
+    p.on("--binary PATH", "The websnap executable") { |v| o[:binary] = v }
+    p.on("--json", "Print the result as JSON") { o[:json] = true }
+  end
+  begin
+    parser.parse!
+  rescue OptionParser::ParseError => e
+    fail!(e.message)
+  end
+  fail!("too many arguments") if ARGV.size > 1
+  fail!("--activate needs --push") if o[:activate] && !o[:push]
+  client = Websnap::Client.new(binary: o[:binary] || "websnap", store: o[:store], log: ->(l) { warn l })
+  begin
+    r = Websnap::Rails.pack(ARGV.first || ".", client: client, vendor: o[:vendor], exclude: o[:exclude] || [],
+                            **o.slice(:name, :signing_key))
+    pushed = o[:push] && client.push(r[:snapshot], o[:push], activate: o[:activate])
+  rescue Websnap::Error => e
+    warn "websnap-rails: #{e.message}"
+    exit e.exit_code || 1
+  rescue Websnap::LaunchError => e
+    fail!(e.message)
+  end
+  r[:warnings].each { |w| warn "warning: #{w}" }
+  if o[:json]
+    puts JSON.generate(pushed ? r.merge(push: pushed) : r)
+  else
+    puts format("%-10s %s", "Snapshot", r[:snapshot])
+    puts format("%-10s %s", "Rails", r[:runtime]["rails"] || "unknown")
+    puts format("%-10s %s", "Ruby", r[:runtime]["ruby"] || "unknown")
+    puts format("%-10s %s", "Gems", r[:runtime]["install"] ? "installed on the server" : "vendored for #{r[:runtime]["platform"]}")
+    puts format("%-10s %s", "Start", r[:runtime]["start"])
+    puts format("%-10s %d files", "Packed", r[:files])
+    if pushed
+      puts format("%-10s %s (%d bytes sent%s)", "Pushed", o[:push], pushed[:payload_bytes],
+                  pushed[:activated] ? ", activated" : "")
+    end
+  end
+when "hooks"
+  o = { shared_dirs: Websnap::Rails::SHARED_DIRS.dup, shared_files: Websnap::Rails::SHARED_FILES.dup }
+  dirs = files = nil
+  parser = OptionParser.new do |p|
+    p.banner = "Usage: websnap-rails hooks [options] > /etc/websnap/shop.hooks.toml\n\n" \
+               "Prints the hooks file for a release root running a Rails application.\n" \
+               "Pass it to websnap serve, sync or rollback with --hooks.\n\n"
+    p.on("--shared-dir PATH", "Link this directory from shared/ (repeatable; " \
+                              "default: #{Websnap::Rails::SHARED_DIRS.join(", ")})") { |v| (dirs ||= []) << v }
+    p.on("--shared-file PATH", "Link this file from shared/ (repeatable; " \
+                               "default: #{Websnap::Rails::SHARED_FILES.join(", ")})") { |v| (files ||= []) << v }
+    p.on("--bundle-install", "Install gems in each release (snapshots packed with --no-vendor)") do
+      o[:bundle_install] = true
+    end
+    p.on("--no-migrate", "Do not run bin/rails db:migrate before the switch") { o[:migrate] = false }
+    p.on("--rails-env ENV", "RAILS_ENV for those commands (production)") { |v| o[:rails_env] = v }
+    p.on("--restart COMMAND", "Shell command run in current/ after the switch") { |v| o[:restart] = v }
+    p.on("--health-url URL", "URL that must answer after the switch") { |v| o[:health_url] = v }
+  end
+  begin
+    parser.parse!
+  rescue OptionParser::ParseError => e
+    fail!(e.message)
+  end
+  fail!("unexpected argument #{ARGV.first}") unless ARGV.empty?
+  o[:shared_dirs] = dirs if dirs
+  o[:shared_files] = files if files
+  begin
+    print Websnap::Rails.hooks(**o)
+  rescue ArgumentError => e
+    fail!(e.message)
+  end
+when "-h", "--help", nil
+  puts "Usage: websnap-rails pack [DIR] [options]\n       websnap-rails hooks [options]\n\n" \
+       "Run a command with --help for its options."
+  exit(command ? 0 : 2)
+when "-v", "--version"
+  puts Websnap::VERSION
+else
+  fail!("unknown command #{command}; expected pack or hooks")
+end

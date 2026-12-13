@@ -80,8 +80,10 @@ module Websnap
     # signing_key:: a secret key file to sign the snapshot with
     # output:, descriptor:: also write a portable .snap bundle or the
     #                       .snap.json reference descriptor
+    # runtime:: a Hash of informational runtime requirements recorded in
+    #           the descriptor, such as { "ruby" => "3.3" }
     def pack(dir, **o)
-      check(o, %i[name exclude include default_excludes signing_key output descriptor])
+      check(o, %i[name exclude include default_excludes signing_key output descriptor runtime])
       a = ["pack"]
       opt(a, "--name", o[:name])
       list(a, "--exclude", o[:exclude])
@@ -90,6 +92,7 @@ module Websnap
       opt(a, "--sign", o[:signing_key])
       opt(a, "--output", o[:output])
       opt(a, "--descriptor", o[:descriptor])
+      (o[:runtime] || {}).each { |k, v| a.push("--runtime", "#{k}=#{v}") }
       run(a, [dir], **o)
     end
 
