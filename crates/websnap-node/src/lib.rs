@@ -1,20 +1,14 @@
-//! Node.js bindings. Every operation runs on the libuv thread pool and
-//! resolves to a plain object; errors carry a stable `code`
+//! Node.js bindings over `websnap-ops`. Every operation runs on the libuv
+//! thread pool and resolves to a plain object with camelCase keys; errors carry a stable `code`
 //! (`WEBSNAP_INTEGRITY`, `WEBSNAP_NOT_FOUND`, ...) added by the JavaScript
 //! wrapper from the `[websnap:<kind>]` message prefix.
-
-use std::path::{Path, PathBuf};
 
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use websnap_core::control::{Control, Progress};
-use websnap_core::deploy::ReleaseRoot;
-use websnap_core::sign::{SecretKey, TrustPolicy};
-use websnap_core::store::{Access, GcOptions, StoreOptions};
-use websnap_core::sync::ReceiveOptions;
-use websnap_core::{Error, PackOptions, RestoreOptions, Store, bundle, diff, remote};
+use websnap_ops::Options;
 
 type Job = Box<dyn FnOnce() -> websnap_core::Result<Value> + Send>;
 
@@ -132,69 +126,41 @@ fn control(progress: Option<ProgressFn>, token: Option<&CancelToken>) -> Control
     c
 }
 
-/// Options shared by every call.
-struct Opts(Map<String, Value>, Control);
-
-impl Opts {
-    fn new(v: Option<Value>, control: Control) -> websnap_core::Result<Opts> {
-        match v {
-            None | Some(Value::Null) => Ok(Opts(Map::new(), control)),
-            Some(Value::Object(m)) => Ok(Opts(m, control)),
-            Some(_) => Err(Error::InvalidArgument("options must be an object".into())),
-        }
-    }
-    fn str(&self, k: &str) -> websnap_core::Result<Option<String>> {
-        match self.0.get(k) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.clone())),
-            Some(_) => Err(Error::InvalidArgument(format!("option `{k}` must be a string"))),
-        }
-    }
-    fn bool(&self, k: &str, default: bool) -> websnap_core::Result<bool> {
-        match self.0.get(k) {
-            None | Some(Value::Null) => Ok(default),
-            Some(Value::Bool(b)) => Ok(*b),
-            Some(_) => Err(Error::InvalidArgument(format!("option `{k}` must be a boolean"))),
-        }
-    }
-    fn u64(&self, k: &str) -> websnap_core::Result<Option<u64>> {
-        match self.0.get(k) {
-            None | Some(Value::Null) => Ok(None),
-            Some(v) => v
-                .as_u64()
-                .map(Some)
-                .ok_or_else(|| Error::InvalidArgument(format!("option `{k}` must be a non-negative integer"))),
-        }
-    }
-    fn strs(&self, k: &str) -> websnap_core::Result<Vec<String>> {
-        match self.0.get(k) {
-            None | Some(Value::Null) => Ok(Vec::new()),
-            Some(Value::String(s)) => Ok(vec![s.clone()]),
-            Some(Value::Array(a)) => a
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| Error::InvalidArgument(format!("option `{k}` must contain strings")))
+/// Converts the top-level camelCase option names JavaScript uses to the
+/// snake_case names `websnap-ops` reads. Nested values, such as `runtime`
+/// maps, are left alone.
+fn options(v: Option<Value>, control: Control) -> websnap_core::Result<Options> {
+    let v = match v {
+        Some(Value::Object(m)) => Some(Value::Object(
+            m.into_iter()
+                .map(|(k, v)| {
+                    let mut out = String::with_capacity(k.len() + 4);
+                    for c in k.chars() {
+                        if c.is_ascii_uppercase() {
+                            out.push('_');
+                            out.push(c.to_ascii_lowercase());
+                        } else {
+                            out.push(c);
+                        }
+                    }
+                    (out, v)
                 })
                 .collect(),
-            Some(_) => Err(Error::InvalidArgument(format!("option `{k}` must be a string array"))),
-        }
-    }
-    fn store_options(&self) -> websnap_core::Result<StoreOptions> {
-        Ok(StoreOptions { durable: self.bool("fsync", true)?, control: self.1.clone(), ..Default::default() })
-    }
-    fn store(&self, access: Access) -> websnap_core::Result<Store> {
-        let dir = self.str("store")?.map(PathBuf::from).unwrap_or_else(remote::default_store_dir);
-        Store::open_with(dir, access, self.store_options()?)
-    }
-    fn trust(&self) -> websnap_core::Result<TrustPolicy> {
-        TrustPolicy::from_specs(&self.strs("trustedKeys")?, self.bool("requireSignature", false)?)
-    }
+        )),
+        v => v,
+    };
+    Options::new(v, control)
 }
 
-fn to_value<T: serde::Serialize>(v: &T) -> Value {
-    serde_json::to_value(v).unwrap_or(Value::Null)
+/// Runs `f` on the thread pool with the call's options and control.
+fn run(
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+    f: impl FnOnce(&Options) -> websnap_core::Result<Value> + Send + 'static,
+) -> AsyncTask<Work> {
+    let control = control(progress, cancel);
+    spawn(move || f(&self::options(options, control)?))
 }
 
 /// Creates a snapshot of `dir`.
@@ -205,46 +171,7 @@ pub fn pack(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let opts = PackOptions {
-            exclude: o.strs("exclude")?,
-            include: o.strs("include")?,
-            default_excludes: o.bool("defaultExcludes", true)?,
-            ..Default::default()
-        };
-        let (manifest, report) = websnap_core::create_snapshot(&store, Path::new(&dir), &opts)?;
-        let snapshot = manifest.snapshot_id();
-        if let Some(rt) = o.0.get("runtime").filter(|v| !v.is_null()) {
-            let runtime: std::collections::BTreeMap<String, String> = serde_json::from_value(rt.clone())
-                .map_err(|_| Error::InvalidArgument("option `runtime` must map names to strings".into()))?;
-            let mut d = store.get_descriptor(&snapshot)?;
-            d.runtime = runtime;
-            store.put_descriptor(&d)?;
-        }
-        if let Some(key) = o.str("signingKey")? {
-            let key = SecretKey::load(Path::new(&key))?;
-            let mut d = store.get_descriptor(&snapshot)?;
-            let sig = key.sign(&snapshot);
-            if !d.signatures.contains(&sig) {
-                d.signatures.push(sig);
-            }
-            store.put_descriptor(&d)?;
-        }
-        if let Some(name) = o.str("name")? {
-            store.set_ref(&name, &snapshot)?;
-        }
-        if let Some(path) = o.str("output")? {
-            bundle::export(&store, &snapshot, &[], Path::new(&path))?;
-        }
-        if let Some(path) = o.str("descriptor")? {
-            let d = store.get_descriptor(&snapshot)?;
-            std::fs::write(&path, d.to_json()).map_err(|e| Error::Io { op: "write", path: path.into(), source: e })?;
-        }
-        Ok(to_value(&report))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::pack(&dir, o))
 }
 
 /// Describes a retained snapshot.
@@ -255,15 +182,7 @@ pub fn inspect(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let id = store.resolve(&snapshot)?;
-        let d = store.get_descriptor(&id)?;
-        let m = store.get_manifest(&d.manifest)?;
-        Ok(json!({"descriptor": d, "stats": m.stats(), "profile": m.profile.to_string()}))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::inspect(&snapshot, o))
 }
 
 /// Verifies every object of a retained snapshot and applies the trust policy.
@@ -274,21 +193,7 @@ pub fn verify(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let id = store.resolve(&snapshot)?;
-        let d = store.get_descriptor(&id)?;
-        let m = store.get_manifest(&d.manifest)?;
-        let mut checked = 0u64;
-        for (blob, _) in m.unique_blobs() {
-            store.get_blob(&blob)?;
-            checked += 1;
-        }
-        let auth = o.trust()?.enforce(&d.snapshot, &d.signatures)?;
-        Ok(json!({"snapshot": d.snapshot, "objects_checked": checked, "integrity": "passed", "authenticity": auth}))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::verify(&snapshot, o))
 }
 
 /// Reconstructs a snapshot into `output`, atomically.
@@ -300,22 +205,7 @@ pub fn restore(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let id = store.resolve(&snapshot)?;
-        let d = store.get_descriptor(&id)?;
-        let auth = o.trust()?.enforce(&d.snapshot, &d.signatures)?;
-        let m = store.get_manifest(&d.manifest)?;
-        let opts = RestoreOptions { replace: o.bool("replace", false)?, reuse: None };
-        let r = websnap_core::restore(&store, &m, Path::new(&output), &opts)?;
-        store.record_history(&id, "restore")?;
-        let mut v = to_value(&r);
-        v["snapshot"] = to_value(&id);
-        v["authenticity"] = to_value(&auth);
-        Ok(v)
-    })
+    run(options, progress, cancel, move |o| websnap_ops::restore(&snapshot, &output, o))
 }
 
 /// Compares two retained snapshots.
@@ -327,16 +217,7 @@ pub fn diff(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let load = |s: &str| -> websnap_core::Result<_> {
-            let d = store.get_descriptor(&store.resolve(s)?)?;
-            store.get_manifest(&d.manifest)
-        };
-        Ok(to_value(&diff::compare(&load(&old)?, &load(&new)?)))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::diff(&old, &new, o))
 }
 
 /// Writes a portable `.snap` bundle, or an incremental `.snap.delta` bundle
@@ -349,14 +230,7 @@ pub fn export_bundle(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let id = store.resolve(&snapshot)?;
-        let bases = o.strs("bases")?.iter().map(|b| store.resolve(b)).collect::<websnap_core::Result<Vec<_>>>()?;
-        Ok(to_value(&bundle::export(&store, &id, &bases, Path::new(&output))?))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::export_bundle(&snapshot, &output, o))
 }
 
 /// Imports a `.snap` or `.snap.delta` bundle, verifying every object.
@@ -367,19 +241,11 @@ pub fn import_bundle(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let reader = bundle::BundleReader::open(Path::new(&file), store.limits())?;
-        let d = &reader.index.descriptor;
-        o.trust()?.enforce(&d.snapshot, &d.signatures)?;
-        Ok(to_value(&reader.import(&store)?))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::import_bundle(&file, o))
 }
 
 /// Sends a snapshot to a release root (a local directory or
-/// `ssh://host/path`), transferring only missing content.
+/// `ssh://host/path`) or a bucket, transferring only missing content.
 #[napi(ts_return_type = "Promise<TransferResult>")]
 pub fn push(
     snapshot: String,
@@ -388,28 +254,11 @@ pub fn push(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let id = store.resolve(&snapshot)?;
-        let mut send = remote::send_options(&store, &snapshot, &id, o.bool("activate", false)?);
-        if let Some(name) = o.str("name")? {
-            send.name = Some(name);
-        }
-        let sopts = o.store_options()?;
-        let retry = o.bool("retry", true)?;
-        let r = if retry {
-            remote::with_retries(|_, _, _| {}, || remote::push_to(&store, &id, &destination, &send, &sopts))?
-        } else {
-            remote::push_to(&store, &id, &destination, &send, &sopts)?
-        };
-        Ok(to_value(&r))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::push(&snapshot, &destination, o))
 }
 
-/// Fetches a snapshot from a release root (local or `ssh://`) or a published
-/// bundle (`https://.../app.snap`) into the store.
+/// Fetches a snapshot into the store from a release root (local or
+/// `ssh://`), a bucket, a descriptor URL or a published bundle.
 #[napi(ts_return_type = "Promise<TransferResult>")]
 pub fn pull(
     source: String,
@@ -418,34 +267,21 @@ pub fn pull(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let policy = o.trust()?;
-        if source.starts_with("https://") || source.starts_with("http://") {
-            let http = websnap_core::http::HttpOptions::from_env(o.bool("allowHttp", false)?);
-            let r = remote::with_retries(
-                |_, _, _| {},
-                || {
-                    remote::pull_http(&store, &source, snapshot.as_deref(), &http, |d| {
-                        policy.enforce(&d.snapshot, &d.signatures).map(|_| ())
-                    })
-                },
-            )?;
-            return Ok(to_value(&r));
-        }
-        let spec =
-            snapshot.ok_or_else(|| Error::InvalidArgument("pulling from a release root needs a snapshot".into()))?;
-        let recv = ReceiveOptions {
-            trusted_keys: policy.trusted.clone(),
-            require_signature: policy.require_signature,
-            ..Default::default()
-        };
-        let sopts = o.store_options()?;
-        let r = remote::with_retries(|_, _, _| {}, || remote::pull_from(&store, &source, &spec, &recv, &sopts))?;
-        Ok(to_value(&r))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::pull(&source, snapshot.as_deref(), o))
+}
+
+/// Brings a release root to the snapshot a bucket reference or descriptor
+/// URL names, fetching only what it lacks.
+#[napi(ts_return_type = "Promise<SyncResult>")]
+pub fn sync(
+    source: String,
+    snapshot: Option<String>,
+    root: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    run(options, progress, cancel, move |o| websnap_ops::sync(&source, snapshot.as_deref(), &root, o))
 }
 
 /// Makes a retained snapshot (default: the previously active one) the
@@ -458,22 +294,7 @@ pub fn rollback(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let mut rr = ReleaseRoot::new(&root);
-        if let Some(keep) = o.u64("keepReleases")? {
-            rr = rr.with_keep_releases(keep as usize);
-        }
-        let store = rr.open_store(Access::Shared, o.store_options()?)?;
-        let id = match snapshot {
-            Some(s) => store.resolve(&s)?,
-            None => {
-                rr.previous(&store)?.ok_or_else(|| Error::SnapshotNotFound("no previously activated release".into()))?
-            }
-        };
-        Ok(to_value(&rr.activate(&store, &id, false)?))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::rollback(&root, snapshot.as_deref(), o))
 }
 
 /// Names a retained snapshot.
@@ -485,46 +306,45 @@ pub fn tag(
     progress: Option<ProgressFn>,
     cancel: Option<&CancelToken>,
 ) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let id = store.resolve(&snapshot)?;
-        if !store.has_snapshot(&id) {
-            return Err(Error::SnapshotNotFound(snapshot));
-        }
-        store.set_ref(&name, &id)?;
-        Ok(json!({"name": name, "snapshot": id}))
-    })
+    run(options, progress, cancel, move |o| websnap_ops::tag(&name, &snapshot, o))
 }
 
 /// Lists snapshot history and references.
 #[napi(ts_return_type = "Promise<HistoryResult>")]
 pub fn history(options: Option<Value>, progress: Option<ProgressFn>, cancel: Option<&CancelToken>) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Shared)?;
-        let refs: Vec<Value> = store.list_refs()?.into_iter().map(|(n, i)| json!({"name": n, "snapshot": i})).collect();
-        Ok(json!({"history": store.history()?, "refs": refs}))
-    })
+    run(options, progress, cancel, websnap_ops::history)
 }
 
 /// Removes content no retained snapshot references.
 #[napi(ts_return_type = "Promise<GcResult>")]
 pub fn gc(options: Option<Value>, progress: Option<ProgressFn>, cancel: Option<&CancelToken>) -> AsyncTask<Work> {
-    let control = control(progress, cancel);
-    spawn(move || {
-        let o = Opts::new(options, control)?;
-        let store = o.store(Access::Exclusive)?;
-        let r = store
-            .gc(GcOptions { dry_run: o.bool("dryRun", false)?, keep_last: o.u64("keepLast")?.map(|n| n as usize) })?;
-        Ok(to_value(&r))
-    })
+    run(options, progress, cancel, websnap_ops::gc)
+}
+
+/// Generates an Ed25519 signing key file, readable only by its owner.
+#[napi(js_name = "generateKey", ts_return_type = "Promise<KeyResult>")]
+pub fn generate_key(
+    output: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    run(options, progress, cancel, move |_| websnap_ops::generate_key(&output))
+}
+
+/// The public key of a signing key file.
+#[napi(js_name = "publicKey", ts_return_type = "Promise<KeyResult>")]
+pub fn public_key(
+    key: String,
+    options: Option<Value>,
+    progress: Option<ProgressFn>,
+    cancel: Option<&CancelToken>,
+) -> AsyncTask<Work> {
+    run(options, progress, cancel, move |_| websnap_ops::public_key(&key))
 }
 
 /// The library version.
 #[napi]
 pub fn version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    websnap_ops::version().to_string()
 }

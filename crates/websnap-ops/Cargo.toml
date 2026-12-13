@@ -1,0 +1,15 @@
+[package]
+name = "websnap-ops"
+description = "WebSnap operations with JSON options and results, shared by the language bindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+websnap-core = { path = "../websnap-core" }
+serde = "1"
+serde_json = "1"
+

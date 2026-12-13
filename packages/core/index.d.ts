@@ -151,6 +151,8 @@ export interface PushOptions extends StoreOptions {
   name?: string
   /** Retry transient transport failures, resuming the transfer (default `true`). */
   retry?: boolean
+  /** Permit a plain `http://` object storage endpoint. Local development only. */
+  allowHttp?: boolean
 }
 
 export interface PullOptions extends StoreOptions, TrustOptions {
@@ -172,6 +174,35 @@ export interface TransferResult {
   /** With activation, the release that was current before it (equal to `snapshot` when nothing changed). */
   previous: Id | null
   elapsedMs: number
+}
+
+export interface SyncOptions extends StoreOptions, TrustOptions {
+  /** Release directories to keep, the current one included. Default 3. */
+  keepReleases?: number
+  /** Report whether the release root would change, reading only the descriptor. */
+  dryRun?: boolean
+  /** Permit plain `http://` endpoints. Default `false`. */
+  allowHttp?: boolean
+  /** Retry transient transport failures (default `true`). */
+  retry?: boolean
+}
+
+export interface SyncResult {
+  /** The snapshot the reference names. */
+  snapshot: Id
+  /** Whether the release root changed (or, with `dryRun`, would change). */
+  changed: boolean
+  /** The transfer, when content was fetched. Absent with `dryRun`. */
+  fetched?: TransferResult | null
+  /** The activation, when the release changed. Absent with `dryRun`. */
+  activated?: ActivateResult | null
+  dryRun?: true
+}
+
+export interface KeyResult {
+  /** `ed25519:<hex>`, to list in `trustedKeys`. */
+  publicKey: string
+  secretKeyFile?: string
 }
 
 export interface ActivateResult {
@@ -244,10 +275,12 @@ export declare function diff(oldSnapshot: string, newSnapshot: string, options?:
 export declare function exportBundle(snapshot: string, output: string, options?: ExportOptions): Promise<ExportResult>
 /** Imports a `.snap` or `.snap.delta` bundle, verifying every object. */
 export declare function importBundle(file: string, options?: StoreOptions & TrustOptions): Promise<ImportResult>
-/** Sends a snapshot to a release root: a local directory or `ssh://host/path`. */
+/** Sends a snapshot to a release root (a local directory or `ssh://host/path`) or a bucket (`s3://`, `gs://`, `azure://`). */
 export declare function push(snapshot: string, destination: string, options?: PushOptions): Promise<TransferResult>
-/** Fetches a snapshot from a release root, or a published bundle at an `https://` URL. */
+/** Fetches a snapshot from a release root, a bucket (`s3://`, `gs://`, `azure://` with a reference name), a descriptor URL (`https://.../refs/NAME.snap.json`) or a published bundle (`https://.../app.snap`). */
 export declare function pull(source: string, snapshot?: string | null, options?: PullOptions): Promise<TransferResult>
+/** Brings the release root `root` to the snapshot a bucket reference (or descriptor URL) names, fetching only what it lacks and activating it atomically. */
+export declare function sync(source: string, snapshot: string | null | undefined, root: string, options?: SyncOptions): Promise<SyncResult>
 /** Activates a retained release of a local release root; by default the previous one. */
 export declare function rollback(root: string, snapshot?: string | null, options?: RollbackOptions): Promise<ActivateResult>
 /** Names a retained snapshot. */
@@ -257,6 +290,10 @@ export declare function history(options?: StoreOptions): Promise<HistoryResult>
 /** Removes content that no retained snapshot references. */
 export declare function gc(options?: GcOptions): Promise<GcResult>
 /** Library version. */
+/** Generates an Ed25519 signing key, written to `output` readable only by its owner. Refuses to overwrite a file. */
+export declare function generateKey(output: string): Promise<KeyResult>
+/** The public key of a signing key file. */
+export declare function publicKey(key: string): Promise<KeyResult>
 export declare function version(): string
 
 /** What an adapter reports about a finished build. */

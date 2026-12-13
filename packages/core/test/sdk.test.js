@@ -160,3 +160,31 @@ test('progress is reported and AbortSignal cancels', async () => {
     assert.equal(fs.existsSync(path.join(root, 'out2')), false)
   }
 })
+
+test('signing keys: generate, sign at pack time, require the signature', async () => {
+  const root = tmp()
+  const store = path.join(root, 'store')
+  const src = path.join(root, 'src')
+  app(src)
+  const keyFile = path.join(root, 'release.key')
+  const k = await ws.generateKey(keyFile)
+  assert.match(k.publicKey, /^ed25519:[0-9a-f]{64}$/)
+  assert.equal((await ws.publicKey(keyFile)).publicKey, k.publicKey)
+  await assert.rejects(ws.generateKey(keyFile), { code: 'WEBSNAP_IO' }, 'an existing key is never overwritten')
+
+  const p = await ws.pack(src, { store, signingKey: keyFile })
+  const v = await ws.verify(p.snapshot, { store, trustedKeys: [k.publicKey], requireSignature: true })
+  assert.deepEqual(v.authenticity, { trusted: { key: k.publicKey } })
+  const other = await ws.generateKey(path.join(root, 'other.key'))
+  await assert.rejects(ws.verify(p.snapshot, { store, trustedKeys: [other.publicKey], requireSignature: true }), {
+    code: 'WEBSNAP_AUTHENTICATION',
+  })
+})
+
+test('sync follows buckets and descriptor URLs only', async () => {
+  const root = tmp()
+  await assert.rejects(ws.sync(path.join(root, 'elsewhere'), 'production', path.join(root, 'site')), {
+    code: 'WEBSNAP_INVALID_INPUT',
+  })
+  await assert.rejects(ws.sync('s3://releases/shop', null, path.join(root, 'site')), { code: 'WEBSNAP_INVALID_INPUT' })
+})

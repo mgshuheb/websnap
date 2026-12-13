@@ -1592,6 +1592,15 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "serde_json",
+ "websnap-core",
+ "websnap-ops",
+]
+
+[[package]]
+name = "websnap-ops"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "websnap-core",

@@ -1,0 +1,394 @@
+//! WebSnap operations for the language bindings. Every operation takes its
+//! positional arguments plus an [`Options`] map with snake_case keys and
+//! returns a JSON value with snake_case keys, so the Node.js and Python
+//! bindings stay thin and behave the same as the CLI.
+//!
+//! Options common to every operation:
+//! - `store`: content store directory (default: the user cache directory).
+//! - `fsync`: durable writes (default true).
+//! - `trusted_keys`, `require_signature`: trust policy for operations that
+//!   accept content.
+//! - `allow_http`: permit `http://` endpoints (local development only).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+use websnap_core::control::Control;
+use websnap_core::deploy::ReleaseRoot;
+use websnap_core::descriptor::Descriptor;
+use websnap_core::http::HttpOptions;
+use websnap_core::sign::{SecretKey, TrustPolicy};
+use websnap_core::store::{Access, GcOptions, StoreOptions};
+use websnap_core::sync::ReceiveOptions;
+use websnap_core::{Error, ObjectId, PackOptions, RestoreOptions, Result, Store, bucket, bundle, diff, remote};
+
+/// Options for one call, with the control that carries its cancellation and
+/// progress.
+pub struct Options {
+    map: Map<String, Value>,
+    control: Control,
+}
+
+impl Options {
+    /// `value` must be an object or null.
+    pub fn new(value: Option<Value>, control: Control) -> Result<Options> {
+        match value {
+            None | Some(Value::Null) => Ok(Options { map: Map::new(), control }),
+            Some(Value::Object(map)) => Ok(Options { map, control }),
+            Some(_) => Err(Error::InvalidArgument("options must be an object".into())),
+        }
+    }
+
+    fn get(&self, k: &str) -> Option<&Value> {
+        self.map.get(k).filter(|v| !v.is_null())
+    }
+    fn str(&self, k: &str) -> Result<Option<String>> {
+        match self.get(k) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(Error::InvalidArgument(format!("option `{k}` must be a string"))),
+        }
+    }
+    fn bool(&self, k: &str, default: bool) -> Result<bool> {
+        match self.get(k) {
+            None => Ok(default),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(Error::InvalidArgument(format!("option `{k}` must be a boolean"))),
+        }
+    }
+    fn u64(&self, k: &str) -> Result<Option<u64>> {
+        match self.get(k) {
+            None => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| Error::InvalidArgument(format!("option `{k}` must be a non-negative integer"))),
+        }
+    }
+    fn strs(&self, k: &str) -> Result<Vec<String>> {
+        match self.get(k) {
+            None => Ok(Vec::new()),
+            Some(Value::String(s)) => Ok(vec![s.clone()]),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| Error::InvalidArgument(format!("option `{k}` must contain strings")))
+                })
+                .collect(),
+            Some(_) => Err(Error::InvalidArgument(format!("option `{k}` must be a list of strings"))),
+        }
+    }
+    fn store_options(&self) -> Result<StoreOptions> {
+        Ok(StoreOptions {
+            durable: self.bool("fsync", true)?,
+            wait: true,
+            control: self.control.clone(),
+            ..Default::default()
+        })
+    }
+    fn store(&self, access: Access) -> Result<Store> {
+        let dir = self.str("store")?.map(PathBuf::from).unwrap_or_else(remote::default_store_dir);
+        Store::open_with(dir, access, self.store_options()?)
+    }
+    fn trust(&self) -> Result<TrustPolicy> {
+        TrustPolicy::from_specs(&self.strs("trusted_keys")?, self.bool("require_signature", false)?)
+    }
+    fn http(&self) -> Result<HttpOptions> {
+        Ok(HttpOptions::from_env(self.bool("allow_http", false)?))
+    }
+    fn retry<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+        if self.bool("retry", true)? { remote::with_retries(|_, _, _| {}, f) } else { f() }
+    }
+}
+
+fn to_value<T: serde::Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+    let path = path.to_path_buf();
+    move |source| Error::Io { op, path, source }
+}
+
+/// Creates a snapshot of `dir`. Options: `exclude`, `include`,
+/// `default_excludes`, `name`, `signing_key`, `runtime`, `output` (write a
+/// `.snap` bundle), `descriptor` (write the descriptor JSON).
+pub fn pack(dir: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let opts = PackOptions {
+        exclude: o.strs("exclude")?,
+        include: o.strs("include")?,
+        default_excludes: o.bool("default_excludes", true)?,
+        ..Default::default()
+    };
+    let runtime: Option<BTreeMap<String, String>> = o
+        .get("runtime")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|_| Error::InvalidArgument("option `runtime` must map names to strings".into()))?;
+    let (manifest, report) = websnap_core::create_snapshot(&store, Path::new(dir), &opts)?;
+    let snapshot = manifest.snapshot_id();
+    if let Some(runtime) = runtime {
+        let mut d = store.get_descriptor(&snapshot)?;
+        d.runtime = runtime;
+        store.put_descriptor(&d)?;
+    }
+    if let Some(key) = o.str("signing_key")? {
+        let key = SecretKey::load(Path::new(&key))?;
+        let mut d = store.get_descriptor(&snapshot)?;
+        let sig = key.sign(&snapshot);
+        if !d.signatures.contains(&sig) {
+            d.signatures.push(sig);
+        }
+        store.put_descriptor(&d)?;
+    }
+    if let Some(name) = o.str("name")? {
+        store.set_ref(&name, &snapshot)?;
+    }
+    if let Some(path) = o.str("output")? {
+        bundle::export(&store, &snapshot, &[], Path::new(&path))?;
+    }
+    if let Some(path) = o.str("descriptor")? {
+        let d = store.get_descriptor(&snapshot)?;
+        std::fs::write(&path, d.to_json()).map_err(io("write", Path::new(&path)))?;
+    }
+    Ok(to_value(&report))
+}
+
+/// Describes a retained snapshot.
+pub fn inspect(snapshot: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let d = store.get_descriptor(&store.resolve(snapshot)?)?;
+    let m = store.get_manifest(&d.manifest)?;
+    Ok(json!({"descriptor": d, "stats": m.stats(), "profile": m.profile.to_string()}))
+}
+
+/// Verifies every object of a retained snapshot and applies the trust policy.
+pub fn verify(snapshot: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let d = store.get_descriptor(&store.resolve(snapshot)?)?;
+    let m = store.get_manifest(&d.manifest)?;
+    let mut checked = 0u64;
+    for (blob, _) in m.unique_blobs() {
+        store.get_blob(&blob)?;
+        checked += 1;
+    }
+    let auth = o.trust()?.enforce(&d.snapshot, &d.signatures)?;
+    Ok(json!({"snapshot": d.snapshot, "objects_checked": checked, "integrity": "passed", "authenticity": auth}))
+}
+
+/// Reconstructs a snapshot into `output`, atomically. Options: `replace`.
+pub fn restore(snapshot: &str, output: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let id = store.resolve(snapshot)?;
+    let d = store.get_descriptor(&id)?;
+    let auth = o.trust()?.enforce(&d.snapshot, &d.signatures)?;
+    let m = store.get_manifest(&d.manifest)?;
+    let opts = RestoreOptions { replace: o.bool("replace", false)?, reuse: None };
+    let r = websnap_core::restore(&store, &m, Path::new(output), &opts)?;
+    store.record_history(&id, "restore")?;
+    let mut v = to_value(&r);
+    v["snapshot"] = to_value(&id);
+    v["authenticity"] = to_value(&auth);
+    Ok(v)
+}
+
+/// Compares two retained snapshots.
+pub fn diff(old: &str, new: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let load = |s: &str| -> Result<_> {
+        let d = store.get_descriptor(&store.resolve(s)?)?;
+        store.get_manifest(&d.manifest)
+    };
+    Ok(to_value(&diff::compare(&load(old)?, &load(new)?)))
+}
+
+/// Writes a `.snap` bundle, or a `.snap.delta` bundle when `bases` names
+/// snapshots the consumer already has.
+pub fn export_bundle(snapshot: &str, output: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let id = store.resolve(snapshot)?;
+    let bases = o.strs("bases")?.iter().map(|b| store.resolve(b)).collect::<Result<Vec<_>>>()?;
+    Ok(to_value(&bundle::export(&store, &id, &bases, Path::new(output))?))
+}
+
+/// Imports a `.snap` or `.snap.delta` bundle, verifying every object.
+pub fn import_bundle(file: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let reader = bundle::BundleReader::open(Path::new(file), store.limits())?;
+    let d = &reader.index.descriptor;
+    o.trust()?.enforce(&d.snapshot, &d.signatures)?;
+    Ok(to_value(&reader.import(&store)?))
+}
+
+/// Sends a snapshot to a release root (directory or `ssh://host/path`) or a
+/// bucket (`s3://`, `gs://`, `azure://`), transferring only missing content.
+/// Options: `activate` (release roots), `name`, `retry`.
+pub fn push(snapshot: &str, destination: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let id = store.resolve(snapshot)?;
+    let activate = o.bool("activate", false)?;
+    let mut send = remote::send_options(&store, snapshot, &id, activate);
+    if let Some(name) = o.str("name")? {
+        send.name = Some(name);
+    }
+    if bucket::is_bucket(destination) {
+        if activate {
+            return Err(Error::InvalidArgument(
+                "buckets have no current release to activate; publish a reference with `name` and pull it".into(),
+            ));
+        }
+        let target = bucket::open(destination, &o.http()?)?;
+        return Ok(to_value(&o.retry(|| bucket::publish(&store, target.as_ref(), &id, send.name.as_deref()))?));
+    }
+    let sopts = o.store_options()?;
+    Ok(to_value(&o.retry(|| remote::push_to(&store, &id, destination, &send, &sopts))?))
+}
+
+/// Where a bucket-backed snapshot comes from: the bucket, the descriptor's
+/// key, an identity the snapshot must match, and the reference to record.
+type BucketSource = (Box<dyn bucket::Bucket>, String, Option<String>, Option<String>);
+
+fn bucket_source(source: &str, snapshot: Option<&str>, o: &Options, what: &str) -> Result<Option<BucketSource>> {
+    if bucket::is_bucket(source) {
+        let spec = snapshot.ok_or_else(|| {
+            Error::InvalidArgument(format!("{what} from a bucket needs a reference name or snapshot identity"))
+        })?;
+        let key = bucket::descriptor_key(spec)?;
+        let name = key.starts_with("refs/").then(|| spec.to_string());
+        Ok(Some((bucket::open(source, &o.http()?)?, key, None, name)))
+    } else if bucket::is_descriptor_url(source) {
+        let (b, key) = bucket::open_descriptor_url(source, &o.http()?)?;
+        let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json")).map(String::from);
+        Ok(Some((b, key, snapshot.map(String::from), name)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Fetches a snapshot into the store from a bucket, a descriptor URL
+/// (`https://.../refs/NAME.snap.json`), a published bundle
+/// (`https://.../app.snap`) or a release root (local or `ssh://`).
+pub fn pull(source: &str, snapshot: Option<&str>, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let policy = o.trust()?;
+    let check = |d: &Descriptor| policy.enforce(&d.snapshot, &d.signatures).map(|_| ());
+    if let Some((b, key, expected, name)) = bucket_source(source, snapshot, o, "pulling")? {
+        let r = o.retry(|| bucket::fetch(&store, b.as_ref(), &key, expected.as_deref(), name.as_deref(), check))?;
+        return Ok(to_value(&r));
+    }
+    if source.starts_with("https://") || source.starts_with("http://") {
+        let http = o.http()?;
+        return Ok(to_value(&o.retry(|| remote::pull_http(&store, source, snapshot, &http, check))?));
+    }
+    let spec = snapshot.ok_or_else(|| Error::InvalidArgument("pulling from a release root needs a snapshot".into()))?;
+    let recv = ReceiveOptions {
+        trusted_keys: policy.trusted.clone(),
+        require_signature: policy.require_signature,
+        ..Default::default()
+    };
+    let sopts = o.store_options()?;
+    Ok(to_value(&o.retry(|| remote::pull_from(&store, source, spec, &recv, &sopts))?))
+}
+
+/// Brings the release root `root` to the snapshot a bucket reference or
+/// descriptor URL names, fetching only missing objects, activating it
+/// atomically and collecting content no kept release needs. Options:
+/// `keep_releases` (default 3), `dry_run` (read only the descriptor).
+pub fn sync(source: &str, snapshot: Option<&str>, root: &str, o: &Options) -> Result<Value> {
+    let (b, key, expected, name) = bucket_source(source, snapshot, o, "syncing")?.ok_or_else(|| {
+        Error::InvalidArgument(
+            "sync follows a bucket (s3://, gs://, azure://) or a descriptor URL (https://.../refs/NAME.snap.json)"
+                .into(),
+        )
+    })?;
+    let policy = o.trust()?;
+    let check = |d: &Descriptor| policy.enforce(&d.snapshot, &d.signatures).map(|_| ());
+    let keep = o.u64("keep_releases")?.unwrap_or(3) as usize;
+    if keep == 0 {
+        return Err(Error::InvalidArgument("option `keep_releases` must be at least 1".into()));
+    }
+    let root = Path::new(root);
+    if o.bool("dry_run", false)? {
+        let rr = ReleaseRoot::new(root);
+        let u = o.retry(|| bucket::check_release(&rr, b.as_ref(), &key, expected.as_deref(), check))?;
+        return Ok(json!({"snapshot": u.snapshot, "changed": u.changed, "dry_run": true}));
+    }
+    std::fs::create_dir_all(root).map_err(io("create directory", root))?;
+    let rr = ReleaseRoot::new(root).with_keep_releases(keep);
+    let sopts = o.store_options()?;
+    let u = o.retry(|| {
+        let store = rr.open_store(Access::Shared, sopts.clone())?;
+        bucket::update_release(&rr, &store, b.as_ref(), &key, expected.as_deref(), name.as_deref(), check)
+    })?;
+    if u.changed {
+        let store = rr.open_store(Access::Exclusive, sopts.clone())?;
+        store.gc(GcOptions { dry_run: false, keep_last: Some(keep) })?;
+    }
+    Ok(to_value(&u))
+}
+
+/// Makes a retained snapshot (default: the previously active one) the
+/// current release of a local release root. Options: `keep_releases`.
+pub fn rollback(root: &str, snapshot: Option<&str>, o: &Options) -> Result<Value> {
+    let mut rr = ReleaseRoot::new(root);
+    if let Some(keep) = o.u64("keep_releases")? {
+        rr = rr.with_keep_releases(keep as usize);
+    }
+    let store = rr.open_store(Access::Shared, o.store_options()?)?;
+    let id: ObjectId = match snapshot {
+        Some(s) => store.resolve(s)?,
+        None => {
+            rr.previous(&store)?.ok_or_else(|| Error::SnapshotNotFound("no previously activated release".into()))?
+        }
+    };
+    Ok(to_value(&rr.activate(&store, &id, false)?))
+}
+
+/// Names a retained snapshot.
+pub fn tag(name: &str, snapshot: &str, o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let id = store.resolve(snapshot)?;
+    if !store.has_snapshot(&id) {
+        return Err(Error::SnapshotNotFound(snapshot.into()));
+    }
+    store.set_ref(name, &id)?;
+    Ok(json!({"name": name, "snapshot": id}))
+}
+
+/// Lists snapshot history and references.
+pub fn history(o: &Options) -> Result<Value> {
+    let store = o.store(Access::Shared)?;
+    let refs: Vec<Value> = store.list_refs()?.into_iter().map(|(n, i)| json!({"name": n, "snapshot": i})).collect();
+    Ok(json!({"history": store.history()?, "refs": refs}))
+}
+
+/// Removes content no retained snapshot references. Options: `dry_run`,
+/// `keep_last`.
+pub fn gc(o: &Options) -> Result<Value> {
+    let store = o.store(Access::Exclusive)?;
+    let r = store
+        .gc(GcOptions { dry_run: o.bool("dry_run", false)?, keep_last: o.u64("keep_last")?.map(|n| n as usize) })?;
+    Ok(to_value(&r))
+}
+
+/// Generates an Ed25519 signing key, written to `output` with owner-only
+/// permissions. Refuses to overwrite an existing file.
+pub fn generate_key(output: &str) -> Result<Value> {
+    let k = SecretKey::generate()?;
+    k.save(Path::new(output))?;
+    Ok(json!({"public_key": k.public().to_string(), "secret_key_file": output}))
+}
+
+/// The public key of the signing key in `key`.
+pub fn public_key(key: &str) -> Result<Value> {
+    Ok(json!({"public_key": SecretKey::load(Path::new(key))?.public().to_string()}))
+}
+
+/// The library version.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}

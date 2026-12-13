@@ -4,6 +4,7 @@ members = [
     "crates/websnap-core",
     "crates/websnap-cli",
     "crates/websnap-node",
+    "crates/websnap-ops",
     "benchmarks",
 ]
 

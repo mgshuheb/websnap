@@ -56,10 +56,13 @@ const ops = {
   importBundle: 1,
   push: 2,
   pull: 2,
+  sync: 3,
   rollback: 2,
   tag: 2,
   history: 0,
   gc: 0,
+  generateKey: 1,
+  publicKey: 1,
 }
 
 for (const [name, arity] of Object.entries(ops)) {

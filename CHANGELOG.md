@@ -80,6 +80,9 @@ First release.
   `websnap_push` and `websnap_rollback` modules, an `install` role that
   verifies release archives against `SHA256SUMS`, and a `follow` role that
   runs `websnap sync --every` as a hardened systemd service.
+- The Node.js SDK gains `sync`, `generateKey` and `publicKey`, and `push` and
+  `pull` accept buckets and descriptor URLs, matching the CLI. The SDKs share
+  one operations layer (`crates/websnap-ops`).
 - `websnap sync --dry-run` reports whether the release root would change,
   reading only the descriptor.
 - After a push with `--activate`, results report the release that was
