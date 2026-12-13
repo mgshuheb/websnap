@@ -147,7 +147,8 @@ pub(crate) fn decode_ids(body: &[u8], max: usize) -> Option<(ObjectId, Vec<Objec
     if body.len() < 32 || !body.len().is_multiple_of(32) || body.len() / 32 - 1 > max {
         return None;
     }
-    let mut it = body.chunks_exact(32).map(|c| ObjectId(c.try_into().expect("32 bytes")));
+    let (ids, _) = body.as_chunks::<32>();
+    let mut it = ids.iter().map(|c| ObjectId(*c));
     let snapshot = it.next()?;
     Some((snapshot, it.collect()))
 }

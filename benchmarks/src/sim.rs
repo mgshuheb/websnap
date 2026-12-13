@@ -1472,7 +1472,7 @@ impl<'a> Sim<'a> {
             }
             Ev::OutageStart => {
                 self.origin_up = false;
-                let ids: Vec<u32> = self.nodes[0].out.drain(..).collect();
+                let ids: Vec<u32> = std::mem::take(&mut self.nodes[0].out);
                 for id in ids {
                     self.abort(id, true);
                 }
