@@ -375,18 +375,63 @@ statement for another channel, an expired one, one for another platform or
 a newer receiver, and, once they have accepted a trusted statement for a
 channel, any older one (a rollback) or a reference without one. The highest
 accepted sequence per bucket and channel is kept in the store
-(`state/releases.json`). `--allow-downgrade` accepts an intended downgrade;
-`--require-release` refuses references without a trusted statement from the
-start, and update channels always require one. With `--expires`, publish
-again before it runs out: the same snapshot gets the next sequence number.
+(`state/releases.json`), or in `--state-dir` / `WEBSNAP_STATE_DIR` so that
+deleting a cache does not forget it. `--max-age 7d` refuses a statement
+issued more than a week ago, which bounds what a first-time receiver can be
+given; publish at least that often. `--allow-downgrade` accepts an intended
+downgrade; `--require-release` refuses references without a trusted
+statement from the start, and update channels always require one. With
+`--expires`, publish again before it runs out: the same snapshot gets the
+next sequence number. The publisher also remembers the last number it wrote
+to each reference, so reading a stale reference through a cache cannot make
+it reuse one.
 
-Publish from a machine that reads the bucket itself, not through a CDN
-cache: the next sequence number comes from the reference it reads.
+#### Thresholds and trust roots
 
-This guards against rollback, freeze and channel substitution with a single
-signing key. It is not The Update Framework: there are no separate roles,
-signature thresholds or delegations, and keys are rotated by changing the
-trusted keys.
+`--sign` can be repeated, and `websnap cosign` adds signatures to a
+reference's statement from other machines, so no single key can publish:
+
+```sh
+websnap push production s3://releases/shop --sign alice.key
+websnap cosign s3://releases/shop production --key bob.key
+websnap pull s3://releases/shop production \
+  --trusted-key alice.pub --trusted-key bob.pub --trusted-key carol.pub --threshold 2
+```
+
+A trust root names the keys instead, and lets them change without touching
+every receiver. It has a `root` role, whose keys sign root documents, and a
+`release` role, whose keys sign releases, each with a threshold:
+
+```sh
+websnap root init -o root.json --expires 365d \
+  --root-key r1.pub --root-key r2.pub --root-key r3.pub --root-threshold 2 \
+  --release-key alice.pub --release-key bob.pub --release-key carol.pub --release-threshold 2
+websnap root sign root.json --key r1.key --key r2.key
+websnap root publish root.json s3://releases/shop
+websnap sync s3://releases/shop production --root /srv/shop --trust-root root.json
+```
+
+Receivers pin `root.json` once. To rotate keys, or revoke a lost one, write
+the next version and have a threshold of the current root keys and of the
+new ones sign it:
+
+```sh
+websnap root rotate root.json -o root-2.json --release-key bob.pub --release-key carol.pub --release-key dave.pub
+websnap root sign root-2.json --key r1.key --key r3.key
+websnap root publish root-2.json s3://releases/shop
+```
+
+Receivers find `roots/2.root.json` in the bucket, check it against the root
+they trust, and from then on trust only its keys; a bucket that later hides
+it does not take them back. A root past its expiry is refused, so publish a
+new version before then; this also limits how long withholding a new root
+can keep a receiver on old keys. The format is in
+[spec/snapshot.md §8.2](spec/snapshot.md#82-trust-roots).
+
+This guards against rollback, freeze, channel substitution and a single
+stolen key. It borrows root rotation and thresholds from The Update
+Framework but is not TUF: there are no delegations and no separate snapshot
+or timestamp roles.
 
 Transfers make up to 16 requests at a time; `WEBSNAP_BUCKET_CONCURRENCY`
 (1 to 64) changes that, for example under a provider's rate limit.

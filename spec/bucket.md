@@ -21,8 +21,11 @@ empty). `<hex>` is the 64-digit lowercase hexadecimal form of an identity.
 | `manifests/<hex>` | a manifest (see Object encoding) | no |
 | `snapshots/<hex>.snap.json` | the snapshot's descriptor (`spec/snapshot.md`), with signatures | no¹ |
 | `refs/<name>.snap.json` | descriptor of the snapshot the reference names | yes |
+| `roots/<version>.root.json` | a trust root (`spec/snapshot.md` §8.2) | no² |
 
 ¹ A publisher may rewrite it to add signatures; its snapshot never changes.
+² Likewise, only to add signatures; a different root of the same version is
+never written.
 
 Reference names follow the store's rules: 1–128 characters of `[A-Za-z0-9._-]`,
 not starting with `.`.
@@ -46,7 +49,14 @@ A publisher uploads, in this order:
 2. the manifest,
 3. `snapshots/<hex>.snap.json`,
 4. `refs/<name>.snap.json`, when a reference is published, with a release
-   statement whose sequence follows the one it replaces.
+   statement whose sequence follows both the one it replaces and the last
+   one this publisher wrote to that reference.
+
+Co-signers of a release read the reference, verify the statement's
+signatures, add theirs and write it back. Buckets have no compare-and-swap:
+a publish racing a co-signature loses one of the writes, and co-signing is
+repeated. A trust root is uploaded under `roots/` before the first release
+that only its keys sign.
 
 Each step starts only after the previous one completed, so a reader that
 finds a descriptor finds everything it refers to. Uploads are idempotent:

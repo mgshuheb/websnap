@@ -221,8 +221,11 @@ optional. `platforms` lists `<os>-<arch>` names (lowercase ASCII letters,
 digits, `-` and `_`; `os` and `arch` as Rust's `std::env::consts`, for
 example `linux-x86_64`, `macos-aarch64`, `windows-x86_64`); empty means any,
 as does `any`. `min_receiver` is a `MAJOR.MINOR.PATCH` version.
-A publisher sets `sequence` to one more than the sequence of the statement
-the reference held, or 1.
+A publisher sets `sequence` to one more than the higher of the sequence of
+the statement the reference held and the last sequence it published to that
+channel itself (so a stale read cannot reuse a number), or 1. A statement
+MAY carry several signatures, one per key; co-signers add theirs to the
+statement unchanged.
 
 Each signature is Ed25519 over
 
@@ -238,18 +241,68 @@ the UTF-8 bytes. A reader of `refs/<name>.snap.json`, before fetching
 anything else:
 
 1. verifies every release signature (an invalid one is an error);
-2. rejects a statement whose `channel` is not `<name>`, or whose `expires`
-   has passed;
-3. if a trusted key signed it, rejects it when its sequence is lower than
+2. rejects a statement whose `channel` is not `<name>`, whose `expires`
+   has passed, or, when the reader sets a maximum age, that was issued
+   longer ago than that;
+3. counts the distinct trusted keys that signed it; the statement is
+   trusted when they reach the reader's threshold (default 1);
+4. if it is trusted, rejects it when its sequence is lower than
    the highest it accepted for that source and channel (unless a downgrade
    was explicitly allowed), or equal to it with a different snapshot;
-4. once it accepted a trusted statement for a channel, rejects descriptors
+5. once it accepted a trusted statement for a channel, rejects descriptors
    of that channel without one;
-5. rejects it if `platforms` excludes the reader's platform or the reader is
+6. rejects it if `platforms` excludes the reader's platform or the reader is
    older than `min_receiver`;
 
-and records the accepted sequence after the snapshot was fetched. This is a
-single-role scheme; it is not The Update Framework.
+and records the accepted sequence after the snapshot was fetched. A reader
+MAY keep this state outside its store, so deleting a cache does not reset
+it. On first contact with a channel there is nothing to compare with: the
+maximum age bounds how old a release can be served then.
+
+### 8.2 Trust roots
+
+A trust root names who signs releases. It is a JSON document:
+
+```json
+{
+  "format": "websnap-root/1",
+  "version": 1,
+  "expires": 1798761600,
+  "roles": {
+    "root":    { "keys": ["ed25519:…", "ed25519:…"], "threshold": 2 },
+    "release": { "keys": ["ed25519:…", "ed25519:…", "ed25519:…"], "threshold": 2 }
+  },
+  "signatures": [{ "key": "ed25519:…", "sig": "…" }]
+}
+```
+
+`version` starts at 1; `expires` is optional. Each role lists 1 to 64
+distinct keys and a threshold between 1 and their number. Each signature is
+Ed25519 over
+
+```
+"websnap-root-v1" || 0x00 || u64(version) || u64(expires or 0)
+  || u64(root threshold) || u64(root key count) || root keys...
+  || u64(release threshold) || u64(release key count) || release keys...
+```
+
+with each key its 32 raw bytes, in ascending byte order. A root is valid
+when a threshold of its own root keys signed it. Version N+1 may replace
+version N only when it is valid and a threshold of version N's root keys
+also signed it.
+
+A reader pins one root out of band. Reading a bucket, it starts from the
+newest root it verified for that bucket and pinned root (or the pinned root),
+fetches `roots/<N+1>.root.json` while it exists, accepts each only as a
+successor of the one before, keeps the newest, and rejects it if it has
+expired. The newest root's release role then gives the trusted keys and
+threshold for §8.1, and release statements are required. A key is revoked by
+publishing a root without it. Withholding a newer root holds a reader on the
+older one only until that root expires.
+
+This borrows root rotation and thresholds from The Update Framework but is
+not TUF: there are two roles, no delegations and no separate snapshot or
+timestamp roles.
 
 ## 9. Test vectors
 

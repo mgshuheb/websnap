@@ -48,10 +48,22 @@ peer as untrusted input. In particular:
   they accepted, or a reference without a statement once they saw one.
   Desktop update channels require trusted statements from the start. The
   accepted sequence is stored in the receiver's store
-  (`state/releases.json`): deleting the store resets it, and a receiver that
-  has never accepted a statement trusts the first one it sees. A compromised
-  signing key can publish any release; there are no separate roles,
-  thresholds or delegations, so this is not The Update Framework.
+  (`state/releases.json`), or in a state directory outside it
+  (`--state-dir`, `WEBSNAP_STATE_DIR`) so that deleting the store does not
+  reset it. A receiver with no record of a channel accepts the first
+  trusted statement it sees; `--max-age` bounds how old that statement may
+  be. Publishers keep the last sequence they wrote, so a stale read of the
+  reference cannot make them reuse a number.
+- **Thresholds and key rotation.** Receivers can require a threshold of
+  distinct trusted keys on each release (`--threshold`), so one stolen key
+  cannot publish. A pinned trust root (`--trust-root`) names the release
+  keys and threshold and is rotated by publishing the next version in the
+  bucket, signed by a threshold of the current root keys and of its own.
+  Receivers remember the newest root they verified per bucket and never go
+  back to an older one; a root past its expiry is refused, which bounds how
+  long withholding a newer root keeps a receiver on revoked keys. Root keys
+  should be kept offline. This borrows from The Update Framework but is not
+  TUF: there are no delegations and no snapshot or timestamp roles.
 - **No embedded execution.** Snapshots carry no hooks or commands. Runtime
   metadata recorded by integrations is informational and is never executed.
 - **Activation hooks.** Commands run around activation come only from a

@@ -38,6 +38,13 @@ First release.
   (frozen) references, references copied between channels and releases for
   another platform or a newer receiver, before fetching anything.
   `--allow-downgrade` and `--require-release` on `pull` and `sync`.
+- Signature thresholds (`--threshold`, repeatable `--sign`, `websnap
+  cosign`) and trust roots (`websnap root init|rotate|sign|verify|publish`,
+  `--trust-root`): a pinned root names the release keys and threshold, and
+  receivers follow rotations published under `roots/` in the bucket.
+- `--max-age` bounds how old a release statement may be, including on first
+  contact; `--state-dir` / `WEBSNAP_STATE_DIR` keeps receiver state outside
+  the store; publishers never reuse a sequence number they wrote.
 - `sync` quarantines a release whose activation hooks failed and skips it
   until the reference moves (`--retry-quarantined` to try again); `--every`
   reports a repeated failure once.
