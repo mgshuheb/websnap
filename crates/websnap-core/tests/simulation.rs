@@ -330,8 +330,7 @@ fn run(seed: u64, steps: usize) -> Counts {
         let v = store.verify_all(false).unwrap();
         assert!(v.corrupt.is_empty(), "r{i}: corrupt objects {:?}", v.corrupt);
     }
-    let c = *b.counts.lock().unwrap();
-    c
+    b.counts.into_inner().unwrap()
 }
 
 fn env(name: &str) -> Option<u64> {
