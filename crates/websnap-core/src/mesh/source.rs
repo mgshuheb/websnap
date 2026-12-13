@@ -416,33 +416,45 @@ impl Bucket for MeshBucket {
             key.strip_prefix("snapshots/").and_then(|k| k.strip_suffix(".snap.json")).and_then(ObjectId::from_hex);
         let manifest = key.strip_prefix("manifests/").and_then(ObjectId::from_hex);
         if snapshot.is_some() || manifest.is_some() {
-            let active = self.active.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let now = Instant::now();
-            for i in active.into_iter().filter(|&i| self.sources[i].usable(now)) {
-                let Some(p) = &self.sources[i].peer else { continue };
-                let start = Instant::now();
-                let r = match (snapshot, manifest) {
-                    (Some(s), _) => p.descriptor(&s),
-                    (_, Some(m)) => p.manifest(&m, limit),
-                    _ => unreachable!(),
-                };
-                match r {
-                    Ok(Some(body)) => {
-                        let ok = match (snapshot, manifest) {
-                            (Some(s), _) => Descriptor::from_json(&body).is_ok_and(|d| d.snapshot == s),
-                            (_, Some(m)) => verify(Content::Manifest(m), &body, limit),
-                            _ => false,
-                        };
-                        if ok {
-                            self.record(i, body.len() as u64, 0, start.elapsed());
-                            return Ok(Some(body));
+            // A peer waits a while for a neighbour to have it (seeds admit a
+            // snapshot as soon as they hold its manifest) before asking the
+            // origin, so the origin does not send every node the manifest.
+            let deadline = Instant::now() + if self.opts.role == Role::Peer { self.opts.stall } else { Duration::ZERO };
+            loop {
+                let active = self.active.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let now = Instant::now();
+                let mut any = false;
+                for i in active.into_iter().filter(|&i| self.sources[i].usable(now)) {
+                    let Some(p) = &self.sources[i].peer else { continue };
+                    any = true;
+                    let start = Instant::now();
+                    let r = match (snapshot, manifest) {
+                        (Some(s), _) => p.descriptor(&s),
+                        (_, Some(m)) => p.manifest(&m, limit),
+                        _ => unreachable!(),
+                    };
+                    match r {
+                        Ok(Some(body)) => {
+                            let ok = match (snapshot, manifest) {
+                                (Some(s), _) => Descriptor::from_json(&body).is_ok_and(|d| d.snapshot == s),
+                                (_, Some(m)) => verify(Content::Manifest(m), &body, limit),
+                                _ => false,
+                            };
+                            if ok {
+                                self.record(i, body.len() as u64, 0, start.elapsed());
+                                return Ok(Some(body));
+                            }
+                            self.corrupt(i);
                         }
-                        self.corrupt(i);
+                        Ok(None) => {}
+                        Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),
+                        Err(_) => self.failed(i),
                     }
-                    Ok(None) => {}
-                    Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),
-                    Err(_) => self.failed(i),
                 }
+                if !any || Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
         self.get_origin(key, limit)

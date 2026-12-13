@@ -112,9 +112,11 @@ impl Scope {
     /// The admitted snapshots. The list is cached briefly; asking about a
     /// snapshot not in it (`wanted`) reads it again sooner, so a snapshot
     /// admitted a moment ago is served at once.
-    fn current(&self, store: &Store, wanted: Option<&ObjectId>) -> HashMap<ObjectId, Arc<Authorized>> {
+    /// With `exact`, the list is read again whatever its age.
+    fn current(&self, store: &Store, wanted: Option<&ObjectId>, exact: bool) -> HashMap<ObjectId, Arc<Authorized>> {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let fresh_for = match wanted {
+            _ if exact => Duration::ZERO,
             Some(w) if c.1.get(w).is_none_or(|a| a.objects.is_none()) => SCOPE_MISS_TTL,
             _ => SCOPE_TTL,
         };
@@ -246,7 +248,7 @@ pub fn serve(
 /// snapshots no longer admitted.
 fn renew_leases(ctx: &Ctx, leased: &mut HashSet<ObjectId>) {
     let Ok(store) = (ctx.open)() else { return };
-    let now: HashSet<ObjectId> = ctx.scope.current(&store, None).values().map(|a| a.manifest).collect();
+    let now: HashSet<ObjectId> = ctx.scope.current(&store, None, false).values().map(|a| a.manifest).collect();
     for m in &now {
         let _ = store.lease(m, LEASE_TTL);
     }
@@ -339,7 +341,9 @@ fn answer(ctx: &Ctx, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>, u6
         Some((_, hex)) if hex.len() == 64 => ObjectId::from_hex(hex),
         _ => decode_ids(body, MAX_HAVE).map(|(s, _)| s),
     };
-    let scope = ctx.scope.current(&store, asked.as_ref());
+    // What a node reports serving is exact; requests may use a list a
+    // moment old.
+    let scope = ctx.scope.current(&store, asked.as_ref(), path == "/v1/info");
     let hex_id = |p: &str| ObjectId::from_hex(p).filter(|_| p.len() == 64);
     match (method, path) {
         ("GET", "/v1/info") => {
