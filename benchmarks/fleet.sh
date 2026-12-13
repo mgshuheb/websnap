@@ -8,6 +8,9 @@
 #   bucket  websnap push to a bucket once, then every host syncs from it
 #   share   as bucket, but one host syncs first and serves the others
 #           (websnap share; the others sync with --peer)
+#   mesh    websnap distribute: this machine serves the release as the
+#           fleet's origin node over mutual TLS, seeds fetch from it and
+#           the other hosts mostly from each other (websnap mesh serve)
 #
 # Each strategy deploys release 1 to clean hosts, then release 2. Every
 # host's result is checked afterwards: the active release for websnap, a
@@ -17,7 +20,7 @@
 #
 # HOSTS has one host per line: SSH_TARGET LAN_ADDRESS [REMOTE_DIR]
 #   SSH_TARGET   user@host or user@host:port
-#   LAN_ADDRESS  where the other hosts reach this one (for share)
+#   LAN_ADDRESS  where the other hosts reach this one (for share and mesh)
 #   REMOTE_DIR   work directory on the host (default: $REMOTE_DIR)
 # The first host is the one that shares in the share strategy.
 #
@@ -33,7 +36,13 @@
 #                   by this script
 #   REMOTE_DIR      default work directory (default: /tmp/websnap-fleet)
 #   SHARE_PORT      port for websnap share (default: 8417)
-#   STRATEGIES      comma-separated subset (default: push,rsync,bucket,share)
+#   MESH_ORIGIN     ADDR:PORT the hosts reach this machine at (for mesh)
+#   MESH_LISTEN     ADDR:PORT this machine serves on (default: MESH_ORIGIN)
+#   MESH_PORT       first host's mesh port; host i uses MESH_PORT+i
+#                   (default: 8418)
+#   MESH_SEEDS      seeds for mesh (default: 2)
+#   STRATEGIES      comma-separated subset (default: push,rsync,bucket,share,
+#                   and mesh when MESH_ORIGIN is set)
 #   REPS            repetitions (default: 3)
 #   OUT             results as JSON lines (default: fleet-results.jsonl)
 #   WEBSNAP_BIN     local websnap (default: target/release/websnap)
@@ -55,7 +64,13 @@ default_dir="${REMOTE_DIR:-/tmp/websnap-fleet}"
 share_port="${SHARE_PORT:-8417}"
 reps="${REPS:-3}"
 out="${OUT:-fleet-results.jsonl}"
-IFS=',' read -r -a strategies <<< "${STRATEGIES:-push,rsync,bucket,share}"
+mesh_origin="${MESH_ORIGIN:-}"
+mesh_listen="${MESH_LISTEN:-$mesh_origin}"
+mesh_port="${MESH_PORT:-8418}"
+mesh_seeds="${MESH_SEEDS:-2}"
+default_strategies=push,rsync,bucket,share
+[[ -n "$mesh_origin" ]] && default_strategies+=,mesh
+IFS=',' read -r -a strategies <<< "${STRATEGIES:-$default_strategies}"
 read -r -a ssh_opts <<< "${SSH_OPTS:--o BatchMode=yes}"
 [[ -n "${SSH_KEY:-}" ]] && ssh_opts+=(-i "$SSH_KEY" -o IdentitiesOnly=yes)
 read -r -a pull_flags <<< "${PULL_FLAGS:-}"
@@ -64,6 +79,10 @@ pull="${PULL:-$publish}"
 for s in "${strategies[@]}"; do
   if [[ "$s" == bucket || "$s" == share ]] && [[ -z "$publish" ]]; then
     echo "the $s strategy needs PUBLISH (a bucket); set STRATEGIES=push,rsync to leave it out" >&2
+    exit 2
+  fi
+  if [[ "$s" == mesh ]] && [[ -z "$mesh_origin" ]]; then
+    echo "the mesh strategy needs MESH_ORIGIN (where the hosts reach this machine)" >&2
     exit 2
   fi
 done
@@ -108,7 +127,12 @@ for ((i = 0; i < n; i++)); do
 done
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+mesh_running=0
+cleanup() {
+  if ((mesh_running)); then mesh_stop; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 store="$work/store"
 id1="$("$websnap" --store "$store" --json pack "$rel1" --name r1 | json_field snapshot)"
 id2="$("$websnap" --store "$store" --json pack "$rel2" --name r2 | json_field snapshot)"
@@ -182,6 +206,54 @@ step_sync_others() { # the share strategy: the first host is already done
   if (($1 == 0)); then echo "0 0 0 0"; else step_sync "$1"; fi
 }
 
+# The mesh strategy: a group CA and credentials made here for this run, a
+# `websnap mesh serve` on each host for its duration, and a fleet file.
+mesh_start() {
+  local i d
+  rm -rf "$work/ca" "$work/creds"
+  "$websnap" -q mesh ca --group fleet --dir "$work/ca"
+  "$websnap" -q mesh issue deployer --ca "$work/ca" --output "$work/creds/deployer"
+  {
+    printf '[fleet]\nname = "fleet"\n\n[distribution]\nseeds = %s\n\n' "$mesh_seeds"
+    printf '[origin]\nname = "deployer"\naddress = "%s"\n' "$mesh_origin"
+  } > "$work/fleet.toml"
+  for ((i = 0; i < n; i++)); do
+    d="${dirs[$i]}"
+    "$websnap" -q mesh issue "h$i" --ca "$work/ca" --output "$work/creds/h$i"
+    on "$i" mkdir -p "$d/mesh-creds"
+    rsync -a -e "ssh ${ssh_opts[*]} -p ${ports[$i]}" "$work/creds/h$i/" "${logins[$i]}:$d/mesh-creds/"
+    on_sh "$i" "nohup $(printf '%q ' "$remote_websnap" mesh serve --group fleet --name "h$i" \
+      --listen "${lans[$i]}:$((mesh_port + i))" --credentials "$d/mesh-creds" --root "$d/mesh") \
+      > $(printf '%q' "$d/mesh.log") 2>&1 & echo \$! > $(printf '%q' "$d/mesh.pid")"
+    printf '\n[[nodes]]\nname = "h%s"\naddress = "%s:%s"\nssh = "%s:%s"\nroot = "%s"\ncredentials = "%s"\n' \
+      "$i" "${lans[$i]}" "$((mesh_port + i))" "${logins[$i]}" "${ports[$i]}" "$d/mesh" "$d/mesh-creds" >> "$work/fleet.toml"
+  done
+  mesh_running=1
+  sleep 1
+}
+mesh_stop() {
+  local i
+  mesh_running=0
+  for ((i = 0; i < n; i++)); do
+    on_sh "$i" "kill \$(cat $(printf '%q' "${dirs[$i]}/mesh.pid")) 2>/dev/null || true"
+  done
+}
+# Distributes the release; writes each host's results and prints the wall time.
+step_mesh() {
+  local t0 j
+  t0="$(now)"
+  j="$(WEBSNAP_SSH="ssh ${ssh_opts[*]}" WEBSNAP_REMOTE_COMMAND="$remote_websnap" "$websnap" --store "$store" --json \
+    distribute "$rel_name" --fleet "$work/fleet.toml" --credentials "$work/creds/deployer" --listen "$mesh_listen")"
+  python3 -c "print(f'{$(now) - $t0:.3f}')"
+  python3 -c '
+import json, sys
+r = json.loads([l for l in sys.argv[2].splitlines() if l.startswith("{")][-1])
+for i, h in enumerate(r["node_results"]):
+    secs, origin, peer = h["elapsed_ms"] / 1000, h["origin_bytes"], h["peer_bytes"]
+    open(f"{sys.argv[1]}/h.{i}", "w").write(f"{secs:.3f} {origin} 0 {peer}\n")
+' "$work" "$j"
+}
+
 check() { # every host has the release
   local i got
   for ((i = 0; i < n; i++)); do
@@ -216,6 +288,7 @@ for ((rep = 1; rep <= reps; rep++)); do
       on "$i" rm -rf "${dirs[$i]}/$strategy"
       if [[ "$strategy" == rsync ]]; then on "$i" mkdir -p "${dirs[$i]}/rsync"; fi
     done
+    [[ "$strategy" == mesh ]] && mesh_start
     for rel_name in r1 r2; do
       if [[ "$rel_name" == r1 ]]; then rel_dir=$rel1 rel_id=$id1 rel_digest=$dig1; else rel_dir=$rel2 rel_id=$id2 rel_digest=$dig2; fi
       extra="" publish_s=0 seed_s=0
@@ -242,6 +315,7 @@ for ((rep = 1; rep <= reps; rep++)); do
           wall="$(python3 -c "print(f'{$publish_s + $seed_s + $wall:.3f}')")"
           extra=",\"publish_seconds\":$publish_s,\"seed_seconds\":$seed_s"
           ;;
+        mesh) wall="$(step_mesh)" ;;
         *) echo "unknown strategy $strategy" >&2; exit 2 ;;
       esac
       check
@@ -249,6 +323,7 @@ for ((rep = 1; rep <= reps; rep++)); do
       record "$line"
       echo "$line"
     done
+    [[ "$strategy" == mesh ]] && mesh_stop
   done
 done
 

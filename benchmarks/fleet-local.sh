@@ -8,7 +8,7 @@
 # Usage: benchmarks/fleet-local.sh RELEASE1 RELEASE2
 # Environment: HOSTS (8), UPLINK_RTT_MS (40), UPLINK_MBPS (100, shared by
 # all hosts), BUCKET_RTT_MS (20), BUCKET_MBPS (1000, shared), SSH_PORT
-# (2222), REPS (1), STRATEGIES, OUT. Starts sshd as root (with sudo when not
+# (2222), MESH_PORT (18418), REPS (1), STRATEGIES, OUT. Starts sshd as root (with sudo when not
 # root) for the current user.
 set -euo pipefail
 
@@ -89,13 +89,23 @@ http_port="$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$work/http.log" | head -1)"
 pids+=($!)
 bucket_port="$(port_of "$work/bucketlink.log")"
 
+# The mesh strategy's origin (this machine) sits behind its own emulated
+# uplink with the same settings as the SSH one; traffic between hosts is on
+# loopback, as for share.
+origin_port="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+"$bench" netem --target "127.0.0.1:$origin_port" --rtt-ms "${UPLINK_RTT_MS:-40}" --mbps "${UPLINK_MBPS:-100}" --shared \
+  > "$work/originlink.log" &
+pids+=($!)
+origin_link="$(port_of "$work/originlink.log")"
+
 for ((i = 0; i < hosts; i++)); do
   echo "$(id -un)@127.0.0.1:$uplink 127.0.0.1 $work/hosts/h$i"
 done > "$work/hosts.txt"
 
 echo "dry run: $hosts hosts behind a shared ${UPLINK_MBPS:-100} Mbit/s, ${UPLINK_RTT_MS:-40} ms uplink;" \
   "bucket at ${BUCKET_RTT_MS:-20} ms, ${BUCKET_MBPS:-1000} Mbit/s shared; peers on loopback"
-PUBLISH="file://$work/bucket" PULL="http://127.0.0.1:$bucket_port" PULL_FLAGS="--allow-http" \
+MESH_ORIGIN="127.0.0.1:$origin_link" MESH_LISTEN="127.0.0.1:$origin_port" MESH_PORT="${MESH_PORT:-18418}" \
+  PUBLISH="file://$work/bucket" PULL="http://127.0.0.1:$bucket_port" PULL_FLAGS="--allow-http" \
   SSH_KEY="$work/key" REMOTE_WEBSNAP="$websnap" REPS="${REPS:-1}" \
   SSH_OPTS="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
   "$repo/benchmarks/fleet.sh" "$work/hosts.txt" "$rel1" "$rel2"
