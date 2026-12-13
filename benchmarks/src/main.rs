@@ -1,6 +1,7 @@
 //! WebSnap benchmark harness. See `benchmarks/README.md`.
 
 mod dataset;
+mod http;
 mod netem;
 
 use std::io::Write;
@@ -75,8 +76,8 @@ struct SuiteArgs {
     /// Write results as JSON here
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Comma-separated scenario groups: local,network
-    #[arg(long, default_value = "local,network")]
+    /// Comma-separated scenario groups: local,network,delta
+    #[arg(long, default_value = "local,network,delta")]
     groups: String,
 }
 
@@ -254,6 +255,9 @@ fn environment(a: &SuiteArgs) -> Value {
         "zstd": first_line("zstd", "-V"),
         "ssh": first_line("ssh", "-V"),
         "tar": first_line("tar", "--version"),
+        "xdelta3": first_line("xdelta3", "-V"),
+        "zsync": first_line("zsync", "-V"),
+        "casync": first_line("casync", "--version"),
         "size": a.size,
         "edits": a.edits,
         "reps": a.reps,
@@ -332,6 +336,10 @@ fn suite(a: SuiteArgs) {
         }
         results.push(summarize("local", "extract", "tar | zstd -d", "no verification", s));
         run("rm -rf out r x x.tzst", &work);
+    }
+
+    if groups.contains(&"delta") {
+        delta(&a, &work, &ws, &mut results);
     }
 
     if groups.contains(&"network") {
@@ -470,8 +478,152 @@ fn network(a: &SuiteArgs, work: &Path, ws: &str, ssh: &str, results: &mut Vec<Sc
     run(&format!("rm -rf {rp} src"), work);
 }
 
+fn have(tool: &str) -> bool {
+    Command::new("sh").arg("-c").arg(format!("command -v {tool} >/dev/null")).status().is_ok_and(|s| s.success())
+}
+
+fn dir_bytes(dir: &str, cwd: &Path) -> u64 {
+    let (_, out) = sh(&format!("find {dir} -type f -printf '%s\\n' | awk '{{s+=$1}} END {{print s+0}}'"), cwd);
+    out.trim().parse().unwrap_or(0)
+}
+
+/// The update from v1 to v2 with tools that compute deltas: how many bytes
+/// a receiver holding v1 needs, how long the sender takes to produce them
+/// and how long the receiver takes to rebuild v2. No network: the byte
+/// counts are the update's size. Tools that are not installed are skipped.
+fn delta(a: &SuiteArgs, work: &Path, ws: &str, results: &mut Vec<Scenario>) {
+    let tar = |v: &str| format!("tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf {v}.tar -C {v} .");
+    run(&format!("rm -rf dl && mkdir dl && {} && {}", tar("v1"), tar("v2")), work);
+    let size = |f: &str| std::fs::metadata(work.join(f)).map(|m| m.len()).unwrap_or(0);
+    let produce = |name: &str, tool: &str, notes: &str, setup: &str, cmd: &str, bytes: &dyn Fn() -> u64| {
+        let mut s = Vec::new();
+        for _ in 0..a.reps {
+            run(setup, work);
+            run("sync", work);
+            let (mut x, _) = sh(cmd, work);
+            x.wire_bytes = Some(bytes());
+            s.push(x);
+        }
+        summarize("delta", name, tool, notes, s)
+    };
+
+    // websnap: an incremental bundle against v1, and applying it.
+    run(
+        &format!(
+            "rm -rf dl/st && {ws} --store dl/st -q pack v1 --name v1 && {ws} --store dl/st -q export v1 -o dl/v1.snap"
+        ),
+        work,
+    );
+    results.push(produce(
+        "produce the update",
+        "websnap",
+        "pack v2 into a store holding v1, export a .snap.delta against v1",
+        "rm -f dl/d.snap.delta",
+        &format!(
+            "{ws} --store dl/st -q pack v2 --name v2 && {ws} --store dl/st -q export v2 --base v1 -o dl/d.snap.delta"
+        ),
+        &|| size("dl/d.snap.delta"),
+    ));
+    // Bundles carry no reference names: restore by identity.
+    let (_, out) = sh(&format!("{ws} --store dl/st --json pack v2"), work);
+    let v2 = out
+        .lines()
+        .last()
+        .and_then(|l| serde_json::from_str::<Value>(l).ok())
+        .and_then(|v| v["snapshot"].as_str().map(String::from))
+        .expect("snapshot identity of v2");
+    results.push(produce(
+        "apply the update",
+        "websnap",
+        "import into a store holding v1, restore v2 verified",
+        &format!("rm -rf dl/rs dl/out && {ws} --store dl/rs -q import dl/v1.snap"),
+        &format!("{ws} --store dl/rs -q import dl/d.snap.delta && {ws} --store dl/rs -q restore {v2} -o dl/out"),
+        &|| size("dl/d.snap.delta"),
+    ));
+
+    if have("xdelta3") {
+        results.push(produce(
+            "produce the update",
+            "xdelta3",
+            "VCDIFF of v2.tar against v1.tar, 1 GiB source window",
+            "rm -f dl/x.vcdiff",
+            "xdelta3 -e -f -B 1073741824 -s v1.tar v2.tar dl/x.vcdiff",
+            &|| size("dl/x.vcdiff"),
+        ));
+        results.push(produce(
+            "apply the update",
+            "xdelta3",
+            "decode v2.tar; checks the VCDIFF window checksums, untar not included",
+            "rm -f dl/x.tar",
+            "xdelta3 -d -f -B 1073741824 -s v1.tar dl/x.vcdiff dl/x.tar",
+            &|| size("dl/x.vcdiff"),
+        ));
+    } else {
+        eprintln!("skipping xdelta3: not installed");
+    }
+
+    if have("zsyncmake") && have("zsync") {
+        results.push(produce(
+            "produce the update",
+            "zsyncmake",
+            "control file for v2.tar (the receiver then fetches ranges of v2.tar)",
+            "rm -f v2.tar.zsync",
+            "zsyncmake -u v2.tar -o v2.tar.zsync v2.tar",
+            &|| size("v2.tar.zsync"),
+        ));
+        let server = http::start(work.to_path_buf());
+        let port = server.port;
+        let mut s = Vec::new();
+        for _ in 0..a.reps {
+            run("rm -f dl/z.tar dl/z.tar.part && sync", work);
+            let before = server.sent.load(std::sync::atomic::Ordering::Relaxed);
+            let (mut x, _) = sh(
+                &format!(
+                    "zsync -q -i v1.tar -o dl/z.tar http://127.0.0.1:{port}/v2.tar.zsync && cmp -s dl/z.tar v2.tar"
+                ),
+                work,
+            );
+            x.wire_bytes = Some(server.sent.load(std::sync::atomic::Ordering::Relaxed) - before);
+            s.push(x);
+        }
+        results.push(summarize(
+            "delta",
+            "apply the update",
+            "zsync",
+            "byte ranges of v2.tar over local HTTP; bytes are everything served, control file included; SHA-1 checked",
+            s,
+        ));
+    } else {
+        eprintln!("skipping zsync: zsync or zsyncmake not installed");
+    }
+
+    if have("casync") {
+        run("rm -rf dl/ca && mkdir dl/ca && casync make --store=dl/ca/store dl/ca/v1.caidx v1 >/dev/null", work);
+        let base = dir_bytes("dl/ca/store", work);
+        results.push(produce(
+            "produce the update",
+            "casync",
+            "chunk v2 into a store holding v1; bytes are the new compressed chunks",
+            "rm -rf dl/ca2 && cp -a dl/ca dl/ca2",
+            "casync make --store=dl/ca2/store dl/ca2/v2.caidx v2 >/dev/null",
+            &|| dir_bytes("dl/ca2/store", work).saturating_sub(base) + size("dl/ca2/v2.caidx"),
+        ));
+        results.push(produce(
+            "apply the update",
+            "casync",
+            "extract v2 from the store, seeded with v1",
+            "rm -rf dl/cx",
+            "casync extract --store=dl/ca2/store --seed=v1 dl/ca2/v2.caidx dl/cx >/dev/null",
+            &|| dir_bytes("dl/ca2/store", work).saturating_sub(base) + size("dl/ca2/v2.caidx"),
+        ));
+    } else {
+        eprintln!("skipping casync: not installed");
+    }
+    run("rm -rf dl v1.tar v2.tar v2.tar.zsync", work);
+}
+
 fn print_markdown(results: &[Scenario]) {
-    println!("| Group | Scenario | Tool | Median (s) | Min–max (s) | Wire bytes | Notes |");
+    println!("| Group | Scenario | Tool | Median (s) | Min–max (s) | Bytes | Notes |");
     println!("|---|---|---|---:|---:|---:|---|");
     for r in results {
         println!(
