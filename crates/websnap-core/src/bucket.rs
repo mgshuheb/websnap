@@ -8,7 +8,8 @@
 //! - `s3://bucket/prefix`: Amazon S3 and S3-compatible stores (Cloudflare R2,
 //!   MinIO, ...), signed with the standard `AWS_*` environment variables.
 //! - `gs://bucket/prefix`: Google Cloud Storage through its S3-compatible
-//!   XML API, with HMAC keys in the same variables.
+//!   XML API, with HMAC keys in the same variables or an OAuth 2.0 access
+//!   token in `GOOGLE_OAUTH_ACCESS_TOKEN`.
 //! - `azure://account/container/prefix`: Azure Blob Storage with a SAS token.
 //! - `oci://registry/repository`: an OCI registry, each key an artifact
 //!   ([`crate::oci`]).
@@ -85,7 +86,15 @@ pub fn open(location: &str, http: &HttpOptions) -> Result<Box<dyn Bucket>> {
     if let Some(rest) = location.strip_prefix("s3://") {
         Ok(Box::new(S3Bucket::new(rest, None, http)?))
     } else if let Some(rest) = location.strip_prefix("gs://") {
-        Ok(Box::new(S3Bucket::new(rest, Some("https://storage.googleapis.com"), http)?))
+        let mut b = S3Bucket::new(rest, Some("https://storage.googleapis.com"), http)?;
+        // HMAC keys sign requests; without them, an OAuth access token (for
+        // example from `gcloud auth print-access-token`) is sent as a bearer
+        // token, which require_https has already limited to https endpoints
+        // unless insecure transport was explicitly allowed.
+        if b.credentials.is_none() {
+            b.bearer = env("GOOGLE_OAUTH_ACCESS_TOKEN").map(|t| format!("Bearer {t}"));
+        }
+        Ok(Box::new(b))
     } else if let Some(rest) = location.strip_prefix("azure://") {
         Ok(Box::new(AzureBucket::new(rest, http)?))
     } else if let Some(rest) = location.strip_prefix("oci://") {
@@ -673,6 +682,8 @@ pub struct S3Bucket {
     agent: ureq::Agent,
     bucket: rusty_s3::Bucket,
     credentials: Option<rusty_s3::Credentials>,
+    /// `Authorization` header for Google Cloud Storage OAuth access tokens.
+    bearer: Option<String>,
     prefix: String,
     display: String,
 }
@@ -710,7 +721,7 @@ impl S3Bucket {
             _ => None,
         };
         let display = if prefix.is_empty() { format!("s3://{name}") } else { format!("s3://{name}/{prefix}") };
-        Ok(S3Bucket { agent: crate::http::agent(http), bucket, credentials, prefix, display })
+        Ok(S3Bucket { agent: crate::http::agent(http), bucket, credentials, bearer: None, prefix, display })
     }
 }
 
@@ -723,7 +734,8 @@ impl Bucket for S3Bucket {
         let shown = format!("{}/{key}", self.display);
         let key = join_key(&self.prefix, key);
         let url = self.bucket.get_object(self.credentials.as_ref(), &key).sign(SIGNATURE_LIFETIME);
-        send(&self.agent, &shown, "GET", url.as_str(), &[], None, limit)
+        let auth = self.bearer.as_deref().map(|b| ("Authorization", b));
+        send(&self.agent, &shown, "GET", url.as_str(), auth.as_slice(), None, limit)
     }
 
     fn put(&self, key: &str, body: &[u8], content_type: &str, mutability: Mutability) -> Result<()> {
@@ -732,7 +744,8 @@ impl Bucket for S3Bucket {
         let key = join_key(&self.prefix, key);
         let url = self.bucket.put_object(self.credentials.as_ref(), &key).sign(SIGNATURE_LIFETIME);
         let cache = if mutability == Mutability::Immutable { IMMUTABLE } else { MUTABLE };
-        let headers = [("Content-Type", content_type), ("Cache-Control", cache)];
+        let mut headers = vec![("Content-Type", content_type), ("Cache-Control", cache)];
+        headers.extend(self.bearer.as_deref().map(|b| ("Authorization", b)));
         send(&self.agent, &shown, "PUT", url.as_str(), &headers, Some(body), 0).map(|_| ())
     }
 
