@@ -15,7 +15,13 @@ pub struct Link {
     pub one_way: Duration,
     /// Bytes per second.
     pub rate: f64,
+    /// Whether all connections share the rate (one uplink), rather than
+    /// each getting it in full.
+    pub shared: bool,
 }
+
+/// When each direction of the link is next free.
+type Clock = Arc<Mutex<Instant>>;
 
 pub struct Proxy {
     pub port: u16,
@@ -27,15 +33,23 @@ pub fn start(target: String, link: Link) -> Proxy {
     let port = listener.local_addr().unwrap().port();
     let bytes = Arc::new(AtomicU64::new(0));
     let counter = bytes.clone();
+    let shared: [Clock; 2] = [Arc::new(Mutex::new(Instant::now())), Arc::new(Mutex::new(Instant::now()))];
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
-            let Ok(server) = TcpStream::connect(&target) else { continue };
-            let _ = client.set_nodelay(true);
-            let _ = server.set_nodelay(true);
-            for (a, b) in [(client.try_clone().unwrap(), server.try_clone().unwrap()), (server, client)] {
-                let c = counter.clone();
-                std::thread::spawn(move || pipe(a, b, link, c));
-            }
+            let (target, counter, shared) = (target.clone(), counter.clone(), shared.clone());
+            // Connect off the accept loop: one slow upstream handshake must not
+            // hold up every other client.
+            std::thread::spawn(move || {
+                let Ok(server) = TcpStream::connect(&target) else { return };
+                let _ = client.set_nodelay(true);
+                let _ = server.set_nodelay(true);
+                let pairs = [(client.try_clone().unwrap(), server.try_clone().unwrap()), (server, client)];
+                for (i, (a, b)) in pairs.into_iter().enumerate() {
+                    let c = counter.clone();
+                    let clock = if link.shared { shared[i].clone() } else { Arc::new(Mutex::new(Instant::now())) };
+                    std::thread::spawn(move || pipe(a, b, link, c, clock));
+                }
+            });
         }
     });
     Proxy { port, bytes }
@@ -43,7 +57,7 @@ pub fn start(target: String, link: Link) -> Proxy {
 
 type Queue = Arc<(Mutex<(VecDeque<(Instant, Vec<u8>)>, bool)>, Condvar)>;
 
-fn pipe(mut from: TcpStream, mut to: TcpStream, link: Link, counter: Arc<AtomicU64>) {
+fn pipe(mut from: TcpStream, mut to: TcpStream, link: Link, counter: Arc<AtomicU64>, clock: Clock) {
     let queue: Queue = Arc::default();
     let q2 = queue.clone();
     let writer = std::thread::spawn(move || {
@@ -71,7 +85,6 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, link: Link, counter: Arc<AtomicU
             }
         }
     });
-    let mut free_at = Instant::now();
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         let n = match from.read(&mut buf) {
@@ -79,9 +92,11 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, link: Link, counter: Arc<AtomicU
             Ok(n) => n,
         };
         counter.fetch_add(n as u64, Ordering::Relaxed);
-        let now = Instant::now();
-        let start = free_at.max(now);
-        free_at = start + Duration::from_secs_f64(n as f64 / link.rate);
+        let free_at = {
+            let mut f = clock.lock().unwrap();
+            *f = (*f).max(Instant::now()) + Duration::from_secs_f64(n as f64 / link.rate);
+            *f
+        };
         let due = free_at + link.one_way;
         let (lock, cv) = &*queue;
         lock.lock().unwrap().0.push_back((due, buf[..n].to_vec()));

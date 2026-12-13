@@ -43,6 +43,9 @@ enum Cli {
         /// Print the total bytes carried so far every this many milliseconds
         #[arg(long)]
         report_ms: Option<u64>,
+        /// All connections share the bandwidth, as on one uplink
+        #[arg(long)]
+        shared: bool,
     },
     /// Run the benchmark suite
     Suite(SuiteArgs),
@@ -95,8 +98,8 @@ fn main() {
     match Cli::parse() {
         Cli::Gen { dir, size, seed } => dataset::generate(&dir, size, seed),
         Cli::Mutate { dir, edits, seed } => dataset::mutate(&dir, edits, seed),
-        Cli::Netem { target, rtt_ms, mbps, report_ms } => {
-            let p = netem::start(target, link(rtt_ms, mbps));
+        Cli::Netem { target, rtt_ms, mbps, report_ms, shared } => {
+            let p = netem::start(target, netem::Link { shared, ..link(rtt_ms, mbps) });
             println!("listening on 127.0.0.1:{}", p.port);
             let Some(ms) = report_ms else {
                 loop {
@@ -116,7 +119,7 @@ fn main() {
 }
 
 fn link(rtt_ms: u64, mbps: f64) -> netem::Link {
-    netem::Link { one_way: Duration::from_micros(rtt_ms * 500), rate: mbps * 1e6 / 8.0 }
+    netem::Link { one_way: Duration::from_micros(rtt_ms * 500), rate: mbps * 1e6 / 8.0, shared: false }
 }
 
 #[derive(Serialize, Clone, Default)]
