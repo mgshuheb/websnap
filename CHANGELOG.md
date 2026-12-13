@@ -239,7 +239,15 @@ First release.
 - A load test of the peer server: 64 kept-alive connections fill it and the
   next are answered 503; slots come back when connections close; three
   rounds of 96 receivers pulling at once all end with the verified release,
-  and open file descriptors stay flat.
+  the peer sends at least a fifth of the bytes, and open file descriptors
+  stay flat. It found three problems, now fixed: a receiver turned away
+  once (503) used the bucket for the rest of its transfer, so under load the
+  peer sent 1–20% of the bytes (now about half, with a short wait and retry
+  before falling back); the 503 could be lost to a connection reset because
+  the request was never read; and many transfers in one process could
+  overflow the 2 MiB stacks of rayon's global pool, as parallel work
+  nests on waiting workers. websnap's parallel work now runs on its own
+  pool with 16 MiB stacks.
 
 ### Compatibility
 

@@ -488,6 +488,12 @@ link-local addresses may use plain `http://`; others need `https://`.
 Bucket credentials are never sent to peers, and peers learn which objects
 a receiver asks for. Peers are listed explicitly; there is no discovery.
 
+A `share` server answers 64 connections at once and turns others away
+with 503. A receiver turned away waits a moment and asks again, a few
+times, before taking that object from the bucket, and leaves a busy peer
+alone for a short pause that grows while it stays busy. A peer that cannot
+be reached is skipped for the rest of the transfer.
+
 Transfers make up to 16 requests at a time; `WEBSNAP_BUCKET_CONCURRENCY`
 (1 to 64) changes that, for example under a provider's rate limit.
 

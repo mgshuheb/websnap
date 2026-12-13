@@ -3,9 +3,10 @@
 //! count belongs to this test alone.
 //!
 //! The server takes at most 64 connections and answers the rest 503; a
-//! receiver turned away fetches the rest of its transfer from the origin. Every receiver must
-//! end with the verified release, slots must come back when connections
-//! close, and repeated rounds must not leak file descriptors.
+//! receiver turned away waits and asks again, then uses the origin. Every
+//! receiver must end with the verified release, slots must come back when
+//! connections close, the peer must carry a good share of the bytes, and
+//! repeated rounds must not leak file descriptors.
 
 mod common;
 
@@ -122,18 +123,28 @@ fn share_server_under_load() {
         assert_eq!(request(&mut c, &key), "HTTP/1.1 200 OK");
         held.push(c);
     }
-    for _ in 0..16 {
+    for i in 0..16 {
         let mut c = TcpStream::connect(addr).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reply = String::new();
-        c.read_to_string(&mut reply).unwrap();
-        assert!(reply.starts_with("HTTP/1.1 503"), "over the cap: {reply:?}");
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // A full request, so that a connection given a slot by mistake is
+        // answered (200) rather than left waiting.
+        write!(c, "GET {key} HTTP/1.1\r\nHost: peer\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reply = Vec::new();
+        let read = c.read_to_end(&mut reply);
+        let reply = String::from_utf8_lossy(&reply);
+        let status = reply.lines().next().unwrap_or("");
+        assert!(
+            read.is_ok() && status.starts_with("HTTP/1.1 503"),
+            "connection {} over the cap: {read:?}, {status:?}",
+            CAP + i
+        );
     }
     drop(held);
     eventually("slots are not given back when connections close", fresh_ok);
 
     // Rounds of receivers pulling at once, from the server first.
     let mut fds = Vec::new();
+    let mut totals = (0u64, 0u64);
     for round in 0..ROUNDS {
         let barrier = Arc::new(Barrier::new(RECEIVERS));
         let start = Instant::now();
@@ -141,18 +152,22 @@ fn share_server_under_load() {
             let handles: Vec<_> = (0..RECEIVERS)
                 .map(|i| {
                     let (barrier, share, origin, t, m) = (barrier.clone(), share.clone(), &origin, &t, &m);
-                    s.spawn(move || {
-                        let b = PeerBucket::new(Box::new(DirBucket::new(origin)), &[share], false).unwrap();
-                        let store = store_at(&t.join(&format!("r{round}-{i}/store")));
-                        barrier.wait();
-                        let f = bucket::fetch(&store, &b, "refs/main.snap.json", None, None, &TrustPolicy::default())
-                            .unwrap();
-                        assert_eq!(f.snapshot, m.snapshot_id());
-                        let out = t.join(&format!("r{round}-{i}/out"));
-                        restore(&store, m, &out, &RestoreOptions::default()).unwrap();
-                        assert_eq!(scan_id(&out), m.snapshot_id(), "receiver {i} of round {round}");
-                        (b.peer_bytes(), b.origin_bytes())
-                    })
+                    std::thread::Builder::new()
+                        .name(format!("receiver-{i}"))
+                        .spawn_scoped(s, move || {
+                            let b = PeerBucket::new(Box::new(DirBucket::new(origin)), &[share], false).unwrap();
+                            let store = store_at(&t.join(&format!("r{round}-{i}/store")));
+                            barrier.wait();
+                            let f =
+                                bucket::fetch(&store, &b, "refs/main.snap.json", None, None, &TrustPolicy::default())
+                                    .unwrap();
+                            assert_eq!(f.snapshot, m.snapshot_id());
+                            let out = t.join(&format!("r{round}-{i}/out"));
+                            restore(&store, m, &out, &RestoreOptions::default()).unwrap();
+                            assert_eq!(scan_id(&out), m.snapshot_id(), "receiver {i} of round {round}");
+                            (b.peer_bytes(), b.origin_bytes())
+                        })
+                        .unwrap()
                 })
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
@@ -164,9 +179,9 @@ fn share_server_under_load() {
              {peer} bytes from the peer, {orig} from the origin",
             start.elapsed().as_secs_f64()
         );
-        // A receiver turned away (503) takes the rest of its transfer from
-        // the origin, so how many the peer serves depends on timing.
         assert!(from_peer > 0 && peer > 0, "no receiver was served by the peer");
+        totals.0 += peer;
+        totals.1 += orig;
         for i in 0..RECEIVERS {
             let _ = std::fs::remove_dir_all(t.join(&format!("r{round}-{i}")));
         }
@@ -180,6 +195,13 @@ fn share_server_under_load() {
         fds.push(open_fds());
     }
     eprintln!("open descriptors after each round: {fds:?}");
+    // Receivers turned away (503) wait and ask again before using the
+    // origin, so the peer carries a good share of the load. The origin here
+    // is a local directory and always answers at once; the share is higher
+    // when the origin is slower.
+    let share = totals.0 as f64 / (totals.0 + totals.1) as f64;
+    eprintln!("the peer sent {:.0}% of the bytes", share * 100.0);
+    assert!(share >= 0.2, "the peer sent only {:.0}% of the bytes", share * 100.0);
 
     stop.cancel();
     assert_eq!(server.join().unwrap().unwrap_err().kind(), ErrorKind::Cancelled);

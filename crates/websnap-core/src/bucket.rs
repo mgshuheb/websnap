@@ -648,6 +648,25 @@ fn send(
         }
     };
     let mut resp = resp.map_err(|e| call_error(display, e))?;
+    read_reply(display, method, &mut resp, limit)
+}
+
+/// What a GET from a peer came back with.
+pub(crate) enum PeerReply {
+    Found(Vec<u8>),
+    Missing,
+    /// The peer is at its connection limit (HTTP 503) or asks for less
+    /// (HTTP 429): worth asking again shortly, unlike a peer that is down.
+    Busy,
+}
+
+/// Status and body of a response, mapped to the bucket's results.
+fn read_reply(
+    display: &str,
+    method: &str,
+    resp: &mut ureq::http::Response<ureq::Body>,
+    limit: u64,
+) -> Result<Option<Vec<u8>>> {
     let status = resp.status().as_u16();
     match status {
         200..=299 => {}
@@ -866,6 +885,25 @@ impl Bucket for HttpBucket {
 
     fn describe(&self) -> String {
         self.display.clone()
+    }
+}
+
+impl HttpBucket {
+    /// A GET that tells a busy server apart from a failing one, for peers.
+    pub(crate) fn get_from_peer(&self, key: &str, limit: u64) -> Result<PeerReply> {
+        let display = format!("{}/{key}", self.display);
+        let mut req = self.agent.get(&format!("{}/{key}", self.base));
+        if let Some(a) = &self.auth {
+            req = req.header("Authorization", a);
+        }
+        let mut resp = req.call().map_err(|e| call_error(&display, e))?;
+        if matches!(resp.status().as_u16(), 503 | 429) {
+            return Ok(PeerReply::Busy);
+        }
+        Ok(match read_reply(&display, "GET", &mut resp, limit)? {
+            Some(b) => PeerReply::Found(b),
+            None => PeerReply::Missing,
+        })
     }
 }
 

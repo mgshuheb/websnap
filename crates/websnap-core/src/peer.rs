@@ -10,7 +10,11 @@
 //! [`PeerBucket`] wraps the origin bucket. Content-addressed reads try each
 //! peer first and check what a peer returns against the identity in its key
 //! before using it; a missing, failing or wrong answer falls through to the
-//! next peer and then to the origin. Everything else is read from the
+//! next peer and then to the origin. A peer at its connection limit
+//! (answering 503) is asked again after a short random wait, a few times;
+//! still busy, it is skipped for a pause that grows while it stays busy. One
+//! that cannot be reached is skipped for the rest of the transfer.
+//! Everything else is read from the
 //! origin, and the fetch then verifies every object again as usual. A peer
 //! can therefore withhold content (making the fetch use the origin) but not
 //! change it. Peers see which objects a receiver asks for.
@@ -22,10 +26,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::bucket::{Bucket, HttpBucket, Mutability};
+use crate::bucket::{Bucket, HttpBucket, Mutability, PeerReply};
 use crate::codec::{self, Codec};
 use crate::control::Control;
 use crate::http::HttpOptions;
@@ -100,6 +105,58 @@ struct Peer {
     bucket: HttpBucket,
     url: String,
     down: AtomicBool,
+    busy: Mutex<Busy>,
+}
+
+/// A peer that answered busy is skipped until `until`; each busy answer in
+/// a row doubles the pause, up to [`BUSY_MAX`], and an answer resets it.
+#[derive(Default)]
+struct Busy {
+    until: Option<Instant>,
+    strikes: u32,
+}
+
+const BUSY_FIRST: Duration = Duration::from_millis(100);
+const BUSY_MAX: Duration = Duration::from_secs(2);
+const BUSY_RETRIES: usize = 3;
+const BUSY_RETRY_FIRST: Duration = Duration::from_millis(50);
+
+impl Peer {
+    fn available(&self) -> bool {
+        !self.down.load(Ordering::Relaxed)
+            && self.busy.lock().unwrap_or_else(|e| e.into_inner()).until.is_none_or(|t| Instant::now() >= t)
+    }
+
+    /// Asks for `key`, waiting a short random time and asking again while
+    /// the peer is busy, up to [`BUSY_RETRIES`] times (about 0.7 s at most):
+    /// receivers that wait their turn keep fetching from the peer rather
+    /// than the origin.
+    fn get_waiting(&self, key: &str, limit: u64) -> Result<PeerReply> {
+        let mut wait = BUSY_RETRY_FIRST;
+        for _ in 0..BUSY_RETRIES {
+            match self.bucket.get_from_peer(key, limit)? {
+                PeerReply::Busy => {
+                    let mut r = [0u8; 1];
+                    let jitter = if getrandom::fill(&mut r).is_ok() { u32::from(r[0]) } else { 128 };
+                    std::thread::sleep(wait + wait * jitter / 256);
+                    wait *= 2;
+                }
+                reply => return Ok(reply),
+            }
+        }
+        self.bucket.get_from_peer(key, limit)
+    }
+
+    fn answered(&self, busy: bool) {
+        let mut b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if busy {
+            let pause = BUSY_FIRST.saturating_mul(1 << b.strikes.min(5)).min(BUSY_MAX);
+            b.until = Some(Instant::now() + pause);
+            b.strikes += 1;
+        } else if b.strikes > 0 {
+            *b = Busy::default();
+        }
+    }
 }
 
 /// An origin bucket whose content-addressed objects are fetched from peers
@@ -123,7 +180,12 @@ impl PeerBucket {
                 }
                 // No credentials: they are the origin's.
                 let http = HttpOptions { allow_insecure: allow_insecure || is_lan(url), authorization: None };
-                Ok(Peer { bucket: HttpBucket::new(url, None, &http)?, url: url.clone(), down: AtomicBool::new(false) })
+                Ok(Peer {
+                    bucket: HttpBucket::new(url, None, &http)?,
+                    url: url.clone(),
+                    down: AtomicBool::new(false),
+                    busy: Mutex::new(Busy::default()),
+                })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(PeerBucket { origin, peers, peer_bytes: AtomicU64::new(0), origin_bytes: AtomicU64::new(0) })
@@ -151,13 +213,17 @@ impl PeerBucket {
 impl Bucket for PeerBucket {
     fn get(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
         let Some(content) = parse_key(key) else { return self.get_origin(key, limit) };
-        for p in self.peers.iter().filter(|p| !p.down.load(Ordering::Relaxed)) {
-            match p.bucket.get(key, limit) {
-                Ok(Some(body)) if verify(content, &body, limit) => {
+        for p in self.peers.iter().filter(|p| p.available()) {
+            match p.get_waiting(key, limit) {
+                Ok(PeerReply::Found(body)) if verify(content, &body, limit) => {
+                    p.answered(false);
                     self.peer_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
                     return Ok(Some(body));
                 }
-                Ok(_) => {}
+                // Still busy after waiting: skipped for a pause that grows
+                // while it stays busy, not for the rest of the transfer.
+                Ok(PeerReply::Busy) => p.answered(true),
+                Ok(_) => p.answered(false),
                 Err(e) if e.kind() == crate::ErrorKind::Cancelled => return Err(e),
                 // An unreachable peer is skipped for the rest of the transfer.
                 Err(e) if e.kind() == crate::ErrorKind::Transport => p.down.store(true, Ordering::Relaxed),
@@ -201,6 +267,7 @@ impl PeerBucket {
 pub fn serve(open: &(dyn Fn() -> Result<Store> + Sync), listener: TcpListener, control: &Control) -> Result<()> {
     listener.set_nonblocking(true).map_err(|e| Error::Transport(format!("listener: {e}")))?;
     let active = AtomicUsize::new(0);
+    let refusing = AtomicUsize::new(0);
     std::thread::scope(|s| {
         loop {
             control.check()?;
@@ -208,7 +275,17 @@ pub fn serve(open: &(dyn Fn() -> Result<Store> + Sync), listener: TcpListener, c
                 Ok((conn, _)) => {
                     if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                         active.fetch_sub(1, Ordering::SeqCst);
-                        let _ = busy(conn);
+                        // Answered off the accept loop, a bounded number at
+                        // a time; beyond that the connection is just closed.
+                        if refusing.fetch_add(1, Ordering::SeqCst) < MAX_CONNECTIONS {
+                            let refusing = &refusing;
+                            s.spawn(move || {
+                                let _ = busy(conn);
+                                refusing.fetch_sub(1, Ordering::SeqCst);
+                            });
+                        } else {
+                            refusing.fetch_sub(1, Ordering::SeqCst);
+                        }
                         continue;
                     }
                     let active = &active;
@@ -225,9 +302,17 @@ pub fn serve(open: &(dyn Fn() -> Result<Store> + Sync), listener: TcpListener, c
     })
 }
 
+/// Answers 503 and closes gracefully: the request is read and discarded
+/// (briefly, within a bound) so that closing does not reset the connection,
+/// which can discard the answer before the client reads it.
 fn busy(mut conn: TcpStream) -> std::io::Result<()> {
     conn.set_nonblocking(false)?;
-    conn.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+    conn.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+    conn.shutdown(std::net::Shutdown::Write)?;
+    conn.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let _ = std::io::copy(&mut (&conn).take(64 << 10), &mut std::io::sink());
+    Ok(())
 }
 
 /// Answers requests on one connection (HTTP/1.1 keep-alive) until the peer
@@ -249,6 +334,7 @@ fn connection(open: &(dyn Fn() -> Result<Store> + Sync), conn: TcpStream, contro
             match reader.fill_buf() {
                 Ok([]) => return Ok(()),
                 Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
                     idle += Duration::from_secs(1);
                     if idle >= IDLE {
