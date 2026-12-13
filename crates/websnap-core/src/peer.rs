@@ -47,7 +47,7 @@ const IDLE: Duration = Duration::from_secs(10);
 
 /// What a content-addressed key names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Content {
+pub(crate) enum Content {
     Object(ObjectId),
     Manifest(ObjectId),
 }
@@ -68,7 +68,7 @@ fn parse_key(key: &str) -> Option<Content> {
 
 /// Whether a peer's answer is the content its key names. `limit` bounds
 /// the decoded size.
-fn verify(content: Content, body: &[u8], limit: u64) -> bool {
+pub(crate) fn verify(content: Content, body: &[u8], limit: u64) -> bool {
     let decoded = if body.starts_with(&ZSTD_MAGIC) {
         let Some(size) = codec::zstd_content_size(body).filter(|&s| s <= limit) else { return false };
         match codec::decode(Codec::Zstd, body, size as usize, ObjectId([0; 32])) {
@@ -449,7 +449,7 @@ fn answer(store: &Store, target: &str) -> (&'static str, Option<Vec<u8>>) {
 
 /// An object in the bucket encoding: a canonical zstd frame as stored, or
 /// raw content unless it could be mistaken for zstd.
-fn object(store: &Store, id: &ObjectId) -> Result<Option<Vec<u8>>> {
+pub(crate) fn object(store: &Store, id: &ObjectId) -> Result<Option<Vec<u8>>> {
     if !store.has_blob(id) {
         return Ok(None);
     }

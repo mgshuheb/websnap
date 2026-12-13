@@ -26,6 +26,8 @@ pub mod http;
 pub mod id;
 pub mod manifest;
 #[cfg(feature = "http")]
+pub mod mesh;
+#[cfg(feature = "http")]
 pub mod oci;
 pub mod pack;
 mod par;

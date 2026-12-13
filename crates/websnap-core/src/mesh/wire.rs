@@ -1,0 +1,160 @@
+//! HTTP/1.1 framing for mesh connections: just enough for keep-alive
+//! requests with bounded heads and bodies, on any stream (TLS in practice).
+//!
+//! Requests: `GET` or `POST`, a `Content-Length` body for `POST`.
+//! Responses: always a `Content-Length` body. Chunked encoding, trailers and
+//! pipelining are not used by either side.
+
+use std::io::{BufRead, Read, Write};
+
+/// Longest request or status line and header line.
+const LINE: u64 = 8 << 10;
+/// Total header bytes.
+const HEAD: usize = 32 << 10;
+
+pub(crate) struct Head {
+    pub method: String,
+    pub path: String,
+    pub content_length: u64,
+    pub close: bool,
+}
+
+fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    if r.take(LINE).read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(line))
+}
+
+fn invalid(what: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string())
+}
+
+/// Reads header lines up to the blank line: (content length, connection close).
+fn headers(r: &mut impl BufRead) -> std::io::Result<(u64, bool)> {
+    let (mut len, mut close, mut total) = (0u64, false, 0usize);
+    loop {
+        let h = read_line(r)?.ok_or_else(|| invalid("connection closed in header"))?;
+        total += h.len();
+        if total > HEAD || !h.ends_with('\n') {
+            return Err(invalid("header too long"));
+        }
+        if h == "\r\n" || h == "\n" {
+            return Ok((len, close));
+        }
+        let Some((name, value)) = h.split_once(':') else { return Err(invalid("malformed header")) };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            len = value.parse().map_err(|_| invalid("bad content-length"))?;
+        } else if name.eq_ignore_ascii_case("connection") {
+            close = value.eq_ignore_ascii_case("close");
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(invalid("transfer-encoding is not supported"));
+        }
+    }
+}
+
+/// Reads a request head, or `None` at a clean end of the connection.
+pub(crate) fn read_request(r: &mut impl BufRead) -> std::io::Result<Option<Head>> {
+    let Some(line) = read_line(r)? else { return Ok(None) };
+    let mut parts = line.split_ascii_whitespace();
+    let (Some(method), Some(path), Some("HTTP/1.1")) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(invalid("malformed request line"));
+    };
+    let (content_length, close) = headers(r)?;
+    Ok(Some(Head { method: method.to_string(), path: path.to_string(), content_length, close }))
+}
+
+/// Reads a body of `len` bytes, refusing bodies over `limit`.
+pub(crate) fn read_body(r: &mut impl Read, len: u64, limit: u64) -> std::io::Result<Vec<u8>> {
+    if len > limit {
+        return Err(invalid("body too large"));
+    }
+    let mut body = vec![0; len as usize];
+    r.read_exact(&mut body)?;
+    Ok(body)
+}
+
+/// Writes a response; returns the size of its head.
+pub(crate) fn write_response(w: &mut impl Write, status: u16, body: &[u8], close: bool) -> std::io::Result<usize> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Content Too Large",
+        503 => "Service Unavailable",
+        _ => "Internal Server Error",
+    };
+    let conn = if close { "close" } else { "keep-alive" };
+    // One write for head and small bodies keeps TLS records few.
+    let mut out = Vec::with_capacity(128 + body.len().min(64 << 10));
+    write!(out, "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n", body.len())?;
+    let head = out.len();
+    if body.len() <= 64 << 10 {
+        out.extend_from_slice(body);
+        w.write_all(&out)?;
+    } else {
+        w.write_all(&out)?;
+        w.write_all(body)?;
+    }
+    w.flush()?;
+    Ok(head)
+}
+
+pub(crate) fn write_request(
+    w: &mut impl Write,
+    method: &str,
+    host: &str,
+    path: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(160 + body.len());
+    write!(out, "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\n\r\n", body.len())?;
+    out.extend_from_slice(body);
+    w.write_all(&out)?;
+    w.flush()
+}
+
+/// Reads a response: (status, body, whether the server will close).
+pub(crate) fn read_response(r: &mut impl BufRead, limit: u64) -> std::io::Result<(u16, Vec<u8>, bool)> {
+    let line = read_line(r)?.ok_or_else(|| invalid("connection closed before the response"))?;
+    let mut parts = line.split_ascii_whitespace();
+    let status = match (parts.next(), parts.next()) {
+        (Some("HTTP/1.1"), Some(s)) => s.parse::<u16>().map_err(|_| invalid("bad status"))?,
+        _ => return Err(invalid("malformed status line")),
+    };
+    let (len, close) = headers(r)?;
+    let body = read_body(r, len, limit)?;
+    Ok((status, body, close))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_bounds() {
+        let mut buf = Vec::new();
+        write_request(&mut buf, "POST", "n1", "/v1/have", b"abc").unwrap();
+        let mut r = std::io::BufReader::new(&buf[..]);
+        let h = read_request(&mut r).unwrap().unwrap();
+        assert_eq!((h.method.as_str(), h.path.as_str(), h.content_length, h.close), ("POST", "/v1/have", 3, false));
+        assert_eq!(read_body(&mut r, h.content_length, 10).unwrap(), b"abc");
+        assert!(read_request(&mut r).unwrap().is_none());
+
+        let mut buf = Vec::new();
+        write_response(&mut buf, 404, b"", true).unwrap();
+        let (s, b, close) = read_response(&mut std::io::BufReader::new(&buf[..]), 10).unwrap();
+        assert_eq!((s, b.len(), close), (404, 0, true));
+
+        let big = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(40 << 10));
+        assert!(read_request(&mut std::io::BufReader::new(big.as_bytes())).is_err());
+        let chunked = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert!(read_request(&mut std::io::BufReader::new(chunked.as_bytes())).is_err());
+        assert!(read_body(&mut &b"0123456789"[..], 10, 5).is_err());
+        assert!(read_request(&mut std::io::BufReader::new(&b"GET / HTTP/1.0\r\n\r\n"[..])).is_err());
+    }
+}
