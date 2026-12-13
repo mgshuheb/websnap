@@ -25,8 +25,10 @@ async function publisher(root) {
   const publish = async (title, { signed = true } = {}) => {
     const src = path.join(root, 'src')
     web(src, title)
-    const p = await ws.pack(src, { store, signingKey: signed ? path.join(root, 'release.key') : undefined })
-    await ws.push(p.snapshot, bucket, { store, name: 'stable' })
+    // The snapshot signature and the channel's release statement.
+    const signingKey = signed ? path.join(root, 'release.key') : undefined
+    const p = await ws.pack(src, { store, signingKey })
+    await ws.push(p.snapshot, bucket, { store, name: 'stable', signingKey })
     return p.snapshot
   }
   return { bucket, publicKey: key.publicKey, publish }

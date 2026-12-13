@@ -14,6 +14,13 @@ type TrustOptions struct {
 	TrustedKeys []string
 	// RequireSignature fails unless the snapshot is signed by a trusted key.
 	RequireSignature bool
+	// RequireRelease fails unless a bucket reference carries a release
+	// statement signed by a trusted key. A channel once seen with one
+	// requires it from then on regardless.
+	RequireRelease bool
+	// AllowDowngrade accepts a release older than one already accepted
+	// from the same channel.
+	AllowDowngrade bool
 }
 
 func (t *TrustOptions) args() []string {
@@ -26,6 +33,12 @@ func (t *TrustOptions) args() []string {
 	}
 	if t.RequireSignature {
 		a = append(a, "--require-signature")
+	}
+	if t.RequireRelease {
+		a = append(a, "--require-release")
+	}
+	if t.AllowDowngrade {
+		a = append(a, "--allow-downgrade")
 	}
 	return a
 }
@@ -137,6 +150,18 @@ type PushOptions struct {
 	// Name is the reference to set at the destination. Default: the
 	// snapshot argument, when it is a reference name.
 	Name string
+	// SigningKey is a secret key file to sign a bucket reference's release
+	// statement with.
+	SigningKey string
+	// Expires makes receivers refuse the release after this long (whole
+	// seconds; publish again to extend it). Buckets only.
+	Expires time.Duration
+	// Platforms the release is for, as <os>-<arch> (linux-x86_64,
+	// macos-aarch64, windows-x86_64). Buckets only.
+	Platforms []string
+	// MinReceiver is the oldest WebSnap version (MAJOR.MINOR.PATCH) able to
+	// install the release. Buckets only.
+	MinReceiver string
 	// AllowHTTP permits a plain http:// object storage endpoint. Local
 	// development only.
 	AllowHTTP bool
@@ -153,6 +178,14 @@ func (c *Client) Push(ctx context.Context, snapshot, destination string, o *Push
 			a = append(a, "--activate")
 		}
 		a = appendOpt(a, "--name", o.Name)
+		a = appendOpt(a, "--sign", o.SigningKey)
+		if o.Expires > 0 {
+			a = append(a, "--expires", strconv.FormatInt(int64((o.Expires+time.Second-1)/time.Second), 10)+"s")
+		}
+		for _, p := range o.Platforms {
+			a = append(a, "--platform", p)
+		}
+		a = appendOpt(a, "--min-receiver", o.MinReceiver)
 		if o.AllowHTTP {
 			a = append(a, "--allow-http")
 		}

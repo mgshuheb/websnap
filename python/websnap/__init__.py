@@ -182,8 +182,18 @@ def _common(store: Path | None, fsync: bool) -> dict[str, Any]:
     return {"store": _path(store), "fsync": fsync}
 
 
-def _trust(trusted_keys: Iterable[str] | None, require_signature: bool) -> dict[str, Any]:
-    return {"trusted_keys": _paths(trusted_keys), "require_signature": require_signature}
+def _trust(
+    trusted_keys: Iterable[str] | None,
+    require_signature: bool,
+    require_release: bool = False,
+    allow_downgrade: bool = False,
+) -> dict[str, Any]:
+    return {
+        "trusted_keys": _paths(trusted_keys),
+        "require_signature": require_signature,
+        "require_release": require_release,
+        "allow_downgrade": allow_downgrade,
+    }
 
 
 def pack(
@@ -303,6 +313,10 @@ def push(
     *,
     activate: bool = False,
     name: str | None = None,
+    signing_key: Path | None = None,
+    expires_in: int | None = None,
+    platforms: Iterable[str] | None = None,
+    min_receiver: str | None = None,
     retry: bool = True,
     allow_http: bool = False,
     store: Path | None = None,
@@ -315,8 +329,22 @@ def push(
     ``activate`` makes it the release root's current release atomically.
     Bucket credentials come from the environment (``AWS_*``,
     ``AZURE_STORAGE_SAS_TOKEN``, ``GOOGLE_*``).
+
+    For a bucket reference, ``signing_key`` signs its release statement;
+    ``expires_in`` (seconds), ``platforms`` (``linux-x86_64``, ...) and
+    ``min_receiver`` (``MAJOR.MINOR.PATCH``) limit who accepts it.
     """
-    opts = {"activate": activate, "name": name, "retry": retry, "allow_http": allow_http, **_common(store, True)}
+    opts = {
+        "activate": activate,
+        "name": name,
+        "signing_key": _path(signing_key),
+        "expires_in": expires_in,
+        "platforms": list(platforms or []),
+        "min_receiver": min_receiver,
+        "retry": retry,
+        "allow_http": allow_http,
+        **_common(store, True),
+    }
     return cast(TransferResult, _call("push", [snapshot, os.fspath(destination)], opts, progress, cancel))
 
 
@@ -351,6 +379,8 @@ def pull(
     *,
     trusted_keys: Iterable[str] | None = None,
     require_signature: bool = False,
+    require_release: bool = False,
+    allow_downgrade: bool = False,
     retry: bool = True,
     allow_http: bool = False,
     store: Path | None = None,
@@ -360,11 +390,15 @@ def pull(
 ) -> TransferResult:
     """Fetches a snapshot into the store from a bucket (with a reference name or
     identity), a descriptor URL (``https://.../refs/NAME.snap.json``), a
-    published bundle (``https://.../app.snap``) or a release root."""
+    published bundle (``https://.../app.snap``) or a release root.
+
+    A release older than one already accepted from the same channel is
+    refused unless ``allow_downgrade``; ``require_release`` refuses a
+    reference without a trusted release statement."""
     opts = {
         "retry": retry,
         "allow_http": allow_http,
-        **_trust(trusted_keys, require_signature),
+        **_trust(trusted_keys, require_signature, require_release, allow_downgrade),
         **_common(store, fsync),
     }
     return cast(TransferResult, _call("pull", [os.fspath(source), snapshot], opts, progress, cancel))
@@ -377,6 +411,8 @@ def sync(
     *,
     trusted_keys: Iterable[str] | None = None,
     require_signature: bool = False,
+    require_release: bool = False,
+    allow_downgrade: bool = False,
     keep_releases: int = 3,
     dry_run: bool = False,
     hooks: Path | None = None,
@@ -402,7 +438,7 @@ def sync(
         "retry": retry,
         "allow_http": allow_http,
         "fsync": fsync,
-        **_trust(trusted_keys, require_signature),
+        **_trust(trusted_keys, require_signature, require_release, allow_downgrade),
     }
     return cast(SyncResult, _call("sync", [source, snapshot, _path(root)], opts, progress, cancel))
 

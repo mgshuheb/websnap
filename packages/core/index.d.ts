@@ -28,6 +28,13 @@ export interface TrustOptions {
   trustedKeys?: string[]
   /** Fail unless signed by a trusted key. */
   requireSignature?: boolean
+  /**
+   * Fail unless a bucket reference carries a release statement signed by a trusted key.
+   * A channel once seen with one requires it from then on regardless.
+   */
+  requireRelease?: boolean
+  /** Accept a release older than one already accepted from the same channel (an intended downgrade). */
+  allowDowngrade?: boolean
 }
 
 export interface PackOptions extends StoreOptions {
@@ -80,6 +87,20 @@ export interface Descriptor {
   requires?: string[]
   /** Informational runtime requirements, e.g. `{ node: ">=20" }`. Never executed. */
   runtime?: Record<string, string>
+  signatures?: Signature[]
+  /** On bucket references: the publisher's statement binding the snapshot to the channel. */
+  release?: ReleaseStatement
+}
+
+export interface ReleaseStatement {
+  channel: string
+  /** Grows with every publication to the channel. */
+  sequence: number
+  /** Seconds since the Unix epoch. */
+  issued: number
+  expires?: number
+  platforms?: string[]
+  minReceiver?: string
   signatures?: Signature[]
 }
 
@@ -149,6 +170,14 @@ export interface PushOptions extends StoreOptions {
   activate?: boolean
   /** Reference name to set on the destination. Defaults to `snapshot` when that is a reference name. */
   name?: string
+  /** Buckets: secret key file to sign the reference's release statement with. */
+  signingKey?: string
+  /** Buckets: seconds after which receivers refuse the release; publish again to extend it. */
+  expiresIn?: number
+  /** Buckets: platforms the release is for, as `<os>-<arch>` (`linux-x86_64`, `macos-aarch64`, `windows-x86_64`). */
+  platforms?: string[]
+  /** Buckets: oldest WebSnap receiver version (`MAJOR.MINOR.PATCH`) able to install the release. */
+  minReceiver?: string
   /** Retry transient transport failures, resuming the transfer (default `true`). */
   retry?: boolean
   /** Permit a plain `http://` object storage endpoint. Local development only. */

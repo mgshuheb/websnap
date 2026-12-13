@@ -39,6 +39,21 @@ type Descriptor struct {
 	// Signatures are checked by Verify, Restore, Pull and Sync against
 	// TrustOptions.
 	Signatures []Signature `json:"signatures,omitempty"`
+	// Release is the publisher's statement binding a bucket reference to
+	// its channel; absent elsewhere.
+	Release *ReleaseStatement `json:"release,omitempty"`
+}
+
+// ReleaseStatement orders the releases of a channel and limits who
+// accepts them. Receivers refuse one older than they already accepted.
+type ReleaseStatement struct {
+	Channel     string      `json:"channel"`
+	Sequence    uint64      `json:"sequence"`
+	Issued      int64       `json:"issued"`
+	Expires     int64       `json:"expires,omitempty"`
+	Platforms   []string    `json:"platforms,omitempty"`
+	MinReceiver string      `json:"min_receiver,omitempty"`
+	Signatures  []Signature `json:"signatures,omitempty"`
 }
 
 // Entry is one path of a snapshot, listed by Inspect with Files.
