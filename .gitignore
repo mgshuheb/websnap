@@ -32,3 +32,6 @@ examples/frameworks/*/.svelte-kit/
 examples/frameworks/*/.astro/
 examples/frameworks/*/.react-router/
 examples/frameworks/*/.angular/
+
+# Tauri example: generated capability schemas
+examples/desktop/tauri/gen/

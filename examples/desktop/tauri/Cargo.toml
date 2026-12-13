@@ -1,0 +1,18 @@
+[package]
+name = "websnap-example-tauri"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Built on its own, not as part of the repository's workspace.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+websnap-core = { path = "../../../crates/websnap-core" }
+serde_json = "1"
+url = "2"
