@@ -402,6 +402,7 @@ def pull(
     threshold: int | None = None,
     max_age: int | None = None,
     state_dir: Path | None = None,
+    peers: Iterable[str] | None = None,
     retry: bool = True,
     allow_http: bool = False,
     store: Path | None = None,
@@ -420,8 +421,11 @@ def pull(
     decide, following rotations the bucket publishes; ``threshold`` asks
     for that many distinct trusted signers; ``max_age`` (seconds) refuses
     older statements; ``state_dir`` keeps accepted-release state outside
-    the store."""
+    the store. ``peers`` (``websnap share`` servers, ``http://HOST:PORT``)
+    are asked for content-addressed objects before the bucket; what they
+    return is verified."""
     opts = {
+        "peers": _paths(peers),
         "retry": retry,
         "allow_http": allow_http,
         **_trust(
@@ -452,6 +456,7 @@ def sync(
     threshold: int | None = None,
     max_age: int | None = None,
     state_dir: Path | None = None,
+    peers: Iterable[str] | None = None,
     keep_releases: int = 3,
     dry_run: bool = False,
     hooks: Path | None = None,
@@ -478,6 +483,7 @@ def sync(
         "dry_run": dry_run,
         "hooks": _path(hooks),
         "retry_quarantined": retry_quarantined,
+        "peers": _paths(peers),
         "retry": retry,
         "allow_http": allow_http,
         "fsync": fsync,

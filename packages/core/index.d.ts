@@ -224,6 +224,11 @@ export interface DeploymentResult {
 }
 
 export interface PullOptions extends StoreOptions, TrustOptions {
+  /**
+   * Buckets: peers (`websnap share`, e.g. `http://10.0.0.5:8417`) to fetch content-addressed
+   * objects from before the bucket. What they return is verified; plain HTTP is accepted on the LAN.
+   */
+  peers?: string[]
   /** Permit plain `http://` sources. Default `false`. */
   allowHttp?: boolean
 }
@@ -245,6 +250,11 @@ export interface TransferResult {
 }
 
 export interface SyncOptions extends StoreOptions, TrustOptions {
+  /**
+   * Buckets: peers (`websnap share`, e.g. `http://10.0.0.5:8417`) to fetch content-addressed
+   * objects from before the bucket. What they return is verified; plain HTTP is accepted on the LAN.
+   */
+  peers?: string[]
   /** Release directories to keep, the current one included. Default 3. */
   keepReleases?: number
   /** Report whether the release root would change, reading only the descriptor. */

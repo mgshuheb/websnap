@@ -264,6 +264,10 @@ func isHosting(destination string) bool {
 // PullOptions configures Pull.
 type PullOptions struct {
 	TrustOptions
+	// Peers are servers started with websnap share to fetch content-addressed
+	// objects from before the bucket; what they return is verified. Buckets
+	// and descriptor URLs only.
+	Peers []string
 	// AllowHTTP permits plain http:// sources. Local development only.
 	AllowHTTP bool
 }
@@ -276,6 +280,9 @@ func (c *Client) Pull(ctx context.Context, source, snapshot string, o *PullOptio
 	a := []string{"pull"}
 	if o != nil {
 		a = append(a, o.TrustOptions.args()...)
+		for _, p := range o.Peers {
+			a = append(a, "--peer", p)
+		}
 		if o.AllowHTTP {
 			a = append(a, "--allow-http")
 		}
@@ -287,6 +294,10 @@ func (c *Client) Pull(ctx context.Context, source, snapshot string, o *PullOptio
 // SyncOptions configures Sync.
 type SyncOptions struct {
 	TrustOptions
+	// Peers are servers started with websnap share to fetch content-addressed
+	// objects from before the bucket; what they return is verified. Buckets
+	// and descriptor URLs only.
+	Peers []string
 	// KeepReleases is how many release directories to keep, the current one
 	// included. Default 3.
 	KeepReleases int
@@ -319,6 +330,9 @@ func (o *SyncOptions) args() []string {
 	}
 	if o.RetryQuarantined {
 		a = append(a, "--retry-quarantined")
+	}
+	for _, p := range o.Peers {
+		a = append(a, "--peer", p)
 	}
 	return a
 }
