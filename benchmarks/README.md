@@ -123,14 +123,14 @@ each release; tarring is not timed.
 
 | Step | Tool | Median | Range | CPU | Peak RSS | Bytes | Notes |
 |---|---|---:|---:|---:|---:|---:|---|
-| produce | websnap | 0.71 s | 0.70–0.90 | 1.48 s | 41 MB | 1,531,093 | pack v2 into a store holding v1, export a `.snap.delta` |
-| apply | websnap | 3.32 s | 2.43–5.36 | 3.75 s | 30 MB | 1,531,093 | import, then restore the 1 GB tree, verified and synced |
-| produce | xdelta3 | 4.94 s | 4.65–5.19 | 4.84 s | 1.6 GB | 5,101 | VCDIFF of v2.tar against v1.tar, 1 GiB source window |
-| apply | xdelta3 | 2.30 s | 2.05–3.50 | 2.26 s | 1.0 GB | 5,101 | decode v2.tar; not untarred |
-| produce | zsyncmake | 3.47 s | 3.45–3.69 | 3.43 s | 2 MB | 1,990,609 | control file for v2.tar |
-| apply | zsync | 4.47 s | 4.34–5.10 | 4.43 s | 11 MB | 2,035,665 | range requests over local HTTP; SHA-1 of v2.tar checked; not untarred |
-| produce | casync | 6.87 s | 6.84–6.89 | 6.80 s | 7 MB | 1,077,420 | chunk v2 into a store holding v1 |
-| apply | casync | 15.37 s | 13.93–15.83 | 13.54 s | 18 MB | 1,077,420 | extract the v2 tree, seeded with v1 |
+| produce | websnap | 0.99 s | 0.96–1.03 | 2.00 s | 46 MB | 57,878 | pack v2 into a store holding v1, export a `.snap.delta` (manifest as a delta against v1) |
+| apply | websnap | 2.66 s | 2.13–3.10 | 3.16 s | 32 MB | 57,878 | import, then restore the 1 GB tree, verified and synced |
+| produce | xdelta3 | 4.94 s | 4.75–5.24 | 4.92 s | 1.6 GB | 5,101 | VCDIFF of v2.tar against v1.tar, 1 GiB source window |
+| apply | xdelta3 | 1.76 s | 1.70–2.09 | 1.75 s | 1.0 GB | 5,101 | decode v2.tar; not untarred |
+| produce | zsyncmake | 3.54 s | 3.50–4.22 | 3.49 s | 2 MB | 1,990,609 | control file for v2.tar |
+| apply | zsync | 4.85 s | 4.83–5.12 | 4.81 s | 11 MB | 2,035,665 | range requests over local HTTP; SHA-1 of v2.tar checked; not untarred |
+| produce | casync | 7.50 s | 7.18–7.57 | 7.47 s | 7 MB | 1,077,070 | chunk v2 into a store holding v1 |
+| apply | casync | 14.73 s | 13.67–15.86 | 13.02 s | 18 MB | 1,077,070 | extract the v2 tree, seeded with v1 |
 
 Byte counts are exact, from the JSON output; CPU time and peak RSS are the
 medians of the samples.
@@ -167,16 +167,14 @@ medians of the samples.
   xdelta3 needs 5.0 KiB for this change because it encodes byte-level
   differences, including the renamed paths inside the tarball. It held 1.6 GB
   in memory to produce the delta and 1.0 GB to apply it, and its output is a
-  tarball that still has to be unpacked. casync's new chunks come to
-  1.03 MiB, and zsync fetched 1.94 MiB. websnap's `.snap.delta` is 1.46 MiB,
-  almost all of it the complete manifest of 24,782 files: the bundle format
-  carries the whole manifest, while `push` and `pull` over the transfer
-  protocol send a manifest delta (64.5 KiB in total for the same change,
-  above). Sending a manifest delta in `.snap.delta` bundles too is the
-  obvious improvement. websnap was the fastest to produce the update and
-  the only one whose apply step ends with the verified tree in place; the
-  others either need an unpack step (xdelta3, zsync) or took longer
-  (casync, 15.4 s).
+  tarball that still has to be unpacked. websnap's `.snap.delta` is 56.5 KiB:
+  the changed content plus the manifest of 24,782 files as a delta against
+  v1's manifest (before bundles carried manifest deltas it was 1.46 MiB,
+  almost all of it the complete manifest). casync's new chunks come to
+  1.03 MiB, and zsync fetched 1.94 MiB. websnap was the fastest to produce
+  the update and the only one whose apply step ends with the verified tree
+  in place; the others either need an unpack step (xdelta3, zsync) or took
+  longer (casync, 14.7 s).
 
 ## Not measured
 
