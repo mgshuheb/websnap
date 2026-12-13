@@ -66,6 +66,15 @@ impl PublicKey {
         Self::parse(&fs::read_to_string(path).map_err(Error::io("read", path))?)
     }
 
+    /// Parses `ed25519:<hex>` or reads a file containing it.
+    pub fn from_spec(spec: &str) -> Result<PublicKey> {
+        if Path::new(spec).is_file() { PublicKey::load(Path::new(spec)) } else { PublicKey::parse(spec) }
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+
     pub fn verify(&self, snapshot: &ObjectId, sig: &Signature) -> Result<()> {
         self.verify_message(&message(snapshot), sig)
             .map_err(|_| Error::Signature(format!("invalid signature by {self} for snapshot {snapshot}")))
@@ -177,15 +186,40 @@ pub enum Authenticity {
 /// Checks signatures. Every present signature must be cryptographically valid;
 /// a malformed or invalid signature is an error even when untrusted.
 pub fn check(snapshot: &ObjectId, sigs: &[Signature], trusted: &[PublicKey]) -> Result<Authenticity> {
-    let mut result = if sigs.is_empty() { Authenticity::Unsigned } else { Authenticity::SignedUntrusted };
+    Ok(tally(&message(snapshot), sigs, trusted, 1)?.0)
+}
+
+/// Verifies every signature over `msg` (an invalid one is an error, whoever
+/// made it) and counts the distinct trusted keys among the signers. The
+/// result is `Trusted` when at least `threshold` of them signed.
+pub(crate) fn tally(
+    msg: &[u8],
+    sigs: &[Signature],
+    trusted: &[PublicKey],
+    threshold: usize,
+) -> Result<(Authenticity, usize)> {
+    let mut signers: Vec<PublicKey> = Vec::new();
     for s in sigs {
         let key = PublicKey::parse(&s.key).map_err(|_| Error::Signature("malformed signer key".into()))?;
-        key.verify(snapshot, s)?;
-        if trusted.contains(&key) {
-            result = Authenticity::Trusted { key: key.to_string() };
+        key.verify_message(msg, s)?;
+        if trusted.contains(&key) && !signers.contains(&key) {
+            signers.push(key);
         }
     }
-    Ok(result)
+    let auth = match signers.first() {
+        Some(k) if signers.len() >= threshold.max(1) => Authenticity::Trusted { key: k.to_string() },
+        _ if sigs.is_empty() => Authenticity::Unsigned,
+        _ => Authenticity::SignedUntrusted,
+    };
+    Ok((auth, signers.len()))
+}
+
+fn shortfall(what: &str, n: usize, threshold: usize, auth: &Authenticity) -> Error {
+    Error::Signature(match (auth, threshold) {
+        (Authenticity::Unsigned, _) => format!("{what} is not signed"),
+        (_, 1) => format!("{what} is not signed by a trusted key"),
+        _ => format!("{what} is signed by {n} of the {threshold} trusted keys it requires"),
+    })
 }
 
 /// Which signers a consumer trusts and whether a trusted signature is
@@ -201,53 +235,92 @@ pub struct TrustPolicy {
     /// Accept a release statement older than one already accepted for the
     /// same channel (an intended downgrade).
     pub allow_downgrade: bool,
+    /// Distinct trusted keys that must sign (0 or 1: one). Taken from the
+    /// trust root's release role when one is pinned.
+    pub threshold: usize,
+    /// A pinned trust root. Its release role replaces `trusted` and
+    /// `threshold`, and release statements become required; rotations
+    /// published in the bucket are followed (see [`crate::root`]).
+    pub root: Option<std::sync::Arc<crate::root::Root>>,
+    /// Refuse a release statement issued longer ago than this many seconds,
+    /// which bounds how old a release a receiver can be given when it has no
+    /// record of the channel yet.
+    pub max_age: Option<u64>,
+    /// Where receiver state (accepted releases, followed roots) is kept.
+    /// Default: `$WEBSNAP_STATE_DIR`, else the store's `state` directory.
+    pub state_dir: Option<std::path::PathBuf>,
 }
 
 impl TrustPolicy {
     /// Builds a policy from keys given as `ed25519:<hex>` or as paths to
     /// files containing one.
     pub fn from_specs(keys: &[String], require_signature: bool) -> Result<TrustPolicy> {
-        let trusted = keys
-            .iter()
-            .map(|k| if Path::new(k).is_file() { PublicKey::load(Path::new(k)) } else { PublicKey::parse(k) })
-            .collect::<Result<_>>()?;
+        let trusted = keys.iter().map(|k| PublicKey::from_spec(k)).collect::<Result<_>>()?;
         Ok(TrustPolicy { trusted, require_signature, ..Default::default() })
     }
 
     pub fn required(&self) -> bool {
-        self.require_signature || !self.trusted.is_empty()
+        self.require_signature || !self.trusted.is_empty() || self.root.is_some()
+    }
+
+    pub fn threshold(&self) -> usize {
+        self.threshold.max(1)
+    }
+
+    /// This policy with `root`'s release role as the trusted keys and
+    /// threshold, and release statements required.
+    pub fn under_root(&self, root: &crate::root::Root) -> Result<TrustPolicy> {
+        Ok(TrustPolicy {
+            trusted: root.release_keys()?,
+            threshold: root.roles.release.threshold as usize,
+            require_signature: true,
+            require_release: true,
+            root: None,
+            ..self.clone()
+        })
+    }
+
+    /// Pins the trust root in a file.
+    pub fn with_root_file(mut self, path: &Path) -> Result<TrustPolicy> {
+        let root = crate::root::Root::load(path)?;
+        root.verify_self()?;
+        self.root = Some(std::sync::Arc::new(root));
+        Ok(self)
     }
 
     /// Checks a descriptor's snapshot signatures and its release statement's
     /// signatures, and fails if the policy is not met. A trusted release
     /// signature authenticates the snapshot too, since the statement covers
     /// the snapshot identity.
+    ///
+    /// With a pinned root and no bucket to follow its rotations from, the
+    /// pinned root's release role decides.
     pub fn enforce_descriptor(&self, d: &crate::Descriptor) -> Result<Authenticity> {
-        let mut auth = check(&d.snapshot, &d.signatures, &self.trusted)?;
+        if let Some(root) = &self.root {
+            return self.under_root(root)?.enforce_descriptor(d);
+        }
+        let t = self.threshold();
+        let (mut auth, mut n) = tally(&message(&d.snapshot), &d.signatures, &self.trusted, t)?;
         if let Some(r) = &d.release {
-            match r.check_signatures(&d.snapshot, &self.trusted)? {
-                a @ Authenticity::Trusted { .. } => auth = a,
-                Authenticity::SignedUntrusted if auth == Authenticity::Unsigned => auth = Authenticity::SignedUntrusted,
-                _ => {}
+            let (ra, rn) = r.tally(&d.snapshot, &self.trusted, t)?;
+            match ra {
+                Authenticity::Trusted { .. } => (auth, n) = (ra, rn),
+                Authenticity::SignedUntrusted if auth == Authenticity::Unsigned => (auth, n) = (ra, rn),
+                _ => n = n.max(rn),
             }
         }
         if self.required() && !matches!(auth, Authenticity::Trusted { .. }) {
-            return Err(Error::Signature(match auth {
-                Authenticity::Unsigned => "snapshot is not signed".into(),
-                _ => "snapshot is not signed by a trusted key".into(),
-            }));
+            return Err(shortfall("snapshot", n, t, &auth));
         }
         Ok(auth)
     }
 
     /// Checks a snapshot's signatures and fails if the policy is not met.
     pub fn enforce(&self, snapshot: &ObjectId, sigs: &[Signature]) -> Result<Authenticity> {
-        let auth = check(snapshot, sigs, &self.trusted)?;
+        let t = self.threshold();
+        let (auth, n) = tally(&message(snapshot), sigs, &self.trusted, t)?;
         if self.required() && !matches!(auth, Authenticity::Trusted { .. }) {
-            return Err(Error::Signature(match auth {
-                Authenticity::Unsigned => "snapshot is not signed".into(),
-                _ => "snapshot is not signed by a trusted key".into(),
-            }));
+            return Err(shortfall("snapshot", n, t, &auth));
         }
         Ok(auth)
     }

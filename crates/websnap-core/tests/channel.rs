@@ -29,7 +29,8 @@ impl Publisher {
             d.signatures.push(self.key.sign(&id));
             self.store.put_descriptor(&d).unwrap();
         }
-        let release = ReleaseOptions { key: sign.then(|| self.key.clone()), ..Default::default() };
+        let release =
+            ReleaseOptions { keys: sign.then(|| self.key.clone()).into_iter().collect(), ..Default::default() };
         bucket::publish(&self.store, &self.bucket, &id, Some("stable"), &release).unwrap();
         id
     }

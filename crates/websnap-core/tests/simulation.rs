@@ -195,7 +195,7 @@ fn run(seed: u64, steps: usize) -> Counts {
     let t = TempDir::new(&format!("sim-{seed}"));
     let mut rng = Rng(seed);
     let key: Arc<SecretKey> = SecretKey::generate().unwrap().into();
-    let release = ReleaseOptions { key: Some(key.clone()), ..Default::default() };
+    let release = ReleaseOptions { keys: vec![key.clone()], ..Default::default() };
     let policy = TrustPolicy { trusted: vec![key.public()], require_signature: true, ..Default::default() };
     let b = FaultyBucket {
         inner: DirBucket::new(t.join("bucket")),

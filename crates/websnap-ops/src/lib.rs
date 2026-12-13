@@ -106,18 +106,32 @@ impl Options {
         let mut p = TrustPolicy::from_specs(&self.strs("trusted_keys")?, self.bool("require_signature", false)?)?;
         p.require_release = self.bool("require_release", false)?;
         p.allow_downgrade = self.bool("allow_downgrade", false)?;
+        p.threshold = self.u64("threshold")?.unwrap_or(1) as usize;
+        p.max_age = self.u64("max_age")?;
+        p.state_dir = self.str("state_dir")?.map(PathBuf::from);
+        if let Some(f) = self.str("trust_root")? {
+            if !p.trusted.is_empty() {
+                return Err(Error::InvalidArgument("`trust_root` and `trusted_keys` exclude each other".into()));
+            }
+            p = p.with_root_file(Path::new(&f))?;
+        }
         Ok(p)
     }
-    /// The release statement for a bucket reference: `signing_key`,
-    /// `expires_in` (seconds), `platforms`, `min_receiver`.
+    /// The release statement for a bucket reference: `signing_key` (one
+    /// path or a list, each adding a signature), `expires_in` (seconds),
+    /// `platforms`, `min_receiver`.
     fn release(&self) -> Result<Option<ReleaseOptions>> {
         let r = ReleaseOptions {
-            key: self.str("signing_key")?.map(|k| SecretKey::load(Path::new(&k))).transpose()?.map(Arc::new),
+            keys: self
+                .strs("signing_key")?
+                .iter()
+                .map(|k| SecretKey::load(Path::new(k)).map(Arc::new))
+                .collect::<Result<_>>()?,
             expires_in: self.u64("expires_in")?,
             platforms: self.strs("platforms")?,
             min_receiver: self.str("min_receiver")?,
         };
-        let given = r.key.is_some() || r.expires_in.is_some() || !r.platforms.is_empty() || r.min_receiver.is_some();
+        let given = !r.keys.is_empty() || r.expires_in.is_some() || !r.platforms.is_empty() || r.min_receiver.is_some();
         Ok(given.then_some(r))
     }
     fn http(&self) -> Result<HttpOptions> {
@@ -358,9 +372,14 @@ pub fn pull(source: &str, snapshot: Option<&str>, o: &Options) -> Result<Value> 
         return Ok(to_value(&o.retry(|| remote::pull_http(&store, source, snapshot, &http, check))?));
     }
     let spec = snapshot.ok_or_else(|| Error::InvalidArgument("pulling from a release root needs a snapshot".into()))?;
+    let policy = match &policy.root {
+        Some(r) => policy.under_root(r)?,
+        None => policy,
+    };
     let recv = ReceiveOptions {
-        trusted_keys: policy.trusted.clone(),
+        trusted_keys: policy.trusted,
         require_signature: policy.require_signature,
+        threshold: policy.threshold,
         ..Default::default()
     };
     let sopts = o.store_options()?;

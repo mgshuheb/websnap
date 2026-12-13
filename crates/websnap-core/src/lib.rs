@@ -30,6 +30,7 @@ pub mod protocol;
 pub mod release;
 pub mod remote;
 pub mod restore;
+pub mod root;
 pub mod sign;
 pub mod ssh;
 pub mod store;

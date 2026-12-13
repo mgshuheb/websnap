@@ -11,6 +11,7 @@ use websnap_core::hooks::Hooks;
 use websnap_core::hosting::{self, HostingOptions};
 use websnap_core::protocol::Conn;
 use websnap_core::remote;
+use websnap_core::root;
 use websnap_core::sign::{self, Authenticity, PublicKey, SecretKey};
 use websnap_core::store::{Access, GcOptions, StoreOptions};
 use websnap_core::sync::{self, ReceiveOptions, SyncReport};
@@ -136,6 +137,26 @@ enum Command {
     /// Manage signing keys
     #[command(subcommand)]
     Key(KeyCommand),
+    /// Manage trust roots: which keys sign releases, how many must agree,
+    /// and their rotation
+    #[command(subcommand)]
+    Root(RootCommand),
+    /// Add signatures to the release statement a bucket reference holds
+    ///
+    /// For thresholds: each holder of a release key co-signs the statement
+    /// the publisher wrote. The statement itself is not changed.
+    Cosign {
+        /// Bucket (s3://, gs://, azure://, file://)
+        bucket: String,
+        /// Reference name
+        name: String,
+        /// Secret key to sign with (repeatable)
+        #[arg(long, value_name = "FILE", required = true)]
+        key: Vec<PathBuf>,
+        /// Allow a plain http:// object storage endpoint (local development only)
+        #[arg(long)]
+        allow_http: bool,
+    },
     /// Send a snapshot to a release root (local directory or ssh://host/path), a
     /// bucket, or a hosting platform (netlify://, vercel://, cloudflare-pages://)
     Push {
@@ -293,14 +314,28 @@ struct TrustArgs {
     /// Accept a release older than one already accepted from the same channel
     #[arg(long)]
     allow_downgrade: bool,
+    /// Pinned trust root (a root.json): its release keys and threshold decide, and
+    /// rotations published in the bucket are followed
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["trusted_key", "threshold"])]
+    trust_root: Option<PathBuf>,
+    /// Distinct trusted keys that must sign
+    #[arg(long, value_name = "N")]
+    threshold: Option<usize>,
+    /// Refuse a release statement issued longer ago than this, e.g. 30d
+    #[arg(long, value_name = "DURATION", value_parser = parse_interval)]
+    max_age: Option<Duration>,
+    /// Keep accepted-release and root state here instead of in the store
+    /// [env: WEBSNAP_STATE_DIR]
+    #[arg(long, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
 }
 
 /// The release statement written with a bucket reference.
 #[derive(Args)]
 struct ReleaseArgs {
-    /// Sign the reference's release statement with this secret key (buckets)
+    /// Sign the reference's release statement with this secret key (repeatable; buckets)
     #[arg(long, value_name = "FILE")]
-    sign: Option<PathBuf>,
+    sign: Vec<PathBuf>,
     /// Receivers refuse the release after this long, e.g. 30d (buckets; republish to extend)
     #[arg(long, value_name = "DURATION", value_parser = parse_interval)]
     expires: Option<Duration>,
@@ -314,12 +349,12 @@ struct ReleaseArgs {
 
 impl ReleaseArgs {
     fn given(&self) -> bool {
-        self.sign.is_some() || self.expires.is_some() || !self.platform.is_empty() || self.min_receiver.is_some()
+        !self.sign.is_empty() || self.expires.is_some() || !self.platform.is_empty() || self.min_receiver.is_some()
     }
 
     fn options(&self) -> Result<websnap_core::release::ReleaseOptions, Error> {
         Ok(websnap_core::release::ReleaseOptions {
-            key: self.sign.as_deref().map(SecretKey::load).transpose()?.map(std::sync::Arc::new),
+            keys: self.sign.iter().map(|p| SecretKey::load(p).map(std::sync::Arc::new)).collect::<Result<_, _>>()?,
             expires_in: self.expires.map(|d| d.as_secs()),
             platforms: self.platform.clone(),
             min_receiver: self.min_receiver.clone(),
@@ -336,6 +371,73 @@ enum CacheCommand {
         /// Remove damaged objects so they can be fetched again
         #[arg(long)]
         repair: bool,
+    },
+}
+
+/// A role's keys and threshold on the command line.
+#[derive(Args)]
+struct RoleArgs {
+    /// Public key (ed25519:<hex>, or a file) allowed to sign root documents (repeatable)
+    #[arg(long, value_name = "KEY")]
+    root_key: Vec<String>,
+    /// Root keys that must sign a root document (default 1)
+    #[arg(long, value_name = "N")]
+    root_threshold: Option<u32>,
+    /// Public key allowed to sign releases (repeatable)
+    #[arg(long, value_name = "KEY")]
+    release_key: Vec<String>,
+    /// Release keys that must sign a release (default 1)
+    #[arg(long, value_name = "N")]
+    release_threshold: Option<u32>,
+    /// The root expires after this long, e.g. 365d
+    #[arg(long, value_name = "DURATION", value_parser = parse_interval)]
+    expires: Option<Duration>,
+}
+
+#[derive(Subcommand)]
+enum RootCommand {
+    /// Write version 1 of a trust root (unsigned; sign it with `root sign`)
+    Init {
+        #[command(flatten)]
+        roles: RoleArgs,
+        #[arg(long, short, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Write the next version of a trust root; roles not given are kept
+    /// (unsigned; a threshold of the current and of the new root keys sign it)
+    Rotate {
+        /// The current root
+        current: PathBuf,
+        #[command(flatten)]
+        roles: RoleArgs,
+        #[arg(long, short, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Add signatures to a trust root
+    Sign {
+        file: PathBuf,
+        /// Secret root key (repeatable)
+        #[arg(long, value_name = "FILE", required = true)]
+        key: Vec<PathBuf>,
+    },
+    /// Check a trust root's signatures, and that it may follow --previous
+    Verify {
+        file: PathBuf,
+        #[arg(long, value_name = "FILE")]
+        previous: Option<PathBuf>,
+    },
+    /// Publish a trust root to a bucket (roots/VERSION.root.json), where
+    /// receivers that pinned an earlier version find it
+    Publish {
+        file: PathBuf,
+        /// Bucket (s3://, gs://, azure://, file://)
+        bucket: String,
+        /// The root it replaces, when the bucket does not hold it
+        #[arg(long, value_name = "FILE")]
+        previous: Option<PathBuf>,
+        /// Allow a plain http:// object storage endpoint (local development only)
+        #[arg(long)]
+        allow_http: bool,
     },
 }
 
@@ -505,11 +607,75 @@ fn policy(t: &TrustArgs) -> Result<sign::TrustPolicy, Error> {
     let mut p = sign::TrustPolicy::from_specs(&t.trusted_key, t.require_signature)?;
     p.require_release = t.require_release;
     p.allow_downgrade = t.allow_downgrade;
+    p.threshold = t.threshold.unwrap_or(1);
+    p.max_age = t.max_age.map(|d| d.as_secs());
+    p.state_dir = t.state_dir.clone();
+    if let Some(f) = &t.trust_root {
+        p = p.with_root_file(f)?;
+    }
     Ok(p)
 }
 
-fn trusted_keys(t: &TrustArgs) -> Result<Vec<PublicKey>, Error> {
-    Ok(policy(t)?.trusted)
+/// The keys and threshold snapshot transfers (release roots, SSH) check.
+fn receive_trust(t: &TrustArgs) -> Result<(Vec<PublicKey>, usize, bool), Error> {
+    let p = policy(t)?;
+    let p = match &p.root {
+        Some(r) => p.under_root(r)?,
+        None => p,
+    };
+    Ok((p.trusted, p.threshold, p.require_signature))
+}
+
+impl RoleArgs {
+    fn role(
+        keys: &[String],
+        threshold: Option<u32>,
+        keep: Option<&root::Role>,
+        what: &str,
+    ) -> Result<root::Role, Error> {
+        if keys.is_empty() {
+            return match keep {
+                Some(r) if threshold.is_none() => Ok(r.clone()),
+                Some(r) => Ok(root::Role { threshold: threshold.unwrap_or(1), ..r.clone() }),
+                None => Err(Error::InvalidArgument(format!("pass at least one --{what}-key"))),
+            };
+        }
+        let keys = keys.iter().map(|k| PublicKey::from_spec(k)).collect::<Result<Vec<_>, _>>()?;
+        Ok(root::Role::new(&keys, threshold.unwrap_or(1)))
+    }
+
+    fn build(&self, version: u64, keep: Option<&root::Root>) -> Result<root::Root, Error> {
+        let r = root::Root::new(
+            version,
+            self.expires.map(|d| websnap_core::release::now() + d.as_secs()),
+            Self::role(&self.root_key, self.root_threshold, keep.map(|r| &r.roles.root), "root")?,
+            Self::role(&self.release_key, self.release_threshold, keep.map(|r| &r.roles.release), "release")?,
+        );
+        r.validate()?;
+        Ok(r)
+    }
+}
+
+fn write_root(r: &root::Root, path: &Path) -> Result<(), Error> {
+    std::fs::write(path, r.to_json()).map_err(|e| Error::Io { op: "write", path: path.into(), source: e })
+}
+
+fn emit_root(out: &Out, r: &root::Root, file: &Path, status: &str) {
+    let signed = r.signatures.len();
+    out.emit(
+        json!({"file": file, "version": r.version, "expires": r.expires, "roles": r.roles, "signatures": signed, "status": status}),
+        || {
+            let role = |x: &root::Role| format!("{} of {} keys", x.threshold, x.keys.len());
+            vec![
+                ("Root", file.display().to_string()),
+                ("Version", r.version.to_string()),
+                ("Root role", role(&r.roles.root)),
+                ("Release role", role(&r.roles.release)),
+                ("Signatures", signed.to_string()),
+                ("Status", status.to_string()),
+            ]
+        },
+    );
 }
 
 fn check_trust(d: &Descriptor, t: &TrustArgs) -> Result<Authenticity, Error> {
@@ -829,6 +995,57 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 vec![("Public key", k.public().to_string()), ("Secret key", output.display().to_string())]
             });
         }
+        Command::Root(RootCommand::Init { roles, output }) => {
+            let r = roles.build(1, None)?;
+            write_root(&r, &output)?;
+            emit_root(out, &r, &output, "unsigned: sign it with `websnap root sign`");
+        }
+        Command::Root(RootCommand::Rotate { current, roles, output }) => {
+            let cur = root::Root::load(&current)?;
+            let r = roles.build(cur.version + 1, Some(&cur))?;
+            write_root(&r, &output)?;
+            emit_root(out, &r, &output, "unsigned: the current and the new root keys sign it");
+        }
+        Command::Root(RootCommand::Sign { file, key }) => {
+            let mut r = root::Root::load(&file)?;
+            for k in &key {
+                r.sign(&SecretKey::load(k)?)?;
+            }
+            write_root(&r, &file)?;
+            let status = match r.verify_self() {
+                Ok(()) => "signed by its root threshold".to_string(),
+                Err(e) => e.to_string(),
+            };
+            emit_root(out, &r, &file, &status);
+        }
+        Command::Root(RootCommand::Verify { file, previous }) => {
+            let r = root::Root::load(&file)?;
+            match &previous {
+                Some(p) => root::Root::load(p)?.verify_successor(&r)?,
+                None => r.verify_self()?,
+            }
+            r.check_expiry(websnap_core::release::now())?;
+            emit_root(out, &r, &file, if previous.is_some() { "valid successor" } else { "valid" });
+        }
+        Command::Root(RootCommand::Publish { file, bucket: dest, previous, allow_http }) => {
+            let r = root::Root::load(&file)?;
+            let previous = previous.as_deref().map(root::Root::load).transpose()?;
+            let target = bucket::open(&dest, &websnap_core::http::HttpOptions::from_env(allow_http))?;
+            with_retries(out, || bucket::publish_root(target.as_ref(), &r, previous.as_ref()))?;
+            emit_root(out, &r, &file, &format!("published to {}", target.describe()));
+        }
+        Command::Cosign { bucket: dest, name, key, allow_http } => {
+            let keys = key.iter().map(|k| SecretKey::load(k)).collect::<Result<Vec<_>, _>>()?;
+            let target = bucket::open(&dest, &websnap_core::http::HttpOptions::from_env(allow_http))?;
+            let r = with_retries(out, || bucket::cosign(target.as_ref(), &name, &keys.iter().collect::<Vec<_>>()))?;
+            out.emit(json!(r), || {
+                vec![
+                    ("Channel", r.channel.clone()),
+                    ("Release", r.sequence.to_string()),
+                    ("Signatures", r.signatures.len().to_string()),
+                ]
+            });
+        }
         Command::Key(KeyCommand::Public { key }) => {
             let k = SecretKey::load(&key)?;
             out.emit(json!({"public_key": k.public().to_string()}), || vec![("Public key", k.public().to_string())]);
@@ -942,11 +1159,8 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 Error::InvalidArgument("pulling from a release root needs a snapshot argument".into())
             })?;
             let store = open_store(g, Access::Shared, true)?;
-            let opts = ReceiveOptions {
-                trusted_keys: trusted_keys(&trust)?,
-                require_signature: trust.require_signature,
-                ..Default::default()
-            };
+            let (trusted_keys, threshold, require_signature) = receive_trust(&trust)?;
+            let opts = ReceiveOptions { trusted_keys, threshold, require_signature, ..Default::default() };
             let r = with_retries(out, || transfer_pull(g, &store, &source, &snapshot, &opts))?;
             emit_sync(out, &r);
         }
@@ -1024,12 +1238,14 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             })?;
             let rr = ReleaseRoot::new(&root);
             let store = rr.open_store(Access::Shared, store_opts(g, true))?;
+            let (trusted_keys, threshold, require_signature) = receive_trust(&trust)?;
             let opts = ReceiveOptions {
                 release_root: Some(root.clone()),
                 keep_releases: Some(keep_releases),
                 hooks,
-                trusted_keys: trusted_keys(&trust)?,
-                require_signature: trust.require_signature,
+                trusted_keys,
+                require_signature,
+                threshold,
             };
             let mut conn = Conn::new(
                 std::io::BufReader::with_capacity(1 << 20, std::io::stdin().lock()),

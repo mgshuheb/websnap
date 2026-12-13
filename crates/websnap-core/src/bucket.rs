@@ -24,7 +24,7 @@ use crate::codec::{self, Codec};
 use crate::control::Phase;
 use crate::deploy::{ActivateReport, ReleaseRoot};
 use crate::http::{HttpOptions, call_error, redact};
-use crate::release::{Admitted, ReleaseOptions, ReleaseState};
+use crate::release::{Admitted, Published, ReleaseOptions, ReleaseState};
 use crate::sign::TrustPolicy;
 use crate::store::{Compression, validate_ref_name};
 use crate::sync::SyncReport;
@@ -220,8 +220,9 @@ fn parallel<T: Sync>(store: &Store, items: &[T], f: impl Fn(&T) -> Result<()> + 
 }
 
 /// Uploads a snapshot and, with `name`, points the bucket's reference at it
-/// with a release statement (signed when `release` has a key) whose
-/// sequence follows the one the reference held.
+/// with a release statement (signed by each of `release`'s keys) whose
+/// sequence follows both the one the reference held and the last one this
+/// store published there, so a stale read cannot reuse a number.
 pub fn publish(
     store: &Store,
     bucket: &dyn Bucket,
@@ -281,18 +282,99 @@ pub fn publish(
     }
     let mut sent = descriptor.len() as u64;
     if let Some(n) = name {
-        let reference = Descriptor {
-            release: Some(crate::release::statement(snapshot, n, prev.as_ref(), release)?),
-            ..desc.clone()
-        }
-        .to_json();
+        let published = Published::in_store(store.root());
+        let channel = format!("{}#{n}", bucket.describe());
+        let read = prev.as_ref().and_then(|d| d.release.as_ref()).map_or(0, |r| r.sequence);
+        let statement = crate::release::statement_after(snapshot, n, read.max(published.last(&channel)?), release)?;
+        let sequence = statement.sequence;
+        let reference = Descriptor { release: Some(statement), ..desc.clone() }.to_json();
         bucket.put(&format!("refs/{n}.snap.json"), reference.as_bytes(), "application/json", Mutability::Mutable)?;
+        published.record(&channel, sequence)?;
         sent += reference.len() as u64;
     }
     report.up_to_date = complete;
     report.protocol_bytes = report.payload_bytes + report.manifest_bytes + sent;
     report.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+/// Adds signatures by `keys` to the release statement of the bucket
+/// reference `name`, so that a threshold of release keys can sign one
+/// statement. Existing signatures must be valid; the statement is otherwise
+/// unchanged. Returns the statement as written.
+///
+/// Buckets have no compare-and-swap: if the publisher replaces the reference
+/// at the same time, one of the two writes is lost and co-signing is
+/// repeated on the new statement.
+pub fn cosign(bucket: &dyn Bucket, name: &str, keys: &[&crate::sign::SecretKey]) -> Result<crate::release::Release> {
+    validate_ref_name(name)?;
+    let key = format!("refs/{name}.snap.json");
+    let mut d =
+        get_descriptor(bucket, &key)?.ok_or_else(|| Error::SnapshotNotFound(format!("{}/{key}", bucket.describe())))?;
+    let r = d.release.as_mut().ok_or_else(|| {
+        Error::InvalidArgument(format!("{key} has no release statement; publish it with push --name first"))
+    })?;
+    r.validate()?;
+    if r.channel != name {
+        return Err(Error::Signature(format!("{key} holds a statement for channel {}", r.channel)));
+    }
+    r.tally(&d.snapshot, &[], 1)?;
+    for k in keys {
+        r.sign(&d.snapshot, k);
+    }
+    r.validate()?;
+    let out = r.clone();
+    bucket.put(&key, d.to_json().as_bytes(), "application/json", Mutability::Mutable)?;
+    Ok(out)
+}
+
+/// Publishes a trust root as `roots/<version>.root.json`. It must be signed
+/// by its own root threshold and, past version 1, follow `previous` (or the
+/// version the bucket holds). An existing different root of that version is
+/// never replaced.
+pub fn publish_root(bucket: &dyn Bucket, root: &crate::root::Root, previous: Option<&crate::root::Root>) -> Result<()> {
+    use crate::root::Root;
+    root.verify_self()?;
+    if root.version > 1 {
+        let held;
+        let prev = match previous {
+            Some(p) => p,
+            None => {
+                held = bucket.get(&Root::key(root.version - 1), 1 << 20)?.map(|b| Root::from_json(&b)).transpose()?;
+                held.as_ref().ok_or_else(|| {
+                    Error::InvalidArgument(format!(
+                        "the bucket does not hold trust root version {}; pass it as the previous root",
+                        root.version - 1
+                    ))
+                })?
+            }
+        };
+        prev.verify_successor(root)?;
+    }
+    let key = Root::key(root.version);
+    if let Some(b) = bucket.get(&key, 1 << 20)? {
+        return match Root::from_json(&b) {
+            Ok(existing) if existing.digest()? == root.digest()? => {
+                // The same root, perhaps with other signatures: keep the
+                // union so no signer is lost.
+                let mut merged = existing;
+                for s in &root.signatures {
+                    if !merged.signatures.contains(s) {
+                        merged.signatures.retain(|x| x.key != s.key);
+                        merged.signatures.push(s.clone());
+                    }
+                }
+                merged.verify_self()?;
+                bucket.put(&key, merged.to_json().as_bytes(), "application/json", Mutability::Mutable)
+            }
+            _ => Err(Error::Conflict(format!(
+                "{} already holds a different trust root version {}",
+                bucket.describe(),
+                root.version
+            ))),
+        };
+    }
+    bucket.put(&key, root.to_json().as_bytes(), "application/json", Mutability::Mutable)
 }
 
 /// Fetches the snapshot a bucket descriptor names into `store`. `expected`,
@@ -312,8 +394,7 @@ pub fn fetch(
     policy: &TrustPolicy,
 ) -> Result<SyncReport> {
     let start = Instant::now();
-    let state = ReleaseState::in_store(store.root());
-    let (mut desc, admitted) = read_admitted(&state, bucket, descriptor, expected, policy)?;
+    let (mut desc, admitted, state) = read_admitted(&store.root().join("state"), bucket, descriptor, expected, policy)?;
     desc.release = None;
     let mut report = SyncReport { snapshot: desc.snapshot, artifact_bytes: desc.size, ..Default::default() };
 
@@ -366,20 +447,35 @@ pub fn fetch(
     Ok(report)
 }
 
-/// Reads a descriptor and applies `policy` to it.
+/// Reads a descriptor and applies `policy` to it, keeping receiver state in
+/// the policy's state directory or else `default_state`. With a pinned trust
+/// root, the bucket's root rotations are followed first and the newest
+/// root's release role decides which keys, and how many, must sign.
 fn read_admitted(
-    state: &ReleaseState,
+    default_state: &Path,
     bucket: &dyn Bucket,
     descriptor: &str,
     expected: Option<&str>,
     policy: &TrustPolicy,
-) -> Result<(Descriptor, Option<Admitted>)> {
+) -> Result<(Descriptor, Option<Admitted>, ReleaseState)> {
+    let dir = crate::release::state_dir(policy, default_state);
+    let now = crate::release::now();
+    let rooted;
+    let policy = match &policy.root {
+        Some(pinned) => {
+            let root = crate::root::follow(bucket, pinned, &dir, now)?;
+            rooted = policy.under_root(&root)?;
+            &rooted
+        }
+        None => policy,
+    };
+    let state = ReleaseState::in_dir(&dir);
     let desc = get_descriptor(bucket, descriptor)?
         .ok_or_else(|| Error::SnapshotNotFound(format!("{}/{descriptor}", bucket.describe())))?;
     check_expected(&desc, descriptor, expected)?;
     policy.enforce_descriptor(&desc)?;
-    let admitted = state.admit(policy, &bucket.describe(), descriptor, &desc, crate::release::now())?;
-    Ok((desc, admitted))
+    let admitted = state.admit(policy, &bucket.describe(), descriptor, &desc, now)?;
+    Ok((desc, admitted, state))
 }
 
 fn check_expected(desc: &Descriptor, key: &str, expected: Option<&str>) -> Result<()> {
@@ -414,8 +510,7 @@ pub fn check_release(
     expected: Option<&str>,
     policy: &TrustPolicy,
 ) -> Result<ReleaseUpdate> {
-    let state = ReleaseState::in_store(&root.root().join("store"));
-    let (desc, _) = read_admitted(&state, bucket, descriptor, expected, policy)?;
+    let (desc, ..) = read_admitted(&root.root().join("store").join("state"), bucket, descriptor, expected, policy)?;
     let changed = root.current()? != Some(desc.snapshot);
     Ok(ReleaseUpdate { snapshot: desc.snapshot, changed, fetched: None, activated: None })
 }
@@ -451,8 +546,7 @@ pub fn update_release(
     name: Option<&str>,
     policy: &TrustPolicy,
 ) -> Result<ReleaseUpdate> {
-    let state = ReleaseState::in_store(store.root());
-    let (desc, _) = read_admitted(&state, bucket, descriptor, expected, policy)?;
+    let (desc, ..) = read_admitted(&store.root().join("state"), bucket, descriptor, expected, policy)?;
     if root.current()? == Some(desc.snapshot) && store.has_snapshot(&desc.snapshot) {
         return Ok(ReleaseUpdate { snapshot: desc.snapshot, changed: false, fetched: None, activated: None });
     }

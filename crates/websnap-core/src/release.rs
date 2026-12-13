@@ -11,10 +11,17 @@
 //! all of them. Receivers remember the highest sequence they accepted from a
 //! trusted key for each channel and refuse anything older.
 //!
-//! This covers rollback, freeze and channel-substitution attacks for a
-//! single signing role. It is not The Update Framework: there are no
-//! separate root, targets, snapshot and timestamp roles, thresholds or
-//! delegations, and key rotation is done by changing the trusted keys.
+//! This covers rollback, freeze and channel-substitution attacks. A
+//! statement may carry several signatures; a receiver can require a
+//! threshold of distinct trusted keys, and a pinned trust root
+//! ([`crate::root`]) names those keys and rotates them. It is not The Update
+//! Framework: there are no separate targets, snapshot and timestamp roles,
+//! and no delegations.
+//!
+//! On first contact with a channel a receiver has no sequence to compare
+//! with; [`TrustPolicy::max_age`] bounds how old a release it accepts then
+//! (and always), and [`TrustPolicy::state_dir`] keeps the accepted sequences
+//! outside a store that may be deleted.
 //!
 //! The signed message is
 //! `"websnap-release-v1\0" || snapshot (32 bytes) || field...`, each field
@@ -62,8 +69,8 @@ pub struct Release {
 /// What a publisher states about a release besides its channel and order.
 #[derive(Clone, Default)]
 pub struct ReleaseOptions {
-    /// Signs the statement.
-    pub key: Option<std::sync::Arc<SecretKey>>,
+    /// Sign the statement (each key adds a signature, for thresholds).
+    pub keys: Vec<std::sync::Arc<SecretKey>>,
     /// How long the statement stays valid, in seconds.
     pub expires_in: Option<u64>,
     pub platforms: Vec<String>,
@@ -142,17 +149,16 @@ impl Release {
     /// Verifies every signature (an invalid one is an error even from an
     /// untrusted key) and reports whether a trusted key signed.
     pub fn check_signatures(&self, snapshot: &ObjectId, trusted: &[PublicKey]) -> Result<Authenticity> {
-        let msg = self.message(snapshot);
-        let mut result =
-            if self.signatures.is_empty() { Authenticity::Unsigned } else { Authenticity::SignedUntrusted };
-        for s in &self.signatures {
-            let key = PublicKey::parse(&s.key).map_err(|_| Error::Signature("malformed release signer key".into()))?;
-            key.verify_message(&msg, s).map_err(|_| Error::Signature(format!("invalid release signature by {key}")))?;
-            if trusted.contains(&key) {
-                result = Authenticity::Trusted { key: key.to_string() };
-            }
-        }
-        Ok(result)
+        Ok(self.tally(snapshot, trusted, 1)?.0)
+    }
+
+    /// Verifies every signature and counts the distinct trusted signers;
+    /// `Trusted` when there are at least `threshold`.
+    pub fn tally(&self, snapshot: &ObjectId, trusted: &[PublicKey], threshold: usize) -> Result<(Authenticity, usize)> {
+        crate::sign::tally(&self.message(snapshot), &self.signatures, trusted, threshold).map_err(|e| match e {
+            Error::Signature(m) => Error::Signature(format!("release statement: {m}")),
+            e => e,
+        })
     }
 
     /// Whether this receiver can install the release.
@@ -189,8 +195,13 @@ pub fn statement(
     previous: Option<&Descriptor>,
     opts: &ReleaseOptions,
 ) -> Result<Release> {
+    statement_after(snapshot, channel, previous.and_then(|d| d.release.as_ref()).map_or(0, |r| r.sequence), opts)
+}
+
+/// Builds the statement that follows sequence `last` (0 for none).
+pub fn statement_after(snapshot: &ObjectId, channel: &str, last: u64, opts: &ReleaseOptions) -> Result<Release> {
     let issued = now();
-    let sequence = previous.and_then(|d| d.release.as_ref()).map(|r| r.sequence + 1).unwrap_or(1);
+    let sequence = last.checked_add(1).ok_or_else(|| Error::LimitExceeded("release sequence overflows".into()))?;
     let mut r = Release {
         channel: channel.to_string(),
         sequence,
@@ -201,7 +212,7 @@ pub fn statement(
         signatures: Vec::new(),
     };
     r.validate()?;
-    if let Some(k) = &opts.key {
+    for k in &opts.keys {
         r.sign(snapshot, k);
     }
     Ok(r)
@@ -234,9 +245,52 @@ struct Accepted {
     snapshot: ObjectId,
 }
 
-/// The highest trusted release accepted per channel, kept in a store.
+/// Where receiver state goes: the policy's directory, else
+/// `$WEBSNAP_STATE_DIR`, else `default` (a store's `state` directory).
+pub fn state_dir(policy: &TrustPolicy, default: &Path) -> PathBuf {
+    policy
+        .state_dir
+        .clone()
+        .or_else(|| std::env::var_os("WEBSNAP_STATE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(|| default.to_path_buf())
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::InvalidManifest(format!("{}: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(Error::Io { op: "read", path: path.to_path_buf(), source: e }),
+    }
+}
+
+/// The highest trusted release accepted per channel.
 pub(crate) struct ReleaseState {
     path: PathBuf,
+}
+
+/// The last sequence a publisher wrote per bucket channel, so that a stale
+/// or failed read of the reference cannot make it reuse a number.
+pub(crate) struct Published {
+    path: PathBuf,
+}
+
+impl Published {
+    pub(crate) fn in_store(store_root: &Path) -> Published {
+        Published { path: store_root.join("state").join("published.json") }
+    }
+
+    pub(crate) fn last(&self, key: &str) -> Result<u64> {
+        Ok(read_json::<BTreeMap<String, u64>>(&self.path)?.get(key).copied().unwrap_or(0))
+    }
+
+    pub(crate) fn record(&self, key: &str, sequence: u64) -> Result<()> {
+        let mut all: BTreeMap<String, u64> = read_json(&self.path)?;
+        if all.get(key).is_some_and(|&s| s >= sequence) {
+            return Ok(());
+        }
+        all.insert(key.to_string(), sequence);
+        write_atomic(&self.path, &serde_json::to_vec_pretty(&all).expect("state serializes"))
+    }
 }
 
 /// A trusted statement that passed admission, to record once its snapshot
@@ -248,18 +302,13 @@ pub(crate) struct Admitted {
 }
 
 impl ReleaseState {
-    pub(crate) fn in_store(store_root: &Path) -> ReleaseState {
-        ReleaseState { path: store_root.join("state").join("releases.json") }
+    /// State kept in `dir` (see [`state_dir`]).
+    pub(crate) fn in_dir(dir: &Path) -> ReleaseState {
+        ReleaseState { path: dir.join("releases.json") }
     }
 
     fn load(&self) -> Result<BTreeMap<String, Accepted>> {
-        match std::fs::read(&self.path) {
-            Ok(b) => {
-                serde_json::from_slice(&b).map_err(|e| Error::InvalidManifest(format!("{}: {e}", self.path.display())))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(e) => Err(Error::Io { op: "read", path: self.path.clone(), source: e }),
-        }
+        read_json(&self.path)
     }
 
     /// Records an admitted release, keeping the highest sequence.
@@ -320,12 +369,27 @@ impl ReleaseState {
                 now - e
             )));
         }
-        let trusted = matches!(r.check_signatures(&d.snapshot, &policy.trusted)?, Authenticity::Trusted { .. });
-        if !trusted {
+        if let Some(age) = policy.max_age
+            && now > r.issued.saturating_add(age)
+        {
+            return Err(Error::Signature(format!(
+                "release {} of channel {channel} was issued {} s ago, longer than the {age} s allowed; \
+                 the publisher has to publish it again",
+                r.sequence,
+                now - r.issued
+            )));
+        }
+        let t = policy.threshold();
+        let (auth, n) = r.tally(&d.snapshot, &policy.trusted, t)?;
+        if !matches!(auth, Authenticity::Trusted { .. }) {
             if prior.is_some() || policy.require_release {
-                return Err(Error::Signature(format!(
-                    "the release statement of channel {channel} is not signed by a trusted key"
-                )));
+                return Err(Error::Signature(if t > 1 {
+                    format!(
+                        "the release statement of channel {channel} has {n} of the {t} trusted signatures it requires"
+                    )
+                } else {
+                    format!("the release statement of channel {channel} is not signed by a trusted key")
+                }));
             }
             r.check_compatible()?;
             return Ok(None);
@@ -373,7 +437,7 @@ mod tests {
         let k = SecretKey::generate().unwrap();
         let id = ObjectId::blob(b"a");
         let mut r =
-            statement(&id, "stable", None, &ReleaseOptions { key: Some(k.into()), ..Default::default() }).unwrap();
+            statement(&id, "stable", None, &ReleaseOptions { keys: vec![k.into()], ..Default::default() }).unwrap();
         let trusted = [PublicKey::parse(&r.signatures[0].key).unwrap()];
         assert!(matches!(r.check_signatures(&id, &trusted).unwrap(), Authenticity::Trusted { .. }));
         assert!(r.check_signatures(&ObjectId::blob(b"b"), &trusted).is_err());
@@ -396,10 +460,10 @@ mod tests {
     fn admission_refuses_rollback_freeze_and_substitution() {
         let dir = std::env::temp_dir().join(format!("websnap-release-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let state = ReleaseState::in_store(&dir);
+        let state = ReleaseState::in_dir(&dir.join("state"));
         let k: std::sync::Arc<SecretKey> = SecretKey::generate().unwrap().into();
         let policy = TrustPolicy { trusted: vec![k.public()], require_signature: true, ..Default::default() };
-        let opts = ReleaseOptions { key: Some(k.clone()), expires_in: Some(3600), ..Default::default() };
+        let opts = ReleaseOptions { keys: vec![k.clone()], expires_in: Some(3600), ..Default::default() };
         let (a, b) = (ObjectId::blob(b"a"), ObjectId::blob(b"b"));
         let r1 = statement(&a, "stable", None, &opts).unwrap();
         let d1 = desc(a, Some(r1));

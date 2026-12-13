@@ -283,7 +283,7 @@ fn release_statements_order_and_bind_references() {
     let publisher = store_at(&t.join("publisher"));
     let b = DirBucket::new(t.join("bucket"));
     let key: std::sync::Arc<SecretKey> = SecretKey::generate().unwrap().into();
-    let signed = ReleaseOptions { key: Some(key.clone()), expires_in: Some(86400), ..Default::default() };
+    let signed = ReleaseOptions { keys: vec![key.clone()], expires_in: Some(86400), ..Default::default() };
     let policy = TrustPolicy { trusted: vec![key.public()], require_signature: true, ..Default::default() };
     let refs = t.join("bucket/refs");
     let read = |n: &str| std::fs::read(refs.join(format!("{n}.snap.json"))).unwrap();
@@ -351,4 +351,117 @@ fn release_statements_order_and_bind_references() {
     let here = ReleaseOptions { platforms: vec![websnap_core::release::current_platform()], ..signed };
     bucket::publish(&publisher, &b, &m3.snapshot_id(), Some("stable"), &here).unwrap();
     bucket::fetch(&fresh, &b, "refs/stable.snap.json", None, None, &policy).unwrap();
+}
+
+#[test]
+fn trust_roots_thresholds_rotation_and_state() {
+    use std::sync::Arc;
+    use websnap_core::release::ReleaseOptions;
+    use websnap_core::root::{Role, Root};
+    let t = TempDir::new("bucket-root");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    let publisher = store_at(&t.join("publisher"));
+    let b = DirBucket::new(t.join("bucket"));
+    let keys = |n| (0..n).map(|_| Arc::new(SecretKey::generate().unwrap())).collect::<Vec<_>>();
+    let pubs = |k: &[Arc<SecretKey>]| k.iter().map(|k| k.public()).collect::<Vec<_>>();
+    let (root_keys, rel) = (keys(2), keys(3));
+
+    // Root v1: 2 of 3 release keys must sign.
+    let mut v1 = Root::new(1, None, Role::new(&pubs(&root_keys), 2), Role::new(&pubs(&rel), 2));
+    v1.sign(&root_keys[0]).unwrap();
+    assert!(bucket::publish_root(&b, &v1, None).is_err(), "below the root threshold");
+    v1.sign(&root_keys[1]).unwrap();
+    bucket::publish_root(&b, &v1, None).unwrap();
+    let policy = TrustPolicy { root: Some(Arc::new(v1.clone())), ..Default::default() };
+
+    let (m1, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    let one = ReleaseOptions { keys: vec![rel[0].clone()], ..Default::default() };
+    bucket::publish(&publisher, &b, &m1.snapshot_id(), Some("stable"), &one).unwrap();
+    let reader = store_at(&t.join("reader"));
+    let e = bucket::fetch(&reader, &b, "refs/stable.snap.json", None, None, &policy).unwrap_err();
+    assert!(e.to_string().contains("1 of the 2"), "{e}");
+    // A second release key co-signs the same statement.
+    let r = bucket::cosign(&b, "stable", &[rel[1].as_ref()]).unwrap();
+    assert_eq!((r.sequence, r.signatures.len()), (1, 2));
+    bucket::fetch(&reader, &b, "refs/stable.snap.json", None, None, &policy).unwrap();
+    // Signing twice with one key does not count twice.
+    write(&src, "index.html", b"<h1>v2</h1>");
+    let (m2, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    let twice = ReleaseOptions { keys: vec![rel[2].clone(), rel[2].clone()], ..Default::default() };
+    bucket::publish(&publisher, &b, &m2.snapshot_id(), Some("stable"), &twice).unwrap();
+    assert!(bucket::fetch(&reader, &b, "refs/stable.snap.json", None, None, &policy).is_err());
+
+    // Rotate: release key 0 is revoked, the threshold drops to 1, and a
+    // new root key joins. v2 needs 2 of v1's root keys and 2 of its own.
+    let new_root = keys(1);
+    let mut root2 = pubs(&root_keys[..1]);
+    root2.extend(pubs(&new_root));
+    let mut v2 = Root::new(2, None, Role::new(&root2, 2), Role::new(&pubs(&rel[1..]), 1));
+    v2.sign(&root_keys[0]).unwrap();
+    v2.sign(&new_root[0]).unwrap();
+    assert!(bucket::publish_root(&b, &v2, None).is_err(), "one of v1's two root keys");
+    v2.sign(&root_keys[1]).unwrap();
+    bucket::publish_root(&b, &v2, None).unwrap();
+    // A different version 2 cannot replace it.
+    let mut other = Root::new(2, None, Role::new(&root2, 1), Role::new(&pubs(&rel), 1));
+    for k in [&root_keys[0], &root_keys[1], &new_root[0]] {
+        other.sign(k).unwrap();
+    }
+    assert_eq!(bucket::publish_root(&b, &other, None).unwrap_err().kind(), ErrorKind::Conflict);
+
+    // The receiver, still pinned to v1, follows to v2: one key now suffices.
+    bucket::fetch(&reader, &b, "refs/stable.snap.json", None, None, &policy).unwrap();
+    // The revoked key alone no longer does.
+    write(&src, "index.html", b"<h1>v3</h1>");
+    let (m3, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    bucket::publish(&publisher, &b, &m3.snapshot_id(), Some("stable"), &one).unwrap();
+    assert!(bucket::fetch(&reader, &b, "refs/stable.snap.json", None, None, &policy).is_err());
+    // Removing v2 from the bucket does not take the receiver back to v1:
+    // one release signature still suffices.
+    fs::remove_file(t.join("bucket/roots/2.root.json")).unwrap();
+    let good = ReleaseOptions { keys: vec![rel[1].clone()], ..Default::default() };
+    bucket::publish(&publisher, &b, &m3.snapshot_id(), Some("stable"), &good).unwrap();
+    bucket::fetch(&reader, &b, "refs/stable.snap.json", None, None, &policy).unwrap();
+    // A fresh receiver pinned to v1 cannot reach v2 now, and needs two.
+    let e = bucket::fetch(&store_at(&t.join("r1")), &b, "refs/stable.snap.json", None, None, &policy).unwrap_err();
+    assert!(e.to_string().contains("1 of the 2"), "{e}");
+
+    // An expired root is refused.
+    let mut expired = Root::new(1, Some(1), Role::new(&pubs(&root_keys), 1), Role::new(&pubs(&rel), 1));
+    expired.sign(&root_keys[0]).unwrap();
+    let eb = DirBucket::new(t.join("expired-bucket"));
+    bucket::publish(&publisher, &eb, &m3.snapshot_id(), Some("stable"), &good).unwrap();
+    let ep = TrustPolicy { root: Some(Arc::new(expired)), ..Default::default() };
+    let e = bucket::fetch(&store_at(&t.join("r2")), &eb, "refs/stable.snap.json", None, None, &ep).unwrap_err();
+    assert!(e.to_string().contains("expired"), "{e}");
+
+    // max_age bounds first contact; state_dir survives a deleted store.
+    let keyed = TrustPolicy {
+        trusted: vec![rel[1].public()],
+        require_release: true,
+        state_dir: Some(t.join("state")),
+        ..Default::default()
+    };
+    let old = TrustPolicy { max_age: Some(0), ..keyed.clone() };
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let e = bucket::fetch(&store_at(&t.join("r3")), &b, "refs/stable.snap.json", None, None, &old).unwrap_err();
+    assert!(e.to_string().contains("allowed"), "{e}");
+    let held = fs::read(t.join("bucket/refs/stable.snap.json")).unwrap();
+    bucket::fetch(&store_at(&t.join("r4")), &b, "refs/stable.snap.json", None, None, &keyed).unwrap();
+    bucket::publish(&publisher, &b, &m2.snapshot_id(), Some("stable"), &good).unwrap();
+    bucket::fetch(&store_at(&t.join("r4")), &b, "refs/stable.snap.json", None, None, &keyed).unwrap();
+    fs::remove_dir_all(t.join("r4")).unwrap();
+    fs::write(t.join("bucket/refs/stable.snap.json"), &held).unwrap();
+    let e = bucket::fetch(&store_at(&t.join("r4")), &b, "refs/stable.snap.json", None, None, &keyed).unwrap_err();
+    assert!(e.to_string().contains("rollback"), "{e}");
+
+    // The publisher numbers past what it wrote before, even when the
+    // reference it reads is stale.
+    let seq = |p: &std::path::Path| {
+        websnap_core::Descriptor::from_json(&fs::read(p).unwrap()).unwrap().release.unwrap().sequence
+    };
+    let before = seq(&t.join("bucket/refs/stable.snap.json"));
+    bucket::publish(&publisher, &b, &m1.snapshot_id(), Some("stable"), &good).unwrap();
+    assert!(seq(&t.join("bucket/refs/stable.snap.json")) > before);
 }

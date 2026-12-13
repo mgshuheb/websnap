@@ -25,7 +25,7 @@ use crate::protocol::{
     BATCH_BYTES, Conn, FEATURE_PACKED, Hello, Message, PROTOCOL_VERSION, Status, WireObject, WireStats, pack_objects,
 };
 use crate::restore::TreeBuilder;
-use crate::sign::{self, Authenticity, PublicKey};
+use crate::sign::{self, PublicKey};
 use crate::store::Store;
 use crate::{Error, Result};
 
@@ -111,9 +111,11 @@ pub struct ReceiveOptions {
     pub keep_releases: Option<usize>,
     /// Commands run around activations of the release root.
     pub hooks: Option<std::sync::Arc<crate::hooks::Hooks>>,
-    /// If non-empty, snapshots must be signed by one of these keys.
+    /// If non-empty, snapshots must be signed by `threshold` of these keys.
     pub trusted_keys: Vec<PublicKey>,
     pub require_signature: bool,
+    /// Distinct trusted keys that must sign (0 or 1: one).
+    pub threshold: usize,
 }
 
 fn hello() -> Message {
@@ -397,10 +399,20 @@ fn run_receiver<R: Read, W: Write>(
         crate::store::validate_ref_name(n)?;
     }
     let desc = Descriptor::from_json(descriptor.as_bytes())?;
-    let auth = sign::check(&desc.snapshot, &desc.signatures, &opts.trusted_keys)?;
-    if (opts.require_signature || !opts.trusted_keys.is_empty()) && !matches!(auth, Authenticity::Trusted { .. }) {
-        return Err(Error::Signature("offered snapshot is not signed by a trusted key".into()));
+    sign::TrustPolicy {
+        trusted: opts.trusted_keys.clone(),
+        require_signature: opts.require_signature,
+        threshold: opts.threshold,
+        ..Default::default()
     }
+    .enforce(&desc.snapshot, &desc.signatures)
+    .map_err(|e| match e {
+        Error::Signature(m) if m.starts_with("snapshot is not signed") => {
+            Error::Signature("offered snapshot is not signed by a trusted key".into())
+        }
+        Error::Signature(m) => Error::Signature(format!("offered {m}")),
+        e => e,
+    })?;
     if activate && opts.release_root.is_none() {
         return Err(Error::Unsupported("this receiver is not configured with a release root".into()));
     }
