@@ -29,7 +29,7 @@
     <h1 class="display">Keep your build. Add a step.</h1>
     <p class="lede">WebSnap runs after your build tool and never changes its output. Use the CLI, the Rust crate, the Node.js SDK or one of the integrations below.</p>
     <div class="notice" style="max-width:760px"><span class="glyph">!</span><p class="small">No release has been published yet. Build the CLI with <code>cargo install --git https://github.com/mgshuheb/websnap websnap-cli</code>. The npm packages and the action's <code>v0.1.0</code> tag become available with the first release; until then, use them from a checkout of the repository.</p></div>
-    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
+    <nav class="toc" aria-label="On this page"><a href="#cli">CLI</a><a href="#node">Node.js SDK</a><a href="#python">Python</a><a href="#go">Go</a><a href="#vite">Vite</a><a href="#nextjs">Next.js</a><a href="#webpack">webpack</a><a href="#frameworks">Frameworks</a><a href="#adapters">Other Node.js apps</a><a href="#kubernetes">Kubernetes</a><a href="#ansible">Ansible</a><a href="#actions">GitHub Actions</a><a href="#together">With GitHub and Docker</a><a href="#signing">Signing</a></nav>
   </div>
 </section>
 
@@ -97,6 +97,26 @@ websnap.push("web", "s3://releases/shop")
 r = websnap.sync("s3://releases/shop", "web", "/srv/shop",
                  trusted_keys=["ed25519:..."], require_signature=True)
 print(r["changed"], r["snapshot"])</pre></div>
+  </div>
+</section>
+
+<section class="band" id="go">
+  <div class="wrap grid g2" style="align-items:start">
+    <div class="prose">
+      <span class="label">Go</span>
+      <h2 class="h1" style="margin-top:12px"><code style="font-size:inherit">github.com/mgshuheb/websnap/go</code></h2>
+      <p>Typed methods over the <code>websnap</code> binary, with no cgo, so it cross-compiles like any Go code. Commands run with argument lists, never a shell. Cancelling the context stops a command at its next checkpoint, leaving everything as it was.</p>
+      <p>Errors match <code>websnap.ErrIntegrity</code>, <code>ErrAuthentication</code>, <code>ErrNotFound</code> and the other kinds with <code>errors.Is</code>. <code>Follow</code> keeps a release root at a bucket reference until its context ends.</p>
+    </div>
+    <div class="code"><span class="cap">main.go</span><pre>var ws websnap.Client
+snap, err := ws.Pack(ctx, "dist", &amp;websnap.PackOptions{
+    Name: "web", SigningKey: "release.key",
+})
+_, err = ws.Push(ctx, "web", "s3://releases/shop", nil)
+
+<span class="c">// on each server</span>
+err = ws.Follow(ctx, "s3://releases/shop", "web", "/srv/shop",
+    30*time.Second, opts, onChange)</pre></div>
   </div>
 </section>
 

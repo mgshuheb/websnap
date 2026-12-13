@@ -80,6 +80,10 @@ First release.
   `websnap_push` and `websnap_rollback` modules, an `install` role that
   verifies release archives against `SHA256SUMS`, and a `follow` role that
   runs `websnap sync --every` as a hardened systemd service.
+- Go package `github.com/mgshuheb/websnap/go`: typed methods over the CLI,
+  with no cgo. Errors match `ErrIntegrity`, `ErrNotFound` and the other
+  kinds with `errors.Is`. Context cancellation stops commands cleanly, and
+  `Follow` keeps a release root at a bucket reference.
 - Every command stops cleanly on SIGINT or SIGTERM, exiting with status 130
   and leaving stores, outputs and release roots as they were; a second signal
   exits at once.

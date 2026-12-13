@@ -252,3 +252,37 @@ jobs:
         run: |
           python -m pip install --quiet mypy==2.4.1 ruff==0.17.7
           cd python && mypy websnap && ruff check websnap tests && ruff format --check websnap tests
+
+  go:
+    name: go (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked -p websnap-cli
+      - name: S3 emulator
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet 'moto[server]==5.2.7' boto3==1.44.23
+          nohup "$RUNNER_TEMP/venv/bin/python" -m moto.server -H 127.0.0.1 -p 5055 > "$RUNNER_TEMP/moto.log" 2>&1 &
+          for _ in $(seq 100); do (echo > /dev/tcp/127.0.0.1/5055) 2> /dev/null && break; sleep 0.1; done
+          AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test "$RUNNER_TEMP/venv/bin/python" -c '
+          import boto3
+          boto3.client("s3", endpoint_url="http://127.0.0.1:5055", region_name="us-east-1").create_bucket(Bucket="releases")'
+          echo "WEBSNAP_TEST_S3_ENDPOINT=http://127.0.0.1:5055" >> "$GITHUB_ENV"
+      - name: Vet, format and test
+        working-directory: go
+        run: |
+          go vet ./...
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then echo "gofmt: $unformatted"; exit 1; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then go test -count=1 -v ./...; else go test -count=1 -race -v ./...; fi

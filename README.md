@@ -47,6 +47,9 @@ from source (this needs a Rust toolchain):
 pip install "websnap @ git+https://github.com/mgshuheb/websnap.git#subdirectory=python"
 ```
 
+The Go package drives the CLI and needs nothing else:
+`go get github.com/mgshuheb/websnap/go@main`.
+
 ## Quick start
 
 ```sh
@@ -116,7 +119,7 @@ websnap restore <snapshot> --output ./app
 | Integrity | BLAKE3 identities, verification on every read, corruption detection and repair, atomic publication |
 | Authenticity | Ed25519 signatures, trusted-key and required-signature policies |
 | Retention | references, pins, history, garbage collection, rollback |
-| Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, all with cancellation and progress |
+| Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, all with cancellation and progress |
 | Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, any HTTPS server |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection |
 
@@ -163,6 +166,24 @@ The package runs the same engine in-process. Operations release the GIL, and
 Ctrl-C or a `CancelToken` cancels them cleanly. Results are typed dicts, and
 errors are `WebSnapError` subclasses such as `IntegrityError` and
 `AuthenticationError`. See [`python/`](python/README.md).
+
+### Go
+
+```go
+var ws websnap.Client // websnap on PATH
+snap, err := ws.Pack(ctx, "dist", &websnap.PackOptions{Name: "web", SigningKey: "release.key"})
+r, err := ws.Push(ctx, "web", "s3://releases/shop", nil)
+
+// On a server: follow the reference until ctx is cancelled.
+err = ws.Follow(ctx, "s3://releases/shop", "web", "/srv/shop", 30*time.Second,
+	&websnap.SyncOptions{TrustOptions: websnap.TrustOptions{TrustedKeys: []string{"ed25519:..."}, RequireSignature: true}},
+	func(r *websnap.SyncResult) { log.Print("serving ", r.Snapshot) })
+```
+
+The package runs the `websnap` binary with argument lists and decodes its JSON
+output into typed results. It needs no cgo. Cancelling the context stops the
+command cleanly, and errors match sentinels such as `websnap.ErrIntegrity`
+with `errors.Is`. See [`go/`](go/README.md).
 
 ### Vite
 
@@ -409,11 +430,11 @@ the whole release (1.3–2.7 s for 1 GB here). Cold distribution is within
 
 ## Supported platforms
 
-| Platform | CLI | Node.js SDK | Python (3.9+) | Atomic release activation |
-|---|---|---|---|---|
-| Linux x86-64, ARM64 (glibc) | yes | yes | yes | yes |
-| macOS x86-64, ARM64 | yes | yes | yes | yes |
-| Windows x86-64 | yes | yes | yes | no; use `restore --replace` |
+| Platform | CLI | Node.js SDK | Python (3.9+) | Go (1.22+) | Atomic release activation |
+|---|---|---|---|---|---|
+| Linux x86-64, ARM64 (glibc) | yes | yes | yes | yes | yes |
+| macOS x86-64, ARM64 | yes | yes | yes | yes | yes |
+| Windows x86-64 | yes | yes | yes | yes | no; use `restore --replace` |
 
 Snapshots record regular files, directories, relative symbolic links within
 the artifact and the executable bit. Ownership, timestamps, extended
