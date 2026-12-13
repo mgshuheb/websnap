@@ -276,6 +276,11 @@ in place:
   `websnap sync` from it.
 - **share**: as bucket, but the first host syncs, then serves with
   `websnap share` while the others sync with `--peer` pointing at it.
+- **mesh**: `websnap distribute`. The deploying machine serves the release
+  as the fleet's origin node over mutual TLS; two seeds fetch from it and
+  every host fetches from the others as objects arrive (`websnap mesh
+  serve` on each host, with credentials the script issues for the run).
+  Needs `MESH_ORIGIN`, the address hosts reach this machine at.
 
 Each strategy deploys release 1 to clean hosts, then release 2. Afterwards
 every host is checked: `websnap current` must name the release, and for rsync
@@ -291,33 +296,67 @@ must reach the first host on `SHARE_PORT` (8417).
 
 **No results from real hosts are published yet.** `benchmarks/fleet-local.sh`
 runs the script on one machine: hosts are directories reached over SSH
-through a 40 ms, 100 Mbit/s uplink that all hosts share, and the bucket is a
-local HTTP server behind a shared 20 ms, 1 Gbit/s link. Traffic between
-hosts is not shaped, and all hosts share one CPU and disk, so its times say
-little about a real fleet. It checks that the script works. One dry run with
-8 hosts and the Rails releases r1 and r2 moved these bytes, which do not
-depend on the machine:
+through a 40 ms, 100 Mbit/s uplink that all hosts share, the bucket is a
+local HTTP server behind a shared 20 ms, 1 Gbit/s link, and for mesh the
+deploying machine's server sits behind its own 40 ms, 100 Mbit/s link.
+Traffic between hosts is not shaped, and all hosts share one CPU and disk,
+so its times say little about a real fleet, and they favour share and mesh,
+whose hosts exchange most bytes over unshaped loopback. It checks that the
+script works. One dry run with 8 hosts and the Rails releases r1 and r2:
 
-| Strategy | Release | From the deploying machine | From the bucket | Between hosts |
-|---|---|---:|---:|---:|
-| push | first deploy | 260.1 MiB | — | — |
-| push | next release | 9,920 B | — | — |
-| rsync | first deploy | 276.1 MiB | — | — |
-| rsync | next release | 1,303.4 KiB | — | — |
-| bucket | first deploy | — | 275.4 MiB | — |
-| bucket | next release | — | 2,039.2 KiB | — |
-| share | first deploy | — | 42.9 MiB | 232.5 MiB |
-| share | next release | — | 260.7 KiB | 1,784.3 KiB |
+| Strategy | Release | All live (s) | From the deploying machine | From the bucket | Between hosts |
+|---|---|---:|---:|---:|---:|
+| push | first deploy | 22.4 | 260.1 MiB | — | — |
+| push | next release | 2.1 | 9,920 B | — | — |
+| rsync | first deploy | 23.9 | 276.1 MiB | — | — |
+| rsync | next release | 1.6 | 1,303.4 KiB | — | — |
+| bucket | first deploy | 24.4 | — | 275.4 MiB | — |
+| bucket | next release | 1.8 | — | 2,039.2 KiB | — |
+| share | first deploy | 48.0 | — | 43.4 MiB | 232.0 MiB |
+| share | next release | 3.3 | — | 260.7 KiB | 1,784.3 KiB |
+| mesh | first deploy | 8.0 | 56.7 MiB | — | 218.7 MiB |
+| mesh | next release | 2.5 | 510.9 KiB | — | 1,532.8 KiB |
 
-With share, the bucket served about one host's worth of data and the hosts
-served the rest to each other. For the next release a bucket sync costs more
-than a push, about 255 KiB per host against about 1.2 KiB. A push
-negotiates with the host and sends only what it is missing; a host syncing
-from a bucket fetches the new release's manifest and index objects whole.
+The byte counts do not depend on the machine. With share, the bucket served
+about one host's worth of data and the hosts the rest; share waits for the
+first host to finish before the others start. With mesh, the deploying
+machine sent less than two hosts' worth (its two seeds' share, minus what
+they took from each other), and every host started at once, fetching
+objects from others while they were still arriving. For the next release
+a sync costs more than a push, about 255 KiB per host against about
+1.2 KiB: a push negotiates with the host and sends only what it is
+missing, while a sync fetches the new release's manifest and index objects
+whole. Mesh sends those to the two seeds only.
+
+### Simulated fleets
+
+`websnap-bench sim` is a deterministic discrete-event model of distribution
+to many nodes (full, direct from the origin, a static fan-out tree and mesh
+variants), with seed loss, churn, slow nodes, origin outages and
+partitions. Its output is a simulation, not a measurement, and says so;
+the model and its limitations are described at the top of
+`benchmarks/src/sim.rs`. From `sim --scenario scale --max-nodes 10000` (a
+1 GB artifact with about 100 MB missing per node, 1 Gbit/s per node and at
+the origin, two seeds):
+
+| Nodes | Direct: all done (s) | Mesh: all done (s) | Direct: origin MB | Mesh: origin MB |
+|---:|---:|---:|---:|---:|
+| 10 | 8.1 | 4.3 | 1,007 | 201 |
+| 100 | 80.6 | 12.9 | 10,066 | 201 |
+| 1,000 | 805.7 | 19.4 | 100,663 | 201 |
+| 10,000 | 8,056.8 | 28.0 | 1,006,633 | 201 |
+
+Mesh here is `mesh:rarest:load`. In the same model a static tree beats it
+in several scenarios, direct from a 10 Gbit/s origin is faster up to about
+10 nodes, and sources that serve their queue rarest object first
+(`mesh:rarest:load:rq`, not what `mesh serve` does) cut the 10,000-node time
+to 9.7 s. With three regions, region-aware source choice
+(`mesh:rarest:load-topo`) cut cross-region traffic from 20.4 GB to 2.0 GB.
 
 ## Not measured
 
-- Fleet deploys to real hosts (see [Fleet deploys](#fleet-deploys)).
+- Fleet deploys and Mesh on real hosts (see [Fleet deploys](#fleet-deploys));
+  fleets larger than 8 hosts only in simulation.
 - Real wide-area links, packet loss, and high-latency satellite or mobile
   links.
 - Cold page caches and spinning disks.

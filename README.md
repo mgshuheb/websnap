@@ -125,7 +125,7 @@ websnap restore <snapshot> --output ./app
 | Retention | references, pins, history, garbage collection, rollback |
 | Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch, shared paths that outlive releases |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, Ruby gem, all with cancellation and progress |
-| Distribution | Release roots over SSH or locally, S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments, signed update channels for desktop apps |
+| Distribution | Release roots over SSH or locally, fleets through an authenticated peer mesh (experimental), S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments, signed update channels for desktop apps |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, a Rails preset and Capistrano plugin, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
 
 ## Examples
@@ -501,6 +501,62 @@ The bucket layout is specified in [spec/bucket.md](spec/bucket.md).
 Objects are uploaded with `Cache-Control` set: content is immutable and
 references are revalidated on every request, so a CDN in front of the bucket
 needs no purge.
+
+### Fleets (Mesh, experimental)
+
+`websnap distribute` updates every machine of a fleet, running `websnap
+sync` on each over SSH. With the mesh, a few seeds fetch from the source
+and the others mostly from each other, while objects are still arriving:
+
+```sh
+websnap mesh ca --group web --dir ./web-ca                # once; keep it off the nodes
+websnap mesh issue node-1 --ca ./web-ca --output ./creds/node-1   # per node, and one for this machine
+websnap mesh serve --group web --name node-1 --listen 10.0.0.11:8418 \
+  --credentials /etc/websnap/mesh --root /srv/shop          # on each node, under your service manager
+websnap distribute production --fleet fleet.toml --credentials ./creds/deployer
+```
+
+```toml
+[fleet]
+name = "web"                     # the group
+
+[distribution]
+strategy = "balanced"            # fastest, lowest-origin, lowest-bandwidth
+seeds = 2
+root = "/srv/shop"
+credentials = "/etc/websnap/mesh"
+
+[origin]                         # this machine, serving the snapshot while it runs
+name = "deployer"
+address = "10.0.0.2:8419"
+
+[[nodes]]
+name = "node-1"
+address = "10.0.0.11:8418"
+ssh = "deploy@10.0.0.11"
+region = "eu-west"
+```
+
+With `--origin s3://...` the snapshot is published to a bucket first and
+seeds fetch from there instead. `--direct` turns the mesh off: every node
+syncs from the source alone. The report gives bytes from the source, from
+other nodes and across regions, per node and in total.
+
+Nodes authenticate each other with mutual TLS (TLS 1.3, rustls) using
+certificates from the group's CA; `mesh revoke` writes a revocation list
+that nodes pick up from their credentials directory without a restart. A
+node serves only snapshots admitted to the group (by `sync --mesh-group`,
+`distribute` or `mesh admit`), and only their objects, so knowing an
+object's hash is not enough to fetch it. Everything a node receives is
+verified against the snapshot's identity, so a faulty or hostile node can
+withhold content but not change it; one that sends bad data is dropped.
+Nodes are listed in the fleet file; there is no discovery. `mesh serve`
+runs in the foreground, and `distribute` starts nothing on the nodes.
+
+Mesh has been tested with separate processes on one machine, not yet
+measured across a real multi-machine network; see
+[benchmarks/README.md](benchmarks/README.md#fleet-deploys) for the dry run
+and a simulation of larger fleets.
 
 ### Netlify, Vercel and Cloudflare Pages
 

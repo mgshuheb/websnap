@@ -73,6 +73,17 @@ First release.
   requests, fetching only missing objects.
 - `file:///absolute/path` names a bucket in a local or mounted directory, for
   publishing update channels to a file share or for tests.
+- Mesh (experimental): `websnap distribute` updates a fleet over SSH, with
+  seeds fetching from the source and other nodes from each other while
+  objects arrive. Nodes authenticate with mutual TLS and a group CA (`mesh
+  ca`, `issue`, `revoke` with revocation lists reloaded live), serve only
+  snapshots admitted to their group (`mesh serve`, `admit`, `withdraw`,
+  `status`), and verify everything they receive. Sources are chosen per
+  object by estimated cost (rarest first, regions, balanced, fastest,
+  lowest-origin and lowest-bandwidth strategies); failed or corrupt sources
+  are dropped and their objects reassigned. Store leases keep content
+  being served from garbage collection. `sync --mesh-group` and
+  `mesh://NAME@HOST:PORT` sources use it directly.
 
 ### Interfaces
 
@@ -232,7 +243,16 @@ First release.
   bucket and sync with one host sharing to the others, checks every host and
   reports time until all are live and bytes by source.
   `benchmarks/fleet-local.sh` runs it on one machine as a dry run. `sync
-  --json` reports `peer_bytes` and `origin_bytes`.
+  --json` reports `peer_bytes` and `origin_bytes`. A `mesh` strategy runs
+  `websnap distribute`.
+- Mesh tests: transfers from seeds while objects arrive, refusal of other
+  CAs, plain TCP, impostor names, expired and revoked certificates,
+  content not admitted to the group, a node sending corrupt data, a dead
+  seed, and `distribute` across separate `mesh serve` processes.
+- `websnap-bench sim`: a deterministic discrete-event simulator of fleet
+  distribution (full, direct, a static tree and mesh variants) up to
+  10,000 nodes, with seed loss, churn, slow nodes, outages and partitions.
+  Its output is labelled as simulation.
 - A concurrent-deploy stress test (Unix): separate `websnap` processes push
   and activate, roll back, sync from a bucket and collect garbage on one
   release root for 15 s (`WEBSNAP_STRESS_SECS`), while a checker confirms
