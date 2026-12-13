@@ -22,10 +22,10 @@
 //! `WEBSNAP_EVENT`, `WEBSNAP_ROOT`, `WEBSNAP_SNAPSHOT`, `WEBSNAP_PREVIOUS`
 //! and `WEBSNAP_RELEASE` describe the activation; `WEBSNAP_ROLLBACK_FROM`
 //! is set when after-activation hooks run again for an automatic rollback.
-//! Standard input is empty, the working directory is the release root, and
-//! standard output and error both go to websnap's standard error (for
-//! `serve`, the pushing client's terminal). Hooks run one at a time while
-//! the root's activation lock is held.
+//! Standard input is empty, the working directory (and `PWD`) is the
+//! release root, and standard output and error both go to websnap's standard
+//! error (for `serve`, the pushing client's terminal). Hooks run one at a
+//! time while the root's activation lock is held.
 
 use std::fs;
 use std::path::Path;
@@ -142,7 +142,9 @@ impl Hooks {
                     return Err(Error::InvalidArgument(format!("{at}: the program name is empty")));
                 }
                 // A relative path would depend on the working directory.
-                Some(p) if !Path::new(p).is_absolute() && (p.contains('/') || p.contains('\\')) => {
+                Some(p)
+                    if !Path::new(p).is_absolute() && !p.starts_with('/') && (p.contains('/') || p.contains('\\')) =>
+                {
                     return Err(Error::InvalidArgument(format!(
                         "{at}: {p:?} is a relative path; give an absolute path or a program name"
                     )));
@@ -217,6 +219,9 @@ impl Hook {
         let mut cmd = Command::new(&self.command[0]);
         cmd.args(&self.command[1..])
             .current_dir(ev.root)
+            // Shells trust an inherited PWD that names the working directory,
+            // so hooks see the root as given rather than with links resolved.
+            .env("PWD", ev.root)
             .env("WEBSNAP_EVENT", ev.name)
             .env("WEBSNAP_ROOT", ev.root)
             .env("WEBSNAP_SNAPSHOT", ev.snapshot.to_string())
