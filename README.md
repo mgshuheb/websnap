@@ -667,6 +667,10 @@ app.whenReady().then(async () => {
 or foreign-signed releases; `check` reads only the signed descriptor, and
 `rollback` returns to the previous release. Package the native module
 outside the asar archive (`asarUnpack: ["**/*.node"]` in electron-builder).
+`examples/desktop/electron` is a complete app; CI starts it repeatedly inside
+Electron (`e2e/electron.sh`) against a bucket that receives signed releases
+and checks what the window rendered after each start, a refused foreign-signed
+release and a rollback. It runs unpackaged; packaged builds are not tested.
 
 In a Tauri app, or any Rust application, use `websnap_core::channel` (the
 `http` feature, on by default):

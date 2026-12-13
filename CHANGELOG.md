@@ -144,7 +144,8 @@ First release.
   Channels refuse unsigned releases. `resolveAsset` and `resolve_asset` map
   request paths to files inside a release for custom protocols, refusing
   traversal; `createAssetHandler` serves a release through
-  `protocol.handle`.
+  `protocol.handle`. CI runs an example Electron app inside Electron
+  against signed releases.
 - Publishing to Netlify (`netlify://SITE`), Vercel (`vercel://[TEAM/]PROJECT`)
   and Cloudflare Pages (`cloudflare-pages://ACCOUNT_ID/PROJECT`) with
   `websnap push`, `deploy` (Node.js, Python) and `Client.Deploy` (Go). Each
