@@ -17,6 +17,7 @@ use websnap_core::store::{Access, GcOptions, StoreOptions};
 use websnap_core::sync::{self, ReceiveOptions, SyncReport};
 use websnap_core::{Descriptor, Error, ErrorKind, Manifest, ObjectId, PackOptions, RestoreOptions, Store, diff};
 
+mod mesh;
 mod output;
 use output::{Out, bytes, printable};
 
@@ -259,7 +260,18 @@ enum Command {
         /// Allow plain http:// URLs (local development only)
         #[arg(long)]
         allow_http: bool,
+        #[command(flatten)]
+        mesh: Box<mesh::MeshArgs>,
     },
+    /// Authenticated sharing between the nodes of a group (WebSnap Mesh)
+    #[command(subcommand)]
+    Mesh(mesh::MeshCommand),
+    /// Update every node of a fleet to a snapshot, over SSH, through the mesh
+    ///
+    /// Runs `websnap sync` on each node of the fleet file. With the mesh on,
+    /// a few seeds fetch from the source and the other nodes mostly from
+    /// each other; each node must already run `websnap mesh serve`.
+    Distribute(mesh::DistributeArgs),
     /// Serve the store's content to other machines pulling the same releases
     ///
     /// Read-only, content-addressed objects and manifests only: receivers name
@@ -1262,6 +1274,7 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
             trust,
             peer,
             allow_http,
+            mesh,
         } => {
             let mode = match (every, dry_run) {
                 (_, true) => SyncMode::DryRun,
@@ -1269,9 +1282,11 @@ fn run(cli: Cli, out: &Out) -> Result<ExitCode, Error> {
                 (None, false) => SyncMode::Once,
             };
             let hooks = load_hooks(hooks.as_deref())?;
-            let sync = SyncArgs { keep: keep_releases, hooks, retry_quarantined, allow_http, peers: peer };
+            let sync = SyncArgs { keep: keep_releases, hooks, retry_quarantined, allow_http, peers: peer, mesh };
             run_sync(g, out, &source, snapshot, &root, mode, sync, &trust)?;
         }
+        Command::Mesh(cmd) => mesh::run(g, out, cmd)?,
+        Command::Distribute(a) => mesh::distribute(g, out, a)?,
         Command::Share { root, listen } => {
             let dir = match &root {
                 Some(r) => r.join("store"),
@@ -1438,6 +1453,13 @@ struct SyncArgs {
     retry_quarantined: bool,
     allow_http: bool,
     peers: Vec<String>,
+    mesh: Box<mesh::MeshArgs>,
+}
+
+/// What a sync reports about where its bytes came from.
+enum Sent {
+    Peers(u64, u64),
+    Mesh(websnap_core::mesh::MeshStats),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1451,42 +1473,78 @@ fn run_sync(
     sync: SyncArgs,
     trust: &TrustArgs,
 ) -> Result<(), Error> {
-    let SyncArgs { keep, hooks, retry_quarantined, allow_http, peers } = sync;
+    let SyncArgs { keep, hooks, retry_quarantined, allow_http, peers, mesh: mesh_args } = sync;
     let http = websnap_core::http::HttpOptions::from_env(allow_http);
-    let (target, key, expected, name) = if bucket::is_bucket(source) {
+    let (origin, key, expected, name) = if let Some(spec) = source.strip_prefix("mesh://") {
+        let snap = snapshot.ok_or_else(|| {
+            Error::InvalidArgument("syncing from a mesh node needs the snapshot identity (b3:...)".into())
+        })?;
+        let key = bucket::descriptor_key(&snap)?;
+        if !key.starts_with("snapshots/") {
+            return Err(Error::InvalidArgument("a mesh node is synced from by snapshot identity (b3:...)".into()));
+        }
+        (mesh::SyncOrigin::Node(spec.to_string()), key, None, None)
+    } else if bucket::is_bucket(source) {
         let spec = snapshot.ok_or_else(|| {
             Error::InvalidArgument("syncing from a bucket needs a reference name or snapshot identity".into())
         })?;
         let key = bucket::descriptor_key(&spec)?;
         let name = key.starts_with("refs/").then(|| spec.clone());
-        (bucket::open(source, &http)?, key, None, name)
+        (mesh::SyncOrigin::Bucket(bucket::open(source, &http)?), key, None, name)
     } else if bucket::is_descriptor_url(source) {
         let (b, key) = bucket::open_descriptor_url(source, &http)?;
         let name = key.strip_prefix("refs/").and_then(|k| k.strip_suffix(".snap.json")).map(String::from);
-        (b, key, snapshot, name)
+        (mesh::SyncOrigin::Bucket(b), key, snapshot, name)
     } else {
         return Err(Error::InvalidArgument(
-            "sync follows a bucket (s3://, gs://, azure://, oci://, file://) or a descriptor URL (https://.../refs/NAME.snap.json)"
+            "sync follows a bucket (s3://, gs://, azure://, oci://, file://), a descriptor URL (https://.../refs/NAME.snap.json) or a mesh node (mesh://NAME@HOST:PORT)"
                 .into(),
         ));
     };
-    // With peers, the bytes each side sent are reported.
-    let (plain, peered) = if peers.is_empty() {
-        (Some(target), None)
-    } else {
-        (None, Some(websnap_core::peer::PeerBucket::new(target, &peers, allow_http)?))
-    };
-    let target: &dyn bucket::Bucket = match (&plain, &peered) {
-        (Some(b), _) => b.as_ref(),
-        (_, Some(p)) => p,
-        _ => unreachable!(),
-    };
-    let sent_since = |last: &mut (u64, u64)| {
-        peered.as_ref().map(|p| {
+    if !peers.is_empty() && (mesh::is_node(source) || mesh_args.mesh_group.is_some()) {
+        return Err(Error::InvalidArgument("--peer and the mesh options cannot be combined".into()));
+    }
+    let release = (key.as_str(), expected, name);
+    let rest = (keep, hooks, retry_quarantined);
+    match mesh::mesh_bucket(origin, &mesh_args)? {
+        Ok(m) => run_sync_through(g, out, &m, None, Some(&m), release, root, mode, rest, trust),
+        Err(target) if peers.is_empty() => {
+            run_sync_through(g, out, target.as_ref(), None, None, release, root, mode, rest, trust)
+        }
+        Err(target) => {
+            let p = websnap_core::peer::PeerBucket::new(target, &peers, allow_http)?;
+            run_sync_through(g, out, &p, Some(&p), None, release, root, mode, rest, trust)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sync_through(
+    g: &Global,
+    out: &Out,
+    target: &dyn bucket::Bucket,
+    peered: Option<&websnap_core::peer::PeerBucket>,
+    meshed: Option<&websnap_core::mesh::MeshBucket>,
+    (key, expected, name): (&str, Option<String>, Option<String>),
+    root: &Path,
+    mode: SyncMode,
+    (keep, hooks, retry_quarantined): (usize, Option<std::sync::Arc<Hooks>>, bool),
+    trust: &TrustArgs,
+) -> Result<(), Error> {
+    let key = key.to_string();
+    let mut last_mesh = websnap_core::mesh::MeshStats::default();
+    let mut sent_since = |last: &mut (u64, u64)| -> Option<Sent> {
+        if let Some(m) = meshed {
+            let now = m.stats();
+            let d = mesh::stats_since(&now, &last_mesh);
+            last_mesh = now;
+            return Some(Sent::Mesh(d));
+        }
+        peered.map(|p| {
             let now = (p.peer_bytes(), p.origin_bytes());
             let d = (now.0 - last.0, now.1 - last.1);
             *last = now;
-            d
+            Sent::Peers(d.0, d.1)
         })
     };
     let mut last_sent = (0, 0);
@@ -1563,13 +1621,23 @@ fn run_sync(
     }
 }
 
-/// `sent` is the bytes received from peers and from the origin, when
-/// peers were given.
-fn emit_update(out: &Out, u: &bucket::ReleaseUpdate, sent: Option<(u64, u64)>) {
+/// `sent` is where the fetched bytes came from, when peers or the mesh
+/// were used.
+fn emit_update(out: &Out, u: &bucket::ReleaseUpdate, sent: Option<Sent>) {
     let mut v = json!(u);
-    if let (Some((peer, origin)), Some(o)) = (sent, v.as_object_mut()) {
-        o.insert("peer_bytes".into(), json!(peer));
-        o.insert("origin_bytes".into(), json!(origin));
+    if let Some(o) = v.as_object_mut() {
+        match &sent {
+            Some(Sent::Peers(peer, origin)) => {
+                o.insert("peer_bytes".into(), json!(peer));
+                o.insert("origin_bytes".into(), json!(origin));
+            }
+            Some(Sent::Mesh(m)) => {
+                o.insert("peer_bytes".into(), json!(m.peer_bytes));
+                o.insert("origin_bytes".into(), json!(m.origin_bytes));
+                o.insert("mesh".into(), json!(m));
+            }
+            None => {}
+        }
     }
     out.emit(v, || {
         let mut rows = vec![("Current", u.snapshot.to_string())];
@@ -1582,9 +1650,13 @@ fn emit_update(out: &Out, u: &bucket::ReleaseUpdate, sent: Option<(u64, u64)>) {
             }
             _ => rows.push(("Changed", "no (already current)".into())),
         }
-        if let Some((peer, origin)) = sent {
-            rows.push(("From peers", bytes(peer)));
-            rows.push(("From the source", bytes(origin)));
+        match &sent {
+            Some(Sent::Peers(peer, origin)) => {
+                rows.push(("From peers", bytes(*peer)));
+                rows.push(("From the source", bytes(*origin)));
+            }
+            Some(Sent::Mesh(m)) => rows.extend(mesh::mesh_rows(m)),
+            None => {}
         }
         rows
     });
