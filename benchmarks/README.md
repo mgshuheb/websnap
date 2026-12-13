@@ -262,8 +262,62 @@ it is the same whichever tool ships the result.
   one whose apply step ends with the verified tree in place; the others
   either need an unpack step (xdelta3, zsync) or took longer (casync, 14.0 s).
 
+## Fleet deploys
+
+`benchmarks/fleet.sh` rolls the same two releases out to every host in a
+list, four ways, and times each from start until every host has the release
+in place:
+
+- **push**: `websnap push --activate` from the deploying machine to each
+  host over SSH, all hosts at once.
+- **rsync**: `rsync -az --delete` from the deploying machine into a new
+  release directory on each host, with `--link-dest` to the previous one.
+- **bucket**: `websnap push` to a bucket once, then every host runs
+  `websnap sync` from it.
+- **share**: as bucket, but the first host syncs, then serves with
+  `websnap share` while the others sync with `--peer` pointing at it.
+
+Each strategy deploys release 1 to clean hosts, then release 2. Afterwards
+every host is checked: `websnap current` must name the release, and for rsync
+a digest of the tree must match the source. The script reports bytes sent
+from the deploying machine (SSH and rsync counters), from the bucket and
+between hosts (`sync --json`), and writes every measurement as a JSON line.
+
+The hosts need `websnap` (the same version) and `rsync` installed and SSH
+access with a key; the script checks both and installs nothing. For the
+bucket and share strategies the hosts need read access to the bucket: its
+credentials, or `PULL` set to an HTTPS URL that serves it. For share they
+must reach the first host on `SHARE_PORT` (8417).
+
+**No results from real hosts are published yet.** `benchmarks/fleet-local.sh`
+runs the script on one machine: hosts are directories reached over SSH
+through a 40 ms, 100 Mbit/s uplink that all hosts share, and the bucket is a
+local HTTP server behind a shared 20 ms, 1 Gbit/s link. Traffic between
+hosts is not shaped, and all hosts share one CPU and disk, so its times say
+little about a real fleet. It checks that the script works. One dry run with
+8 hosts and the Rails releases r1 and r2 moved these bytes, which do not
+depend on the machine:
+
+| Strategy | Release | From the deploying machine | From the bucket | Between hosts |
+|---|---|---:|---:|---:|
+| push | first deploy | 260.1 MiB | — | — |
+| push | next release | 9,920 B | — | — |
+| rsync | first deploy | 276.1 MiB | — | — |
+| rsync | next release | 1,303.4 KiB | — | — |
+| bucket | first deploy | — | 275.4 MiB | — |
+| bucket | next release | — | 2,039.2 KiB | — |
+| share | first deploy | — | 42.9 MiB | 232.5 MiB |
+| share | next release | — | 260.7 KiB | 1,784.3 KiB |
+
+With share, the bucket served about one host's worth of data and the hosts
+served the rest to each other. For the next release a bucket sync costs more
+than a push, about 255 KiB per host against about 1.2 KiB. A push
+negotiates with the host and sends only what it is missing; a host syncing
+from a bucket fetches the new release's manifest and index objects whole.
+
 ## Not measured
 
+- Fleet deploys to real hosts (see [Fleet deploys](#fleet-deploys)).
 - Real wide-area links, packet loss, and high-latency satellite or mobile
   links.
 - Cold page caches and spinning disks.

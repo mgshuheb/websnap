@@ -227,6 +227,12 @@ First release.
   and the harness's `app` group (`--app LABEL=DIR`) deploys them over the
   emulated link with websnap and with rsync, in place and into a new release
   directory.
+- Fleet deploy benchmark: `benchmarks/fleet.sh` rolls two releases out to
+  a list of SSH hosts with websnap push, rsync `--link-dest`, sync from a
+  bucket and sync with one host sharing to the others, checks every host and
+  reports time until all are live and bytes by source.
+  `benchmarks/fleet-local.sh` runs it on one machine as a dry run. `sync
+  --json` reports `peer_bytes` and `origin_bytes`.
 - A concurrent-deploy stress test (Unix): separate `websnap` processes push
   and activate, roll back, sync from a bucket and collect garbage on one
   release root for 15 s (`WEBSNAP_STRESS_SECS`), while a checker confirms
