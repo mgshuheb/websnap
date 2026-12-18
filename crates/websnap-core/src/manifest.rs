@@ -392,6 +392,11 @@ fn decode_entry(r: &mut cbor::Reader<'_>) -> std::result::Result<Entry, cbor::De
             5 => target = Some(r.bytes()?.to_vec()),
             6 => {
                 let n = r.array()?;
+                // A whole-file blob omits the key, so a list here has at
+                // least two chunks: anything else has a second encoding.
+                if n < 2 {
+                    return Err(E("chunk list must have at least two chunks"));
+                }
                 let mut list = Vec::with_capacity(n.min(1 << 12));
                 for _ in 0..n {
                     if r.array()? != 2 {
@@ -524,6 +529,22 @@ mod tests {
         let back = Manifest::decode(&bytes, &Limits::default()).unwrap();
         assert_eq!(back, m);
         assert_eq!(back.encode(), bytes);
+    }
+
+    #[test]
+    fn short_chunk_lists_are_refused() {
+        // `6: []` or a single chunk would decode to the same manifest as no
+        // key 6, giving one tree two encodings.
+        let e = file("c", b"x");
+        let EntryKind::File { content, .. } = &e.kind else { unreachable!() };
+        for list in [vec![], vec![Value::Array(vec![Value::Bytes(content.0.to_vec()), Value::Uint(1)])]] {
+            let mut entry = entry_value(&e, true);
+            let Value::Map(m) = &mut entry else { unreachable!() };
+            m.push((6, Value::Array(list)));
+            let doc =
+                Value::Map(vec![(0, Value::Uint(FORMAT_VERSION)), (1, Value::Uint(1)), (2, Value::Array(vec![entry]))]);
+            assert!(Manifest::decode(&cbor::encode(&doc), &Limits::default()).is_err());
+        }
     }
 
     #[test]
