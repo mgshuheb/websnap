@@ -16,16 +16,23 @@ function createUpdater(options) {
   const o = options || {}
   if (typeof o.source !== 'string' || o.source === '') throw new TypeError('`source` is required')
   if (typeof o.root !== 'string' || o.root === '') throw new TypeError('`root` is required')
-  if (!Array.isArray(o.trustedKeys) || o.trustedKeys.length === 0) {
+  const keys = Array.isArray(o.trustedKeys) && o.trustedKeys.length > 0
+  const pinned = typeof o.trustRoot === 'string' && o.trustRoot !== ''
+  if (keys === pinned) {
     // Whoever can write the bucket could otherwise replace the application.
-    throw new TypeError('`trustedKeys` must list at least one public key; updates must be signed')
+    throw new TypeError('give either `trustedKeys` (at least one public key) or `trustRoot`; updates must be signed')
   }
   const syncOptions = {
-    trustedKeys: o.trustedKeys,
+    ...(keys ? { trustedKeys: o.trustedKeys } : { trustRoot: o.trustRoot }),
     requireSignature: true,
+    requireRelease: o.requireRelease === true,
+    threshold: o.threshold,
+    maxAge: o.maxAge,
+    stateDir: o.stateDir,
     keepReleases: o.keepReleases ?? 2,
     allowHttp: o.allowHttp === true,
   }
+  for (const k of Object.keys(syncOptions)) if (syncOptions[k] === undefined) delete syncOptions[k]
   const reference = o.reference ?? null
   // The release this process loaded (or would load) its content from, and
   // the one an update installed since. One activation per process keeps

@@ -8,8 +8,21 @@ export interface UpdaterOptions {
   reference?: string
   /** Release root in the app's data directory, for example `path.join(app.getPath('userData'), 'updates')`. */
   root: string
-  /** Public keys (`ed25519:<hex>`) releases must be signed with. Required. */
-  trustedKeys: string[]
+  /** Public keys (`ed25519:<hex>`) releases must be signed with. This or `trustRoot` is required. */
+  trustedKeys?: string[]
+  /** A pinned trust root file (`root.json`) instead of `trustedKeys`; rotations in the bucket are followed. */
+  trustRoot?: string
+  /**
+   * Refuse a channel whose descriptor carries no release statement signed by a trusted key, which is
+   * what guards against rollback and freeze. A channel once seen with one requires it from then on regardless.
+   */
+  requireRelease?: boolean
+  /** Distinct trusted keys that must sign (default 1). */
+  threshold?: number
+  /** Refuse a release statement issued more than this many seconds ago. */
+  maxAge?: number
+  /** Where accepted-release state is kept (default `$WEBSNAP_STATE_DIR`, else beside the store). */
+  stateDir?: string
   /** Release directories to keep, the current one included. Default 2. */
   keepReleases?: number
   /** Permit plain `http://`. Local development only. */

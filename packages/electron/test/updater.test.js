@@ -119,3 +119,25 @@ test('assets resolve inside the release only', async () => {
   assert.equal(await (await handler(new Request('app://bundle/'))).text(), '<h1>x</h1>')
   assert.throws(() => createAssetHandler({ dir: () => dir }), /net/)
 })
+
+test('requireRelease refuses a channel without a signed release statement', async () => {
+  const root = tmp()
+  const key = await ws.generateKey(path.join(root, 'release.key'))
+  const store = path.join(root, 'publisher')
+  const bucket = pathToFileURL(path.join(root, 'bucket')).href
+  const src = path.join(root, 'src')
+  web(src, 'v1')
+  // A signed snapshot, published without a release statement.
+  const p = await ws.pack(src, { store, signingKey: path.join(root, 'release.key') })
+  await ws.push(p.snapshot, bucket, { store, name: 'stable' })
+  const options = { source: bucket, reference: 'stable', trustedKeys: [key.publicKey], requireRelease: true }
+  const strict = createUpdater({ ...options, root: path.join(root, 'strict') })
+  await assert.rejects(strict.update(), /release statement/)
+  assert.equal(await strict.current(), null)
+  // With one, the update goes ahead.
+  await ws.push(p.snapshot, bucket, { store, name: 'stable', signingKey: path.join(root, 'release.key') })
+  assert.equal((await strict.update()).changed, true)
+  // Neither or both of trustedKeys and trustRoot is refused.
+  assert.throws(() => createUpdater({ source: bucket, root }), /trustedKeys/)
+  assert.throws(() => createUpdater({ ...options, root, trustRoot: 'root.json' }), /trustedKeys/)
+})
