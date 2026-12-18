@@ -145,6 +145,12 @@ impl Scope {
         *c = (Some(Instant::now()), next.clone());
         next
     }
+
+    /// Whether `snapshot` is still admitted. The cached list can be a moment
+    /// old; this is checked before serving, so a withdrawal is immediate.
+    fn still_admitted(&self, snapshot: &ObjectId) -> bool {
+        super::group_dir(&self.root, &self.group).join(format!("{}.snap.json", snapshot.to_hex())).is_file()
+    }
 }
 
 /// Paces uploads to a rate shared by all connections.
@@ -431,7 +437,13 @@ fn answer(ctx: &Ctx, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>, u6
     };
     // What a node reports serving is exact; requests may use a list a
     // moment old.
-    let scope = ctx.scope.current(&store, asked.as_ref(), path == "/v1/info");
+    let mut scope = ctx.scope.current(&store, asked.as_ref(), path == "/v1/info");
+    if let Some(a) = &asked
+        && scope.contains_key(a)
+        && !ctx.scope.still_admitted(a)
+    {
+        scope.remove(a);
+    }
     let hex_id = |p: &str| ObjectId::from_hex(p).filter(|_| p.len() == 64);
     match (method, path) {
         ("GET", "/v1/info") => {
@@ -456,7 +468,10 @@ fn answer(ctx: &Ctx, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>, u6
         }
         ("GET", p) if p.starts_with("/v1/manifests/") => {
             let id = hex_id(&p["/v1/manifests/".len()..]);
-            match id.filter(|m| scope.values().any(|a| a.manifest == *m && a.objects.is_some())) {
+            let admitted = |m: &ObjectId| {
+                scope.iter().any(|(s, a)| a.manifest == *m && a.objects.is_some() && ctx.scope.still_admitted(s))
+            };
+            match id.filter(admitted) {
                 Some(m) => match store.get_manifest_bytes(&m) {
                     Ok(b) => {
                         let z = codec::encode(Codec::Zstd, &b);

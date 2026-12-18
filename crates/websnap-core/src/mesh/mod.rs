@@ -75,7 +75,7 @@ pub fn validate_group(name: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(Error::InvalidArgument(format!("invalid group name {name:?}"))) }
 }
 
-fn group_dir(store_root: &Path, group: &str) -> PathBuf {
+pub(crate) fn group_dir(store_root: &Path, group: &str) -> PathBuf {
     store_root.join("mesh").join(group)
 }
 

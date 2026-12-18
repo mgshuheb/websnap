@@ -402,6 +402,14 @@ fn only_content_admitted_to_the_group_is_served() {
     let info = client.info().unwrap();
     assert_eq!(info.snapshots.len(), 1);
     assert_eq!(info.snapshots[0].snapshot, m.snapshot_id());
+
+    // Withdrawing takes effect at once, without waiting for the cached list.
+    mesh::withdraw(&a, GROUP, &m.snapshot_id()).unwrap();
+    assert!(client.descriptor(&m.snapshot_id()).unwrap().is_none());
+    assert!(client.manifest(&m.id(), 1 << 20).unwrap().is_none());
+    assert!(client.have(&m.snapshot_id(), &ids).unwrap().is_none());
+    let got = client.objects(&m.snapshot_id(), &ids[..1], 1 << 20).unwrap();
+    assert!(got.iter().all(|o| matches!(o, mesh::Fetched::Missing)));
 }
 
 #[test]
