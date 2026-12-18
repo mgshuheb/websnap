@@ -60,7 +60,10 @@ impl Drop for Server {
 }
 
 fn start(store_root: &Path, creds: Arc<Credentials>, group: &str, name: &str) -> Server {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    start_on(TcpListener::bind("127.0.0.1:0").unwrap(), store_root, creds, group, name)
+}
+
+fn start_on(listener: TcpListener, store_root: &Path, creds: Arc<Credentials>, group: &str, name: &str) -> Server {
     let addr = listener.local_addr().unwrap().to_string();
     let control = Control::new();
     let stats = Arc::new(ServerStats::default());
@@ -451,4 +454,171 @@ fn a_mesh_node_can_be_the_origin() {
     check_restores(&a, m, &f.t.join("out"));
     assert_eq!(server.stats.snapshot().sent_bytes, mesh_a.stats().origin_bytes);
     assert!(mesh_a.describe().starts_with("mesh:"));
+}
+
+/// A group member that claims to hold every object and answers every
+/// request for objects with `status` (1: missing, 2: not sent).
+fn withholding_node(n: &Issued, status: u8, requests: Arc<std::sync::atomic::AtomicU64>) -> String {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    use std::io::{BufRead, BufReader, Read, Write};
+    let chain: Vec<CertificateDer> =
+        CertificateDer::pem_slice_iter(n.cert_pem.as_bytes()).map(|c| c.unwrap()).collect();
+    let key = PrivateKeyDer::from_pem_slice(n.key_pem.as_bytes()).unwrap();
+    // The provider the library uses (see mesh::tls).
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(sock) = sock else { continue };
+            let (cfg, requests) = (cfg.clone(), requests.clone());
+            std::thread::spawn(move || {
+                let conn = rustls::ServerConnection::new(cfg).unwrap();
+                let mut r = BufReader::new(rustls::StreamOwned::new(conn, sock));
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let mut len = 0usize;
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if h == "\r\n" {
+                            break;
+                        }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; len];
+                    if r.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    // The body is the snapshot identity, then object identities.
+                    let ids = (len / 32).saturating_sub(1);
+                    let (code, out) = match path.as_str() {
+                        "/v1/have" => (200, vec![0xff; ids.div_ceil(8)]),
+                        "/v1/objects" => {
+                            requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let mut o = Vec::new();
+                            for _ in 0..ids {
+                                o.push(status);
+                                o.extend_from_slice(&0u64.to_le_bytes());
+                            }
+                            (200, o)
+                        }
+                        _ => (404, vec![]),
+                    };
+                    let w = r.get_mut();
+                    let _ = write!(w, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n", out.len());
+                    let _ = w.write_all(&out);
+                    let _ = w.flush();
+                }
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn a_neighbour_withholding_what_it_claims_is_given_up_on() {
+    for (status, name) in [(1, "mesh-withhold-missing"), (2, "mesh-withhold-not-sent")] {
+        let f = fixture(name);
+        let m = &f.manifest;
+        let requests = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (_, issued) = f.ca.node(f.t.path(), "node-a", Duration::from_secs(3600));
+        let addr = withholding_node(&issued, status, requests.clone());
+        let creds = f.ca.creds(f.t.path(), "node-b");
+        let b = store_at(&f.t.join("b"));
+        let mesh_b = MeshBucket::new(
+            Origin::Bucket(Box::new(DirBucket::new(&f.bucket))),
+            vec![Neighbour { peer: Arc::new(Peer::new("node-a", &addr, creds).unwrap()), region: None, seed: false }],
+            MeshOptions { stall: Duration::from_millis(300), ..opts(Role::Peer, true) },
+        );
+        // Without the fix this ran until cancelled.
+        let control = b.control().clone();
+        let watchdog = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(30));
+            control.cancel();
+        });
+        let start = std::time::Instant::now();
+        bucket::fetch(&b, &mesh_b, &key(m), None, None, &TrustPolicy::default()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(15), "{name}: took {:?}", start.elapsed());
+        check_restores(&b, m, &f.t.join("out"));
+        assert_eq!(mesh_b.stats().peer_bytes, 0);
+        assert!(requests.load(std::sync::atomic::Ordering::Relaxed) < 20, "{name}: {requests:?}");
+        drop(watchdog);
+    }
+}
+
+#[test]
+fn a_stalled_peer_takes_the_rest_from_the_origin_without_waiting_again() {
+    let f = fixture("mesh-stall-rate");
+    let m = &f.manifest;
+    // A live neighbour with the snapshot admitted but none of its objects.
+    let a_root = f.t.join("a");
+    let a = store_at(&a_root);
+    a.put_manifest(m).unwrap();
+    mesh::admit(&a, GROUP, &websnap_core::Descriptor::for_manifest(m)).unwrap();
+    let server = start(&a_root, f.ca.creds(f.t.path(), "node-a"), GROUP, "node-a");
+    let creds = f.ca.creds(f.t.path(), "node-b");
+    let b = store_at(&f.t.join("b"));
+    let stall = Duration::from_secs(1);
+    let mesh_b = MeshBucket::new(
+        Origin::Bucket(Box::new(DirBucket::new(&f.bucket))),
+        vec![neighbour("node-a", &server, &creds, true)],
+        MeshOptions { stall, concurrency: 4, admit_to: None, ..opts(Role::Peer, true) },
+    );
+    let start = std::time::Instant::now();
+    bucket::fetch(&b, &mesh_b, &key(m), None, None, &TrustPolicy::default()).unwrap();
+    // One stall for the descriptor and manifest, one for the objects; not
+    // one per batch of objects (about a dozen batches here).
+    assert!(start.elapsed() < stall * 5, "took {:?}", start.elapsed());
+    check_restores(&b, m, &f.t.join("out"));
+}
+
+#[test]
+fn a_seed_that_was_down_is_used_again_by_the_next_fetch() {
+    let f = fixture("mesh-seed-back");
+    let m = &f.manifest;
+    let creds = f.ca.creds(f.t.path(), "node-b");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let seed_addr = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let mesh_b = MeshBucket::new(
+        Origin::Bucket(Box::new(DirBucket::new(&f.bucket))),
+        vec![Neighbour { peer: Arc::new(Peer::new("node-a", &seed_addr, creds).unwrap()), region: None, seed: true }],
+        MeshOptions { stall: Duration::from_millis(300), ..opts(Role::Peer, true) },
+    );
+    // The seed is down: the first fetch comes from the origin, and the seed
+    // fails many times over.
+    let b1 = store_at(&f.t.join("b1"));
+    bucket::fetch(&b1, &mesh_b, &key(m), None, None, &TrustPolicy::default()).unwrap();
+    assert_eq!(mesh_b.stats().peer_bytes, 0);
+
+    // It comes back holding the snapshot: the next fetch through the same
+    // mesh uses it.
+    let a_root = f.t.join("a");
+    let a = store_at(&a_root);
+    bucket::fetch(&a, &DirBucket::new(&f.bucket), &key(m), None, None, &TrustPolicy::default()).unwrap();
+    mesh::admit(&a, GROUP, &websnap_core::Descriptor::for_manifest(m)).unwrap();
+    let _server =
+        start_on(TcpListener::bind(&seed_addr).unwrap(), &a_root, f.ca.creds(f.t.path(), "node-a"), GROUP, "node-a");
+    let b2 = store_at(&f.t.join("b2"));
+    bucket::fetch(&b2, &mesh_b, &key(m), None, None, &TrustPolicy::default()).unwrap();
+    check_restores(&b2, m, &f.t.join("out"));
+    assert!(mesh_b.stats().peer_bytes > 0, "{:?}", mesh_b.stats());
 }

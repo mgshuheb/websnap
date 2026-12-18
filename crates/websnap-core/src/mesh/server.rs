@@ -19,8 +19,9 @@ use crate::{Descriptor, Error, ObjectId, Result, Store};
 
 /// How long a handshake may take.
 const HANDSHAKE: Duration = Duration::from_secs(10);
-/// An idle connection is closed after this long.
-const IDLE: Duration = Duration::from_secs(30);
+/// An idle connection is closed after this long, so that clients keeping
+/// connections for later do not hold slots others are waiting for.
+const IDLE: Duration = Duration::from_secs(5);
 /// A request in progress may stall this long.
 const STALL: Duration = Duration::from_secs(30);
 /// Leases on served content: renewed every LEASE_RENEW for LEASE_TTL.

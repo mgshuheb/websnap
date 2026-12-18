@@ -3,7 +3,7 @@
 use std::io::BufReader;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
@@ -17,6 +17,9 @@ const CONNECT: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(30);
 /// Idle connections kept per peer.
 const POOL: usize = 8;
+/// A pooled connection unused this long is closed rather than reused: the
+/// server closes idle connections after five seconds to free its slots.
+const POOL_IDLE: Duration = Duration::from_secs(4);
 
 type Conn = BufReader<StreamOwned<ClientConnection, TcpStream>>;
 
@@ -26,7 +29,7 @@ pub struct Peer {
     addr: String,
     server_name: ServerName<'static>,
     creds: Arc<Credentials>,
-    pool: Mutex<Vec<Conn>>,
+    pool: Mutex<Vec<(Instant, Conn)>>,
 }
 
 impl std::fmt::Debug for Peer {
@@ -108,7 +111,11 @@ impl Peer {
     /// Sends a request on a pooled connection, or a new one. A pooled
     /// connection the server has since closed is retried once on a new one.
     fn request(&self, method: &str, path: &str, body: &[u8], limit: u64) -> Result<(u16, Vec<u8>)> {
-        let pooled = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let pooled = {
+            let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            pool.retain(|(t, _)| t.elapsed() < POOL_IDLE);
+            pool.pop().map(|(_, c)| c)
+        };
         let fresh = pooled.is_none();
         let mut conn = match pooled {
             Some(c) => c,
@@ -129,7 +136,7 @@ impl Peer {
         if !close {
             let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
             if pool.len() < POOL {
-                pool.push(conn);
+                pool.push((Instant::now(), conn));
             }
         }
         Ok((status, body))

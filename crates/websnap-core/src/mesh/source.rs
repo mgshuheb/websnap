@@ -346,8 +346,21 @@ impl MeshBucket {
         h.paused_until = None;
     }
 
+    /// Gives sources that failed in an earlier fetch another chance: a node
+    /// that restarted is usable again. Banned ones stay out.
+    fn revive(&self) {
+        for s in &self.sources {
+            let mut h = s.health.lock().unwrap_or_else(|e| e.into_inner());
+            h.dropped = false;
+            h.failures_in_a_row = 0;
+            h.paused_until = None;
+        }
+        self.fill_active();
+    }
+
     /// Records a failed request: the source pauses for a backoff that grows
-    /// while it keeps failing; a neighbour failing persistently is replaced.
+    /// while it keeps failing; a neighbour other than a seed failing
+    /// persistently is replaced for the rest of the fetch.
     fn failed(&self, i: usize) {
         let s = &self.sources[i];
         s.stats.lock().unwrap_or_else(|e| e.into_inner()).failures += 1;
@@ -356,7 +369,8 @@ impl MeshBucket {
         let backoff =
             Duration::from_millis(200).saturating_mul(1 << h.failures_in_a_row.min(6)).min(Duration::from_secs(10));
         h.paused_until = Some(Instant::now() + backoff);
-        if !s.origin && h.failures_in_a_row >= 5 {
+        // Seeds stay: they hold what the others are waiting for.
+        if !s.origin && !s.seed && h.failures_in_a_row >= 5 {
             h.dropped = true;
             drop(h);
             self.fill_active();
@@ -488,6 +502,7 @@ impl Bucket for MeshBucket {
         if wanted.is_empty() {
             return Ok(());
         }
+        self.revive();
         let sched = Sched::new(self, snapshot.snapshot, wanted);
         let workers = self.opts.concurrency.clamp(1, 64).min(wanted.len());
         std::thread::scope(|s| {
@@ -515,9 +530,16 @@ struct State {
     /// Per object, the sources known to hold it (bit i = source i, up to
     /// 64 sources tracked; more neighbours than that are not used at once).
     held: Vec<u64>,
+    /// Per object, the sources that answered they do not hold it after
+    /// claiming to: their claims are not believed again in this fetch.
+    denied: Vec<u64>,
     remaining: usize,
     in_flight: usize,
+    /// When anything last arrived, or a neighbour newly claimed an object.
     last_progress: Instant,
+    /// When a neighbour last delivered or newly claimed an object: a peer
+    /// falls back to the origin while this is older than the stall time.
+    peer_progress: Instant,
     last_refresh: Option<Instant>,
     refresh_every: Duration,
     refreshing: bool,
@@ -559,9 +581,11 @@ impl<'a> Sched<'a> {
             state: Mutex::new(State {
                 status: vec![Status::Pending; wanted.len()],
                 held: vec![0; wanted.len()],
+                denied: vec![0; wanted.len()],
                 remaining: wanted.len(),
                 in_flight: 0,
                 last_progress: Instant::now(),
+                peer_progress: Instant::now(),
                 last_refresh: None,
                 refresh_every: Duration::from_millis(200),
                 refreshing: false,
@@ -675,7 +699,7 @@ impl<'a> Sched<'a> {
                     for (k, &has) in bits.iter().enumerate() {
                         let o = idx[k];
                         let was = st.held[o] & (1 << i) != 0;
-                        if has && !was {
+                        if has && !was && st.denied[o] & (1 << i) == 0 {
                             st.held[o] |= 1 << i;
                             found_new = true;
                         } else if !has && was {
@@ -693,6 +717,7 @@ impl<'a> Sched<'a> {
         st.last_refresh = Some(Instant::now());
         if found_new {
             st.last_progress = Instant::now();
+            st.peer_progress = st.last_progress;
             st.refresh_every = Duration::from_millis(200);
         } else {
             st.refresh_every = (st.refresh_every * 2).min(Duration::from_secs(2));
@@ -704,7 +729,7 @@ impl<'a> Sched<'a> {
         match (o.strategy, o.role) {
             (Strategy::Fastest, _) => true,
             (_, Role::Seed) => true,
-            (_, Role::Peer) => o.origin_fallback && (!any_peer || st.last_progress.elapsed() >= o.stall),
+            (_, Role::Peer) => o.origin_fallback && (!any_peer || st.peer_progress.elapsed() >= o.stall),
         }
     }
 
@@ -830,6 +855,7 @@ impl<'a> Sched<'a> {
         }
         let mut done = Vec::new();
         let mut retry = Vec::new();
+        let mut denied = Vec::new();
         let mut bytes = 0u64;
         let mut fatal = None;
         let mut bad_source = false;
@@ -856,7 +882,10 @@ impl<'a> Sched<'a> {
                             }
                         }
                         // Stale availability: it no longer holds it.
-                        Fetched::Missing => retry.push((o, true)),
+                        Fetched::Missing => {
+                            retry.push((o, true));
+                            denied.push(o);
+                        }
                         Fetched::NotSent => retry.push((o, false)),
                     }
                 }
@@ -866,6 +895,10 @@ impl<'a> Sched<'a> {
                     // The origin lacks an object: nothing else can help.
                     let (id, _) = self.wanted[job.objects[0]];
                     fatal.get_or_insert(Error::MissingObject(id));
+                } else if !bad_source && fatal.is_none() {
+                    // A neighbour that sends nothing of what it claimed to
+                    // hold is failing, whatever it answers.
+                    self.mesh.failed(job.source);
                 }
             }
             Err(e) if e.kind() == ErrorKind::Cancelled => {
@@ -888,12 +921,20 @@ impl<'a> Sched<'a> {
         }
         if !done.is_empty() {
             st.last_progress = Instant::now();
+            if job.source != 0 {
+                st.peer_progress = st.last_progress;
+            }
         }
         for &(o, lost) in &retry {
             st.status[o] = Status::Pending;
             if lost {
                 st.held[o] &= !(1u64 << job.source.min(63));
                 self.mesh.reassigned.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if job.source != 0 {
+            for &o in &denied {
+                st.denied[o] |= 1u64 << job.source.min(63);
             }
         }
         if let Some(e) = fatal {
