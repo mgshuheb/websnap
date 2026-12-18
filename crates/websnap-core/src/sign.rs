@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, ObjectId, Result};
 
 const MESSAGE_PREFIX: &[u8] = b"websnap-signature-v1\0";
-const SECRET_PREFIX: &str = "websnap-ed25519-secret:";
+pub(crate) const SECRET_PREFIX: &str = "websnap-ed25519-secret:";
 const PUBLIC_PREFIX: &str = "ed25519:";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

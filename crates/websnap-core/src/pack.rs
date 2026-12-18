@@ -24,6 +24,7 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
     ".env",
     ".env.*",
     "*.pem",
+    "*.key",
     "id_rsa",
     "id_rsa.*",
     "id_ed25519",
@@ -250,11 +251,15 @@ fn put(store: Option<&Store>, id: &ObjectId, data: &[u8], opts: &PackOptions, st
     Ok(())
 }
 
-const SECRET_MARKER: &[u8] = b"PRIVATE KEY-----";
-const SECRET_MARKER_SPAN: usize = SECRET_MARKER.len() - 1;
+/// Markers of private keys: PEM blocks and WebSnap's own signing keys.
+const SECRET_MARKERS: [&[u8]; 2] = [b"PRIVATE KEY-----", crate::sign::SECRET_PREFIX.as_bytes()];
+const SECRET_MARKER_SPAN: usize = {
+    let (a, b) = (SECRET_MARKERS[0].len(), SECRET_MARKERS[1].len());
+    if a > b { a - 1 } else { b - 1 }
+};
 
 fn looks_secret(data: &[u8]) -> bool {
-    memchr::memmem::find(data, SECRET_MARKER).is_some()
+    SECRET_MARKERS.iter().any(|m| memchr::memmem::find(data, m).is_some())
 }
 
 fn pack_file(
@@ -466,6 +471,8 @@ mod tests {
         assert!(is_excluded(".git", &opts));
         assert!(is_excluded("sub/.env.production", &opts));
         assert!(!is_excluded("index.html", &opts));
+        assert!(is_excluded("release.key", &opts));
+        assert!(is_excluded("config/master.key", &opts));
         let opts = PackOptions { include: vec![".env".into()], ..Default::default() };
         assert!(!is_excluded(".env", &opts));
     }

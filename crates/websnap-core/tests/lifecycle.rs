@@ -596,3 +596,18 @@ fn gc_keeps_the_release_to_roll_back_to_over_one_never_activated() {
     rr.activate(&store, &previous, false).unwrap();
     assert_eq!(rr.current().unwrap(), Some(ids[1]));
 }
+
+#[test]
+fn signing_keys_are_left_out_or_flagged() {
+    let t = TempDir::new("keys");
+    let src = t.join("src");
+    let key = websnap_core::sign::SecretKey::generate().unwrap();
+    write(&src, "index.html", b"<p>hi</p>");
+    write(&src, "release.key", key.to_secret_string().as_bytes());
+    write(&src, "notes/signing.txt", key.to_secret_string().as_bytes());
+    let store = store_at(&t.join("store"));
+    let (m, report) = create_snapshot(&store, &src, &PackOptions::default()).unwrap();
+    assert_eq!(report.excluded, vec!["release.key".to_string()]);
+    assert_eq!(report.suspicious, vec!["notes/signing.txt".to_string()]);
+    assert!(!m.entries.iter().any(|e| e.path == b"release.key"));
+}
