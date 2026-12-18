@@ -199,8 +199,10 @@ First release.
 
 ### Security hardening
 
-- Symbolic link targets may not pass through another symlink in the same
-  snapshot, closing a chain that could point outside the artifact.
+- Symbolic link targets may only pass through directories of the same
+  snapshot, compared byte for byte, closing chains through another symlink
+  (including one named in a different case) that could point outside the
+  artifact.
 - Manifest and protocol decoding is bounded relative to input size, and a
   bundle's trust policy is checked before its manifest is imported.
 - Received zstd objects are stored only in canonical single-frame form.

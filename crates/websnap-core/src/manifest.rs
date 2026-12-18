@@ -245,16 +245,21 @@ impl Manifest {
     }
 
     /// A lexical check of one target is only sound if the walk never passes
-    /// *through* another symlink of the artifact: `d -> .` plus
-    /// `e -> d/d/../../x` resolves outside the root on disk although each
-    /// target stays inside on paper. Every component a target walks through
-    /// (all but its last) must therefore not be a symlink entry.
+    /// *through* a symlink of the artifact: `d -> .` plus `e -> d/d/../../x`
+    /// resolves outside the root on disk although each target stays inside
+    /// on paper. Every component a target walks through (all but its last)
+    /// must therefore be a directory entry of the artifact, byte for byte.
+    /// Comparing against directories rather than looking for symlinks keeps
+    /// this sound where the filesystem folds case or normalizes Unicode:
+    /// `L/...` walks through a symlink `l` on such a filesystem, and is
+    /// refused because no directory is called `L`.
     fn validate_link_chains(&self) -> Result<()> {
-        let links: HashSet<&[u8]> =
-            self.entries.iter().filter(|e| matches!(e.kind, EntryKind::Symlink { .. })).map(|e| &e.path[..]).collect();
-        if links.is_empty() {
+        if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::Symlink { .. })) {
             return Ok(());
         }
+        let dirs: HashSet<&[u8]> =
+            self.entries.iter().filter(|e| matches!(e.kind, EntryKind::Dir)).map(|e| &e.path[..]).collect();
+        let mut walked: Vec<u8> = Vec::new();
         for e in &self.entries {
             let EntryKind::Symlink { target } = &e.kind else { continue };
             let mut cur: Vec<&[u8]> = e.path.split(|&b| b == b'/').collect();
@@ -262,14 +267,25 @@ impl Manifest {
             let comps: Vec<&[u8]> = target.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").collect();
             for (i, c) in comps.iter().enumerate() {
                 if *c == b".." {
+                    // Back to a directory already walked through (or the root).
                     cur.pop();
-                } else {
-                    cur.push(c);
+                    continue;
                 }
-                if i + 1 < comps.len() && links.contains(&cur.join(&b'/')[..]) {
+                cur.push(c);
+                if i + 1 == comps.len() {
+                    break;
+                }
+                walked.clear();
+                for (k, part) in cur.iter().enumerate() {
+                    if k > 0 {
+                        walked.push(b'/');
+                    }
+                    walked.extend_from_slice(part);
+                }
+                if !dirs.contains(&walked[..]) {
                     return Err(Error::InvalidPath {
                         path: e.path_lossy(),
-                        reason: "symlink target passes through another symlink".into(),
+                        reason: "symlink target passes through something other than a directory of the artifact".into(),
                     });
                 }
             }
@@ -533,7 +549,13 @@ mod tests {
         assert!(validate_symlink(b"e", up.as_bytes()).is_ok(), "lexically inside");
         let m = Manifest { profile: 1, entries: vec![link("d", "."), link("e", &up)] };
         let err = m.validate(&Limits::default()).unwrap_err().to_string();
-        assert!(err.contains("passes through another symlink"), "{err}");
+        assert!(err.contains("passes through something other than a directory"), "{err}");
+        // On a filesystem that folds case, `L` is the symlink `l`.
+        let m = Manifest { profile: 1, entries: vec![link("e", "L/L/../../etc/passwd"), link("l", ".")] };
+        assert!(m.validate(&Limits::default()).is_err());
+        // A walk through a directory that is not in the artifact.
+        let m = Manifest { profile: 1, entries: vec![link("e", "missing/x")] };
+        assert!(m.validate(&Limits::default()).is_err());
         // Chains that end in a link, and walks through directories, are fine.
         let ok = Manifest {
             profile: 1,
