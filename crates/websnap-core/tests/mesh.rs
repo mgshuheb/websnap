@@ -244,6 +244,35 @@ fn connections_without_a_certificate_from_the_group_are_refused() {
 }
 
 #[test]
+fn a_handshake_sent_a_byte_at_a_time_is_cut_off() {
+    use std::io::{Read, Write};
+    let f = fixture("mesh-trickle");
+    let root = f.t.join("a");
+    store_at(&root);
+    let server = start(&root, f.ca.creds(f.t.path(), "node-a"), GROUP, "node-a");
+
+    // The start of a TLS record promising 16 KiB, then one byte every 200 ms:
+    // always something new, never a complete message.
+    let mut s = std::net::TcpStream::connect(&server.addr).unwrap();
+    s.write_all(&[0x16, 0x03, 0x01, 0x40, 0x00]).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let start = std::time::Instant::now();
+    let closed = loop {
+        assert!(start.elapsed() < Duration::from_secs(20), "the server kept the handshake open");
+        if s.write_all(&[0]).is_err() {
+            break start.elapsed();
+        }
+        match s.read(&mut [0; 64]) {
+            Ok(0) => break start.elapsed(),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            _ => break start.elapsed(),
+        }
+    };
+    assert!(closed >= Duration::from_secs(9), "closed after {closed:?}");
+    assert!(server.stats.snapshot().rejected >= 1);
+}
+
+#[test]
 fn expired_and_revoked_certificates_are_refused() {
     let f = fixture("mesh-expiry");
     let m = &f.manifest;

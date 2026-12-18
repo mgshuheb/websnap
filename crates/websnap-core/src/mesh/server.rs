@@ -262,6 +262,38 @@ fn timed_out(e: &std::io::Error) -> bool {
     matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
 }
 
+/// Completes the TLS handshake within [`HANDSHAKE`] in total. Each read is
+/// one step, so a client that sends a byte at a time cannot keep the
+/// handshake, and its connection slot, alive past the deadline.
+fn handshake(ctx: &Ctx, stream: &mut StreamOwned<ServerConnection, TcpStream>) -> std::io::Result<()> {
+    let start = Instant::now();
+    while stream.conn.is_handshaking() {
+        if start.elapsed() >= HANDSHAKE || ctx.control.is_cancelled() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "TLS handshake not completed in time"));
+        }
+        if stream.conn.wants_write() {
+            stream.conn.write_tls(&mut stream.sock)?;
+            continue;
+        }
+        match stream.conn.read_tls(&mut stream.sock) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => {
+                if let Err(e) = stream.conn.process_new_packets() {
+                    // Send the alert explaining the refusal, if the peer listens.
+                    let _ = stream.conn.write_tls(&mut stream.sock);
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+                }
+            }
+            Err(e) if timed_out(&e) || e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    while stream.conn.wants_write() {
+        stream.conn.write_tls(&mut stream.sock)?;
+    }
+    Ok(())
+}
+
 fn connection(ctx: &Ctx, conn: TcpStream, cfg: Arc<rustls::ServerConfig>) -> std::io::Result<()> {
     conn.set_nonblocking(false)?;
     conn.set_nodelay(true)?;
@@ -269,16 +301,9 @@ fn connection(ctx: &Ctx, conn: TcpStream, cfg: Arc<rustls::ServerConfig>) -> std
     conn.set_write_timeout(Some(STALL))?;
     let tls = ServerConnection::new(cfg).map_err(std::io::Error::other)?;
     let mut stream = StreamOwned::new(tls, conn);
-    let start = Instant::now();
-    while stream.conn.is_handshaking() {
-        match stream.conn.complete_io(&mut stream.sock) {
-            Ok(_) => {}
-            Err(e) if timed_out(&e) && start.elapsed() < HANDSHAKE && !ctx.control.is_cancelled() => {}
-            Err(e) => {
-                ctx.stats.rejected.fetch_add(1, Ordering::Relaxed);
-                return Err(e);
-            }
-        }
+    if let Err(e) = handshake(ctx, &mut stream) {
+        ctx.stats.rejected.fetch_add(1, Ordering::Relaxed);
+        return Err(e);
     }
     let mut reader = BufReader::with_capacity(16 << 10, stream);
     loop {
