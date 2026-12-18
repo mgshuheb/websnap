@@ -124,25 +124,45 @@ pub(crate) struct Event<'a> {
 }
 
 impl Hooks {
-    /// Reads a hooks file. On Unix the file must be a regular file that
-    /// neither its group nor other users can write.
+    /// Reads a hooks file. On Unix the file must be a regular file owned by
+    /// the user running websnap or by root, that neither its group nor other
+    /// users can write.
     pub fn load(path: &Path) -> Result<Hooks> {
+        use std::io::Read;
         let invalid = |reason: String| Error::InvalidArgument(format!("hooks file {}: {reason}", path.display()));
-        let meta = fs::metadata(path).map_err(Error::io("read hooks file", path))?;
+        // Check the file that is read, not whatever the path named earlier.
+        let mut open = fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // O_NONBLOCK keeps a FIFO in place of the file from blocking.
+            open.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+        }
+        let file = open.open(path).map_err(Error::io("read hooks file", path))?;
+        let meta = file.metadata().map_err(Error::io("read hooks file", path))?;
         if !meta.is_file() {
             return Err(invalid("not a regular file".into()));
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o022 != 0 {
+            use std::os::unix::fs::MetadataExt;
+            let me = rustix::process::geteuid().as_raw();
+            if meta.uid() != me && meta.uid() != 0 {
+                return Err(invalid(format!("owned by user {}, not by this user ({me}) or root", meta.uid())));
+            }
+            if meta.mode() & 0o022 != 0 {
                 return Err(invalid("writable by its group or other users; run chmod go-w on it".into()));
             }
         }
         if meta.len() > MAX_FILE {
             return Err(invalid(format!("larger than {MAX_FILE} bytes")));
         }
-        let text = fs::read_to_string(path).map_err(Error::io("read hooks file", path))?;
+        let mut text = String::new();
+        file.take(MAX_FILE + 1).read_to_string(&mut text).map_err(Error::io("read hooks file", path))?;
+        if text.len() as u64 > MAX_FILE {
+            return Err(invalid(format!("larger than {MAX_FILE} bytes")));
+        }
         Hooks::parse(&text).map_err(|e| invalid(e.to_string()))
     }
 
@@ -424,6 +444,10 @@ mod tests {
         assert!(Hooks::load(&p).unwrap_err().to_string().contains("chmod go-w"));
         fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(Hooks::load(&p).unwrap().after_activate.len(), 1);
+        // Owned by someone else: only root can arrange that here.
+        if std::os::unix::fs::chown(&p, Some(54321), None).is_ok() {
+            assert!(Hooks::load(&p).unwrap_err().to_string().contains("owned by user 54321"));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

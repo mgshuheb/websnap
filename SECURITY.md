@@ -83,7 +83,8 @@ peer as untrusted input. In particular:
   hooks file named with `--hooks` on the receiving side (`serve`, `sync`,
   `rollback`). Nothing in a snapshot, store or release root can add or change
   one, and a pusher cannot name a hooks file. The file is refused when it is
-  not a regular file or its group or other users can write it. Each command
+  not a regular file, is owned by someone other than the user running
+  websnap or root, or its group or other users can write it. Each command
   is an argument vector run without a shell, with an empty standard input, a
   timeout after which its whole process group is stopped, and only
   identities and paths as variables. Its output goes to standard error, which
