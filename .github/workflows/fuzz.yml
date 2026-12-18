@@ -15,6 +15,7 @@ permissions:
 jobs:
   fuzz:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -34,3 +35,18 @@ jobs:
           seeds=()
           if [[ -d "fuzz/seeds/$TARGET" ]]; then seeds=("fuzz/seeds/$TARGET"); fi
           cargo +nightly fuzz run "$TARGET" "fuzz/corpus/$TARGET" "${seeds[@]}" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048
+      # Reproducers of a crash, and the corpus grown this run (not restored
+      # automatically: download it to resume from it).
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: corpus-${{ matrix.target }}
+          path: fuzz/corpus/${{ matrix.target }}/
+          retention-days: 30
+          if-no-files-found: ignore
