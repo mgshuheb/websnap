@@ -186,20 +186,28 @@ impl SshSession {
 
 /// A word of a one-off remote command: an option this program wrote
 /// (`--name`), or a value limited like [`validate_remote_word`] plus `:`
-/// (for `host:port`), which needs no shell quoting either.
+/// (for `host:port`) and `[`, `]` (for `[IPv6]:port`). See [`remote_word`]
+/// for how it is quoted.
 fn validate_remote_arg(s: &str) -> Result<()> {
     let option = s.starts_with("--") && s.len() > 2 && s[2..].bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
     let value = !s.is_empty()
         && !s.starts_with('-')
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric()
-                || matches!(b, b'.' | b'_' | b'-' | b'/' | b'~' | b'+' | b'=' | b',' | b'@' | b':')
+                || matches!(b, b'.' | b'_' | b'-' | b'/' | b'~' | b'+' | b'=' | b',' | b'@' | b':' | b'[' | b']')
         });
     if option || value {
         Ok(())
     } else {
         Err(Error::InvalidArgument(format!("{s:?} contains characters not allowed in a remote command")))
     }
+}
+
+/// A validated argument as the remote shell must see it: brackets are glob
+/// characters there, so a word with them goes in single quotes (it holds
+/// none itself).
+fn remote_word(s: &str) -> String {
+    if s.contains(['[', ']']) { format!("'{s}'") } else { s.to_string() }
 }
 
 /// Runs `websnap ARGS` on `target`'s host (its path is ignored) and returns
@@ -215,7 +223,7 @@ pub fn run(
         validate_remote_arg(a)?;
     }
     let mut remote = vec![opts.remote_command.clone()];
-    remote.extend(args.iter().cloned());
+    remote.extend(args.iter().map(|a| remote_word(a)));
     let mut cmd = Command::new(&opts.ssh[0]);
     cmd.args(&opts.ssh[1..]).args(["-o", "BatchMode=yes", "-T", "-e", "none"]);
     if let Some(p) = target.port {
@@ -345,9 +353,11 @@ mod tests {
             assert!(SshTarget::parse(s).is_err(), "{s}");
         }
         assert!(validate_remote_word("websnap;id").is_err());
-        for a in ["--mesh-peer", "node-1@10.0.0.1:7443/us-east", "b3:00ff", "/srv/app"] {
+        for a in ["--mesh-peer", "node-1@10.0.0.1:7443/us-east", "b3:00ff", "/srv/app", "n@[fd00::1]:7443/eu"] {
             validate_remote_arg(a).unwrap();
         }
+        assert_eq!(remote_word("n@[fd00::1]:7443/eu"), "'n@[fd00::1]:7443/eu'");
+        assert_eq!(remote_word("/srv/app"), "/srv/app");
         for a in ["--x;id", "-x", "a b", "$(id)", "a`id`", "a|b", "", "--", "--Upper", "a\nb"] {
             assert!(validate_remote_arg(a).is_err(), "{a}");
         }

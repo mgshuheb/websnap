@@ -173,8 +173,10 @@ impl Fleet {
             if !names.insert(name.as_str()) {
                 return bad(format!("node {name} appears twice"));
             }
-            if address.rsplit_once(':').is_none_or(|(h, p)| h.is_empty() || p.parse::<u16>().is_err()) {
-                return bad(format!("node {name}: address {address:?} must be HOST:PORT"));
+            if address.rsplit_once(':').is_none_or(|(h, p)| {
+                h.is_empty() || p.parse::<u16>().is_err() || (h.contains(':') && !(h.starts_with('[') && h.ends_with(']')))
+            }) {
+                return bad(format!("node {name}: address {address:?} must be HOST:PORT, or [IPV6]:PORT"));
             }
             if let Some(r) = region
                 && !label(r)
@@ -209,8 +211,14 @@ impl Fleet {
             }
         };
         let (user, hostport) = match dest.rsplit_once('@') {
-            Some((u, h)) => (Some(u), h),
-            None => (None, dest.as_str()),
+            Some((u, h)) => (Some(u), h.to_string()),
+            None => (None, dest.clone()),
+        };
+        // A bare IPv6 address goes in brackets, as URLs need.
+        let hostport = if hostport.matches(':').count() > 1 && !hostport.starts_with('[') {
+            format!("[{hostport}]")
+        } else {
+            hostport
         };
         let url = match user {
             Some(u) => format!("ssh://{u}@{hostport}{}{root}", if root.starts_with('/') { "" } else { "/~/" }),
@@ -744,6 +752,15 @@ mod tests {
         }
         let t = f.ssh_target(&f.nodes[1], "/srv/app").unwrap();
         assert_eq!((t.host.as_str(), t.path.as_str()), ("10.0.0.1", "/srv/app"));
+        // IPv6: from the address, and from an ssh setting with a user.
+        let mut v6 = f.nodes[1].clone();
+        v6.address = "[fd00::1]:7443".into();
+        assert_eq!(f.ssh_target(&v6, "/srv/app").unwrap().host, "fd00::1");
+        v6.ssh = Some("deploy@fd00::2".into());
+        let t = f.ssh_target(&v6, "app").unwrap();
+        assert_eq!((t.host.as_str(), t.user.as_deref()), ("fd00::2", Some("deploy")));
+        v6.ssh = Some("deploy@[fd00::2]:2222".into());
+        assert_eq!(f.ssh_target(&v6, "app").unwrap().port, Some(2222));
     }
 
     #[test]
@@ -752,6 +769,7 @@ mod tests {
             "[fleet]\nname = \"a b\"\n",
             "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x_y\"\naddress = \"h:1\"\n",
             "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x\"\naddress = \"h\"\n",
+            "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x\"\naddress = \"fd00::1:7443\"\n",
             "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x\"\naddress = \"h:1\"\n[[nodes]]\nname = \"x\"\naddress = \"h:2\"\n",
             "[fleet]\nname = \"p\"\npassword = \"no\"\n",
             "[fleet]\nname = \"p\"\n[distribution]\nmax_concurrent_peers = 0\n",
