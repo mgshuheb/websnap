@@ -444,9 +444,13 @@ pub struct NodeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub attempts: u32,
+    /// The last attempt's time.
     pub elapsed_ms: u64,
     /// Whether the node changed release (false if it already had it).
     pub changed: bool,
+    /// Byte counts are the last attempt's, as the node reported them: a
+    /// failed attempt reports nothing, and what it received before failing
+    /// counts as reused by the next.
     pub origin_bytes: u64,
     pub peer_bytes: u64,
     pub cross_region_bytes: u64,
@@ -470,7 +474,8 @@ pub struct DistributeReport {
     /// Payload bytes the nodes received from one another.
     pub peer_bytes: u64,
     pub cross_region_bytes: u64,
-    /// Bytes of the snapshot the nodes already had.
+    /// Bytes of the snapshot the nodes already had, including any received
+    /// by an attempt that then failed.
     pub reused_bytes: u64,
     pub reassigned: u64,
     pub verification_failures: u64,

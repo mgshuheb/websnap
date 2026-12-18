@@ -158,9 +158,12 @@ pub struct SourceStats {
     pub origin: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    /// Payload bytes received (as sent: compressed objects count compressed).
+    /// Payload bytes received (as sent: compressed objects count compressed),
+    /// including content that did not verify.
     pub bytes: u64,
     pub objects: u64,
+    /// Requests for content (descriptors, manifests, objects), answered or
+    /// not; availability checks are not counted.
     pub requests: u64,
     pub failures: u64,
     /// Objects that did not verify.
@@ -345,7 +348,6 @@ impl MeshBucket {
         let mut st = s.stats.lock().unwrap_or_else(|e| e.into_inner());
         st.bytes += bytes;
         st.objects += objects;
-        st.requests += 1;
         drop(st);
         let mut h = s.health.lock().unwrap_or_else(|e| e.into_inner());
         let secs = elapsed.as_secs_f64().max(1e-4);
@@ -357,6 +359,16 @@ impl MeshBucket {
         }
         h.failures_in_a_row = 0;
         h.paused_until = None;
+    }
+
+    /// Counts a request to source `i`, made whatever its outcome.
+    fn requested(&self, i: usize) {
+        self.sources[i].stats.lock().unwrap_or_else(|e| e.into_inner()).requests += 1;
+    }
+
+    /// Counts bytes received from source `i` that were not used.
+    fn rejected_bytes(&self, i: usize, bytes: u64) {
+        self.sources[i].stats.lock().unwrap_or_else(|e| e.into_inner()).bytes += bytes;
     }
 
     /// Gives sources that failed in an earlier fetch another chance: a node
@@ -405,6 +417,7 @@ impl MeshBucket {
 
     fn get_origin(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
         let start = Instant::now();
+        self.requested(0);
         let r = match (&self.origin_bucket, &self.sources[0].peer) {
             (Some(b), _) => b.get(key, limit),
             (None, Some(p)) => match key.strip_prefix("snapshots/").and_then(|k| k.strip_suffix(".snap.json")) {
@@ -524,6 +537,7 @@ impl Bucket for MeshBucket {
                     let Some(p) = &self.sources[i].peer else { continue };
                     any = true;
                     let start = Instant::now();
+                    self.requested(i);
                     let r = match (snapshot, manifest) {
                         (Some(s), _) => p.descriptor(&s),
                         (_, Some(m)) => p.manifest(&m, limit),
@@ -531,6 +545,7 @@ impl Bucket for MeshBucket {
                     };
                     match r {
                         Ok(Some(body)) => {
+                            let received = body.len() as u64;
                             let checked = match (snapshot, manifest) {
                                 (Some(s), _) => self.check_descriptor(p, &s, &body),
                                 (_, Some(m)) => Checked::from(verify(Content::Manifest(m), &body, limit), body),
@@ -541,8 +556,11 @@ impl Bucket for MeshBucket {
                                     self.record(i, body.len() as u64, 0, start.elapsed());
                                     return Ok(Some(body));
                                 }
-                                Checked::Unsigned => {}
-                                Checked::Corrupt => self.corrupt(i),
+                                Checked::Unsigned => self.rejected_bytes(i, received),
+                                Checked::Corrupt => {
+                                    self.rejected_bytes(i, received);
+                                    self.corrupt(i);
+                                }
                             }
                         }
                         Ok(None) => {}
@@ -930,6 +948,7 @@ impl<'a> Sched<'a> {
         let queued: u64 = job.objects.iter().map(|&o| self.wanted[o].1).sum();
         let start = Instant::now();
         let ids: Vec<ObjectId> = job.objects.iter().map(|&o| self.wanted[o].0).collect();
+        self.mesh.requested(job.source);
         let answers: Result<Vec<Fetched>> = match (&src.peer, &self.mesh.origin_bucket) {
             (Some(p), _) => {
                 let limit: u64 = job.objects.iter().map(|&o| object_limit(self.wanted[o].1) + 9).sum();
@@ -965,6 +984,7 @@ impl<'a> Sched<'a> {
                                     done.push(o);
                                 }
                                 Err(e) if e.kind() == ErrorKind::Integrity || e.kind() == ErrorKind::Limit => {
+                                    self.mesh.rejected_bytes(job.source, n);
                                     bad_source = true;
                                     retry.push((o, true));
                                 }

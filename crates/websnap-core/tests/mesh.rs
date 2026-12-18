@@ -453,8 +453,11 @@ fn a_peer_sending_bad_content_is_dropped_and_others_are_used() {
     assert!(s.origin_bytes > 0);
     // The damaged batch was rejected and node-a dropped after it.
     assert!(s.verification_failures > 0, "{s:?}");
+    // No request after the ban: the descriptor, and at most the batches
+    // already in flight when the first bad one arrived.
     let a = s.sources.iter().find(|x| x.name == "node-a").unwrap();
-    assert!(a.requests <= 4, "{a:?}");
+    assert!(a.requests <= 1 + MeshOptions::default().concurrency as u64, "{a:?}");
+    assert!(a.bytes > 0, "rejected bytes are counted: {a:?}");
 }
 
 #[test]
@@ -624,8 +627,12 @@ fn a_neighbour_withholding_what_it_claims_is_given_up_on() {
         bucket::fetch(&b, &mesh_b, &key(m), None, None, &TrustPolicy::default()).unwrap();
         assert!(start.elapsed() < Duration::from_secs(15), "{name}: took {:?}", start.elapsed());
         check_restores(&b, m, &f.t.join("out"));
-        assert_eq!(mesh_b.stats().peer_bytes, 0);
+        let stats = mesh_b.stats();
+        assert_eq!(stats.peer_bytes, 0);
         assert!(requests.load(std::sync::atomic::Ordering::Relaxed) < 20, "{name}: {requests:?}");
+        // Its unanswered requests are counted, not left out.
+        let a = stats.sources.iter().find(|s| s.name == "node-a");
+        assert!(a.is_some_and(|a| a.requests > 0 && a.failures > 0), "{name}: {stats:?}");
         drop(watchdog);
     }
 }

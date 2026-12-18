@@ -264,9 +264,14 @@ export interface DistributeNodeResult {
   ok: boolean
   error?: string | null
   attempts: number
+  /** The last attempt's time. */
   elapsedMs: number
   changed: boolean
-  /** Bytes the node received from the source (bucket or origin node). */
+  /**
+   * Bytes the node received from the source (bucket or origin node). Byte
+   * counts are the last attempt's: what a failed attempt received counts as
+   * reused by the next.
+   */
   originBytes: number
   /** Bytes the node received from other nodes. */
   peerBytes: number
