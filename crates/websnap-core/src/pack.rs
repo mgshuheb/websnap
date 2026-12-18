@@ -1,6 +1,6 @@
 //! Snapshot creation from a directory tree.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -269,10 +269,24 @@ fn pack_file(
     opts: &PackOptions,
 ) -> Result<(ObjectId, Vec<ChunkRef>, u64, FileStats)> {
     let mut stats = FileStats::default();
-    let mut f = File::open(path).map_err(Error::io("open", path))?;
-    let before = f.metadata().map_err(Error::io("read metadata", path))?;
     let changed = || Error::Conflict(format!("{} changed while it was being packed", path.display()));
-    if before.len() != expected {
+    // The walk saw a regular file here; if it has since been replaced by a
+    // link (to something outside the tree) or a FIFO, do not read that.
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32);
+    }
+    let mut f = match open.open(path) {
+        Ok(f) => f,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => return Err(changed()),
+        Err(e) => return Err(Error::io("open", path)(e)),
+    };
+    let before = f.metadata().map_err(Error::io("read metadata", path))?;
+    if !before.is_file() || before.len() != expected {
         return Err(changed());
     }
     let (content, chunks, size) = if expected <= STREAM_THRESHOLD {
@@ -453,6 +467,22 @@ pub fn glob_match(pat: &[u8], text: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_by_a_link_after_the_walk_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("websnap-pack-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let outside = dir.join("outside");
+        fs::write(&outside, b"secret").unwrap();
+        // The walk saw a 6-byte file; it is now a link to one of the same size.
+        let swapped = dir.join("swapped");
+        std::os::unix::fs::symlink(&outside, &swapped).unwrap();
+        let Err(e) = pack_file(None, &swapped, 6, &PackOptions::default()) else { panic!("the link was read") };
+        assert!(e.to_string().contains("changed while it was being packed"), "{e}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn globs() {
