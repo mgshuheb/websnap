@@ -7,8 +7,9 @@ branding:
 
 inputs:
   version:
-    description: WebSnap release to install (for example 0.1.0). The download is checked against the release's SHA256SUMS.
-    required: true
+    description: WebSnap release to install (for example 0.1.0). The download is checked against the release's SHA256SUMS. Required unless binary is given.
+    required: false
+    default: ""
   binary:
     description: Use this websnap executable instead of downloading a release.
     required: false

@@ -90,10 +90,7 @@ enum Command {
         trust: TrustArgs,
     },
     /// Compare two snapshots
-    Diff {
-        old: String,
-        new: String,
-    },
+    Diff { old: String, new: String },
     /// Write a portable snapshot (.snap) or incremental bundle (.snap.delta)
     Export {
         snapshot: String,
@@ -104,27 +101,17 @@ enum Command {
         base: Vec<String>,
     },
     /// Import a .snap or .snap.delta bundle into the store
-    Import {
-        file: PathBuf,
-    },
+    Import { file: PathBuf },
     /// Show snapshot history
     History,
     /// Keep a snapshot from being removed by garbage collection
-    Pin {
-        snapshot: String,
-    },
-    Unpin {
-        snapshot: String,
-    },
+    Pin { snapshot: String },
+    /// Let garbage collection remove a pinned snapshot again
+    Unpin { snapshot: String },
     /// Stop retaining a snapshot (content is reclaimed by gc)
-    Remove {
-        snapshot: String,
-    },
+    Remove { snapshot: String },
     /// Name a snapshot
-    Tag {
-        name: String,
-        snapshot: String,
-    },
+    Tag { name: String, snapshot: String },
     /// Remove unreferenced content from the store
     Gc {
         #[arg(long)]

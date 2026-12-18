@@ -147,14 +147,26 @@ fn label(s: &str) -> bool {
 
 impl Fleet {
     pub fn parse(text: &str) -> Result<Fleet> {
-        let f: Fleet = toml::from_str(text).map_err(|e| Error::InvalidArgument(format!("fleet file: {e}")))?;
+        let f: Fleet = toml::from_str(text).map_err(|e| {
+            // One line: where, then what (toml's own text draws the line).
+            let message = e.message().trim().replace('\n', " ");
+            Error::InvalidArgument(match e.span() {
+                Some(s) => {
+                    format!("fleet file, line {}: {message}", text[..s.start.min(text.len())].matches('\n').count() + 1)
+                }
+                None => format!("fleet file: {message}"),
+            })
+        })?;
         f.validate()?;
         Ok(f)
     }
 
     pub fn load(path: &std::path::Path) -> Result<Fleet> {
         let text = std::fs::read_to_string(path).map_err(Error::io("read", path))?;
-        Fleet::parse(&text).map_err(|e| Error::InvalidArgument(format!("{}: {e}", path.display())))
+        Fleet::parse(&text).map_err(|e| match e {
+            Error::InvalidArgument(m) => Error::InvalidArgument(format!("{}: {m}", path.display())),
+            e => e,
+        })
     }
 
     pub fn group(&self) -> &str {
@@ -763,6 +775,12 @@ mod tests {
         assert_eq!((t.host.as_str(), t.user.as_deref()), ("fd00::2", Some("deploy")));
         v6.ssh = Some("deploy@[fd00::2]:2222".into());
         assert_eq!(f.ssh_target(&v6, "app").unwrap().port, Some(2222));
+    }
+
+    #[test]
+    fn parse_errors_name_the_line_on_one_line() {
+        let e = Fleet::parse("[fleet]\nname = \"a\"\n[[nodes]]\nname = 3\n").unwrap_err().to_string();
+        assert!(e.contains("line 4") && !e.contains('\n'), "{e}");
     }
 
     #[test]

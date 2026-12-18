@@ -14,6 +14,10 @@ if [[ -n "${WEBSNAP_BINARY:-}" ]]; then
 fi
 
 version="${WEBSNAP_VERSION#v}"
+if [[ -z "$version" ]]; then
+  echo "::error::set version (a release such as 0.1.0) or binary" >&2
+  exit 1
+fi
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
   echo "::error::version must be a release number such as 0.1.0" >&2
   exit 1
