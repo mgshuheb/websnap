@@ -457,6 +457,11 @@ fn remote_error(kind: &str, message: String) -> Error {
         "unsupported" => Error::Unsupported(message),
         "limit" => Error::LimitExceeded(message),
         "hook" => Error::Hook(message),
+        // The receiver's own disk or files: out of space, say.
+        "io" => Error::Io { op: "error", path: "on the peer".into(), source: std::io::Error::other(message) },
+        "invalid_input" => Error::InvalidArgument(message),
+        // A peer that stopped or lost a connection of its own.
+        "transport" | "cancelled" => Error::Transport(message),
         _ => Error::Protocol(message),
     }
 }
@@ -555,5 +560,20 @@ mod tests {
         let mut buf = Vec::new();
         Conn::new(&[][..], &mut buf).send(&Message::Error { kind: "not_found".into(), message: "x".into() }).unwrap();
         assert!(matches!(Conn::new(&buf[..], Vec::new()).recv(), Err(Error::SnapshotNotFound(_))));
+        for (kind, local) in [
+            ("io", crate::ErrorKind::Io),
+            ("invalid_input", crate::ErrorKind::InvalidInput),
+            ("transport", crate::ErrorKind::Transport),
+            ("cancelled", crate::ErrorKind::Transport),
+            ("hook", crate::ErrorKind::Hook),
+            ("something new", crate::ErrorKind::Protocol),
+        ] {
+            let mut buf = Vec::new();
+            let m = Message::Error { kind: kind.into(), message: "no space left on device".into() };
+            Conn::new(&[][..], &mut buf).send(&m).unwrap();
+            let e = Conn::new(&buf[..], Vec::new()).recv().unwrap_err();
+            assert_eq!(e.kind(), local, "{kind}: {e}");
+            assert!(e.to_string().contains("no space left on device"), "{e}");
+        }
     }
 }
