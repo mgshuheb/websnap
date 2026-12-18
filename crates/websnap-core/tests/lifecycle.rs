@@ -615,3 +615,50 @@ fn signing_keys_are_left_out_or_flagged() {
     assert_eq!(report.suspicious, vec!["notes/signing.txt".to_string()]);
     assert!(!m.entries.iter().any(|e| e.path == b"release.key"));
 }
+
+#[test]
+fn commits_wait_for_writes_in_flight() {
+    // Writers on one store race a thread committing over and over: every
+    // write lands, nothing deadlocks, and the last commit leaves no open
+    // session behind.
+    let t = TempDir::new("commit-race");
+    let store = std::sync::Arc::new(
+        websnap_core::Store::open_with(t.join("store"), websnap_core::store::Access::Shared, Default::default())
+            .unwrap(),
+    );
+    assert!(store.durable());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let committer = {
+        let (store, stop) = (store.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                store.commit().unwrap();
+            }
+        })
+    };
+    let writers: Vec<_> = (0..8u64)
+        .map(|w| {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                for i in 0..100u64 {
+                    let data = noise(2048, w * 1000 + i);
+                    let id = websnap_core::ObjectId::blob(&data);
+                    store.put_blob(&id, &data, websnap_core::store::Compression::Auto).unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    committer.join().unwrap();
+    store.commit().unwrap();
+    assert_eq!(fs::read_dir(t.join("store/sessions")).unwrap().count(), 0);
+    for w in 0..8u64 {
+        for i in 0..100u64 {
+            let data = noise(2048, w * 1000 + i);
+            assert_eq!(store.get_blob(&websnap_core::ObjectId::blob(&data)).unwrap(), data);
+        }
+    }
+}

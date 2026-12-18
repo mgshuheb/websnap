@@ -80,6 +80,10 @@ pub struct Store {
     _lock: File,
     access: Access,
     session: std::sync::Mutex<Option<Session>>,
+    /// Held shared by each object write from joining the session until its
+    /// rename, and exclusively by [`Store::commit`], so that a commit never
+    /// ends a session while one of its writes is still landing.
+    writes: std::sync::RwLock<()>,
 }
 
 /// Objects written since the last durability point.
@@ -180,7 +184,14 @@ impl Store {
             (Access::Shared, false) => lock.try_lock_shared().map_err(|_| busy())?,
             (Access::Exclusive, false) => lock.try_lock().map_err(|_| busy())?,
         }
-        let store = Store { root, opts, _lock: lock, access, session: std::sync::Mutex::new(None) };
+        let store = Store {
+            root,
+            opts,
+            _lock: lock,
+            access,
+            session: std::sync::Mutex::new(None),
+            writes: std::sync::RwLock::new(()),
+        };
         store.recover_sessions()?;
         Ok(store)
     }
@@ -249,6 +260,7 @@ impl Store {
     /// Makes every object written so far durable. Called automatically
     /// before a snapshot descriptor is published.
     pub fn commit(&self) -> Result<()> {
+        let _writes = self.writes.write().unwrap_or_else(|e| e.into_inner());
         let mut s = self.session.lock().unwrap();
         let Some(session) = s.take() else { return Ok(()) };
         if !sync_filesystem(&self.root)? {
@@ -735,6 +747,7 @@ impl Store {
     /// Writes `data` to `dest` atomically. If `dest` already exists the new
     /// copy is discarded: content-addressed files are immutable.
     fn publish(&self, dest: &Path, data: &[u8]) -> Result<()> {
+        let _writes = self.writes.read().unwrap_or_else(|e| e.into_inner());
         self.note_written(dest)?;
         let tmp = self.write_temp(data, false)?;
         // The fan-out directory usually exists; create it only when needed.
