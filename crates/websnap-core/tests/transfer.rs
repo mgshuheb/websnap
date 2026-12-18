@@ -225,6 +225,10 @@ fn activation_and_rollback() {
     std::fs::write(root.release_dir(&m2.snapshot_id()).join("index.html"), b"defaced").unwrap();
     assert!(root.activate(&dst, &m2.snapshot_id(), false).is_err());
     assert_eq!(root.current().unwrap(), Some(m1.snapshot_id()));
+    // Nor by pushing it again: the receiver checks it as a bucket sync would.
+    let e = sync::push_local(&src, &dst, &m2.snapshot_id(), &opts, true).unwrap_err();
+    assert!(e.to_string().contains("was modified"), "{e}");
+    assert_eq!(root.current().unwrap(), Some(m1.snapshot_id()));
 }
 
 #[test]

@@ -690,7 +690,7 @@ fn finish_receiver<R: Read, W: Write>(
         report.previous = root.complete(store, act, written)?.previous;
         report.activated = true;
     } else if activate {
-        report.previous = release_root(opts).activate(store, &desc.snapshot, true)?.previous;
+        report.previous = release_root(opts).activate(store, &desc.snapshot, false)?.previous;
         report.activated = true;
     }
     conn.send(&Message::Result {
