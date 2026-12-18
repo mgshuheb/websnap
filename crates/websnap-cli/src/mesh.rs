@@ -123,6 +123,7 @@ pub fn mesh_bucket(
         cross_region: !a.no_cross_region,
         admit_to: a.mesh_group.clone(),
         require_signed,
+        control: Some(crate::signals::control()),
         ..Default::default()
     };
     Ok(Ok(MeshBucket::new(origin, neighbours, opts)))

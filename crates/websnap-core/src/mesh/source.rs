@@ -111,6 +111,9 @@ pub struct MeshOptions {
     /// neighbour's descriptor without a valid signature is not used, so the
     /// signed one is fetched from elsewhere instead of failing the fetch.
     pub require_signed: bool,
+    /// Cancels the wait for a neighbour's descriptor or manifest. Object
+    /// fetches follow the store's own control.
+    pub control: Option<crate::control::Control>,
 }
 
 impl Default for MeshOptions {
@@ -126,6 +129,7 @@ impl Default for MeshOptions {
             cross_region: true,
             admit_to: None,
             require_signed: false,
+            control: None,
         }
     }
 }
@@ -510,7 +514,9 @@ impl Bucket for MeshBucket {
             // snapshot as soon as they hold its manifest) before asking the
             // origin, so the origin does not send every node the manifest.
             let deadline = Instant::now() + if self.opts.role == Role::Peer { self.opts.stall } else { Duration::ZERO };
+            let cancelled = || self.opts.control.as_ref().map_or(Ok(()), |c| c.check());
             loop {
+                cancelled()?;
                 let active = self.active.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let now = Instant::now();
                 let mut any = false;

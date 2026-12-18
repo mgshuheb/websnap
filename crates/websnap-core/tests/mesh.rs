@@ -771,3 +771,27 @@ fn a_paced_answer_keeps_flowing_and_stops_with_the_server() {
     assert!(start.elapsed() < Duration::from_secs(3), "the server took {:?} to stop", start.elapsed());
     assert!(fetch.join().unwrap().is_err(), "the answer was cut short");
 }
+
+#[test]
+fn cancelling_stops_the_wait_for_a_neighbour_s_descriptor() {
+    let f = fixture("mesh-cancel-wait");
+    let m = &f.manifest;
+    // A neighbour that is up but has nothing: a peer waits for it.
+    let b_creds = f.ca.creds(f.t.path(), "node-b");
+    let a_server = start(&f.t.join("a"), f.ca.creds(f.t.path(), "node-a"), GROUP, "node-a");
+    let control = Control::new();
+    let mesh_b = MeshBucket::new(
+        Origin::Bucket(Box::new(DirBucket::new(&f.bucket))),
+        vec![neighbour("node-a", &a_server, &b_creds, false)],
+        MeshOptions { stall: Duration::from_secs(30), control: Some(control.clone()), ..opts(Role::Peer, true) },
+    );
+    let c = control.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        c.cancel();
+    });
+    let start = std::time::Instant::now();
+    let e = mesh_b.get(&key(m), 1 << 20).unwrap_err();
+    assert_eq!(e.kind(), websnap_core::ErrorKind::Cancelled, "{e}");
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
