@@ -343,7 +343,8 @@ fn expired_and_revoked_certificates_are_refused() {
     let fine2 = Peer::new("node-a", &server.addr, f.ca.creds(f.t.path(), "fine2")).unwrap();
     assert!(fine2.info().is_err());
     let current =
-        issue::revocation_list(&f.ca.cert.cert_pem, &f.ca.cert.key_pem, &[gone.serial.clone()], 3, 7).unwrap();
+        issue::revocation_list(&f.ca.cert.cert_pem, &f.ca.cert.key_pem, std::slice::from_ref(&gone.serial), 3, 7)
+            .unwrap();
     std::fs::write(a_dir.join("crl.pem"), current).unwrap();
     std::thread::sleep(Duration::from_secs(6));
     assert!(fine2.info().is_ok());
