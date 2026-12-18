@@ -129,7 +129,8 @@ impl Peer {
         };
         let attempt = |conn: &mut Conn| -> std::io::Result<(u16, Vec<u8>, bool)> {
             wire::write_request(conn.get_mut(), method, &self.name, path, body)?;
-            wire::read_response(conn, limit)
+            let until = Instant::now() + wire::allowance(limit);
+            wire::read_response(&mut wire::Deadline { inner: conn, until }, limit)
         };
         let (status, body, close) = match attempt(&mut conn) {
             Ok(r) => r,

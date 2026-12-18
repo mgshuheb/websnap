@@ -154,17 +154,62 @@ struct Pace {
 }
 
 impl Pace {
-    fn take(&self, bytes: usize) {
-        let wait = {
+    /// Reserves `bytes` and waits for them, in short sleeps that notice a
+    /// stop.
+    fn take(&self, bytes: usize, control: &Control) -> std::io::Result<()> {
+        let until = {
             let mut n = self.next.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             *n = (*n).max(now) + Duration::from_secs_f64(bytes as f64 / self.rate);
-            n.saturating_duration_since(now)
+            // A short burst is allowed; beyond it, wait.
+            n.checked_sub(Duration::from_millis(50)).unwrap_or(now)
         };
-        // A short burst is allowed; beyond it, wait.
-        if wait > Duration::from_millis(50) {
-            std::thread::sleep(wait - Duration::from_millis(50));
+        while Instant::now() < until {
+            if control.is_cancelled() {
+                return Err(std::io::Error::other("stopping"));
+            }
+            std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
         }
+        Ok(())
+    }
+
+    /// Bytes reserved at a time: about a tenth of a second's worth, so a
+    /// paced answer keeps arriving well within the client's read timeout.
+    fn slice(&self) -> usize {
+        ((self.rate / 10.0) as usize).clamp(1 << 10, 64 << 10)
+    }
+}
+
+/// Writes an answer through the pace, a slice at a time, and gives up when
+/// the client has spent longer reading it than [`wire::allowance`].
+struct Paced<'a, W> {
+    inner: &'a mut W,
+    pace: Option<&'a Pace>,
+    control: &'a Control,
+    blocked: Duration,
+    allowed: Duration,
+}
+
+impl<W: Write> Write for Paced<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = match self.pace {
+            Some(p) => {
+                let n = buf.len().min(p.slice());
+                p.take(n, self.control)?;
+                n
+            }
+            None => buf.len().min(256 << 10),
+        };
+        let start = Instant::now();
+        let r = self.inner.write(&buf[..n]);
+        self.blocked += start.elapsed();
+        if self.blocked > self.allowed {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the client reads too slowly"));
+        }
+        r
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -344,10 +389,14 @@ fn connection(ctx: &Ctx, conn: TcpStream, creds: &Credentials) -> std::io::Resul
                 return Ok(());
             }
         };
-        if let Some(p) = &ctx.pace {
-            p.take(answer.len());
-        }
-        let head_len = wire::write_response(reader.get_mut(), status, &answer, head.close)?;
+        let mut out = Paced {
+            inner: reader.get_mut(),
+            pace: ctx.pace.as_ref(),
+            control: ctx.control,
+            blocked: Duration::ZERO,
+            allowed: wire::allowance(answer.len() as u64),
+        };
+        let head_len = wire::write_response(&mut out, status, &answer, head.close)?;
         ctx.stats.sent_bytes.fetch_add(payload, Ordering::Relaxed);
         ctx.stats.overhead_bytes.fetch_add(answer.len() as u64 - payload + head_len as u64, Ordering::Relaxed);
         ctx.stats.objects_sent.fetch_add(objects, Ordering::Relaxed);

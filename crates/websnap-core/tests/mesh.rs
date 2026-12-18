@@ -64,10 +64,14 @@ fn start(store_root: &Path, creds: Arc<Credentials>, group: &str, name: &str) ->
 }
 
 fn start_on(listener: TcpListener, store_root: &Path, creds: Arc<Credentials>, group: &str, name: &str) -> Server {
+    start_with(listener, store_root, creds, ServeOptions::new(group, name))
+}
+
+fn start_with(listener: TcpListener, store_root: &Path, creds: Arc<Credentials>, opts: ServeOptions) -> Server {
     let addr = listener.local_addr().unwrap().to_string();
     let control = Control::new();
     let stats = Arc::new(ServerStats::default());
-    let (c, s, root, opts) = (control.clone(), stats.clone(), store_root.to_path_buf(), ServeOptions::new(group, name));
+    let (c, s, root) = (control.clone(), stats.clone(), store_root.to_path_buf());
     let thread = std::thread::spawn(move || {
         let open = || Store::open(&root);
         let r = mesh::serve(&open, &creds, listener, &opts, &s, &c);
@@ -735,4 +739,34 @@ fn a_neighbour_descriptor_must_match_its_manifest_and_keep_its_signatures() {
     let (b, r, _) = fetch("b2", stripped, policy);
     r.unwrap();
     assert_eq!(b.get_descriptor(&m.snapshot_id()).unwrap().signatures.len(), 1);
+}
+
+#[test]
+fn a_paced_answer_keeps_flowing_and_stops_with_the_server() {
+    let f = fixture("mesh-paced");
+    let m = &f.manifest;
+    let a_root = f.t.join("publisher");
+    mesh::admit(&Store::open(&a_root).unwrap(), GROUP, &websnap_core::Descriptor::for_manifest(m)).unwrap();
+    let opts = ServeOptions { max_upload_rate: Some(4 << 10), ..ServeOptions::new(GROUP, "node-a") };
+    let server =
+        start_with(TcpListener::bind("127.0.0.1:0").unwrap(), &a_root, f.ca.creds(f.t.path(), "node-a"), opts);
+    // About a megabyte, stored compressed to some 45 KB: ten seconds or so
+    // at this rate.
+    let mut ids = Vec::new();
+    let mut total = 0;
+    for (id, len) in m.unique_blobs() {
+        if total < 1 << 20 && ids.len() < 64 {
+            ids.push(id);
+            total += len;
+        }
+    }
+    let client = peer("node-a", &server, &f.ca.creds(f.t.path(), "node-b"));
+    let snapshot = m.snapshot_id();
+    let fetch = std::thread::spawn(move || client.objects(&snapshot, &ids, 64 << 20).map(|v| v.len()));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!fetch.is_finished(), "still sending");
+    let start = std::time::Instant::now();
+    drop(server);
+    assert!(start.elapsed() < Duration::from_secs(3), "the server took {:?} to stop", start.elapsed());
+    assert!(fetch.join().unwrap().is_err(), "the answer was cut short");
 }

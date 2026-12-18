@@ -119,6 +119,48 @@ pub(crate) fn write_request(
 }
 
 /// Reads a response: (status, body, whether the server will close).
+/// The slowest average a whole answer may arrive or leave at, on top of a
+/// minute's grace, before the peer is treated as stalled.
+pub(crate) const MIN_RATE: u64 = 64 << 10;
+
+/// How long an answer of `len` bytes may take.
+pub(crate) fn allowance(len: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(60 + len / MIN_RATE)
+}
+
+/// A reader that fails once `until` has passed, checked before each read,
+/// so that a peer sending a byte at a time cannot hold a request forever.
+pub(crate) struct Deadline<'a, R> {
+    pub inner: &'a mut R,
+    pub until: std::time::Instant,
+}
+
+impl<R> Deadline<'_, R> {
+    fn check(&self) -> std::io::Result<()> {
+        if std::time::Instant::now() >= self.until {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the answer took too long"));
+        }
+        Ok(())
+    }
+}
+
+impl<R: BufRead> Read for Deadline<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.check()?;
+        self.inner.read(buf)
+    }
+}
+
+impl<R: BufRead> BufRead for Deadline<'_, R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.check()?;
+        self.inner.fill_buf()
+    }
+    fn consume(&mut self, n: usize) {
+        self.inner.consume(n)
+    }
+}
+
 pub(crate) fn read_response(r: &mut impl BufRead, limit: u64) -> std::io::Result<(u16, Vec<u8>, bool)> {
     let line = read_line(r)?.ok_or_else(|| invalid("connection closed before the response"))?;
     let mut parts = line.split_ascii_whitespace();
@@ -134,6 +176,20 @@ pub(crate) fn read_response(r: &mut impl BufRead, limit: u64) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_response_past_its_deadline_is_abandoned() {
+        let mut buf = Vec::new();
+        write_response(&mut buf, 200, b"abc", false).unwrap();
+        let mut r = std::io::BufReader::new(&buf[..]);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert_eq!(read_response(&mut Deadline { inner: &mut r, until }, 10).unwrap().1, b"abc");
+        let mut r = std::io::BufReader::new(&buf[..]);
+        let until = std::time::Instant::now();
+        let err = read_response(&mut Deadline { inner: &mut r, until }, 10).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(allowance(64 << 20), std::time::Duration::from_secs(60 + 1024));
+    }
 
     #[test]
     fn round_trips_and_bounds() {
