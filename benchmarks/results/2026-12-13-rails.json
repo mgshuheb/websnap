@@ -1,0 +1,715 @@
+{
+  "environment": {
+    "apps": [
+      {
+        "dir": "r1",
+        "label": "first deploy"
+      },
+      {
+        "dir": "r2",
+        "label": "view and migration"
+      },
+      {
+        "dir": "r3",
+        "label": "gem update"
+      }
+    ],
+    "casync": "casync 2",
+    "cores": 4,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "edits": 1,
+    "filesystem": "ext2/ext3",
+    "kernel": "Linux 6.18.44-fc-v1607",
+    "link": {
+      "emulation": "userspace TCP proxy (benchmarks/src/netem.rs)",
+      "mbps": 100.0,
+      "rtt_ms": 20
+    },
+    "reps": 3,
+    "rsync": "rsync  version 3.2.8  protocol version 31",
+    "size": 1000000000,
+    "ssh": "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13 30 Jan 2024",
+    "tar": "tar (GNU tar) 1.35",
+    "websnap": "websnap 0.1.0",
+    "xdelta3": "Xdelta version 3.0.11, Copyright (C) 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015 Joshua MacDonald",
+    "zstd": "*** Zstandard CLI (64-bit) v1.5.5, by Yann Collet ***",
+    "zsync": "zsync v0.6.2 (compiled Apr 18 2024 17:54:59)"
+  },
+  "results": [
+    {
+      "group": "app",
+      "max_seconds": 0.281006247,
+      "median_seconds": 0.276945172,
+      "median_wire_bytes": null,
+      "min_seconds": 0.274268102,
+      "name": "first deploy",
+      "notes": "cold store",
+      "samples": [
+        {
+          "cpu_seconds": 0.6799999999999999,
+          "detail": {
+            "blobs": 5221,
+            "bytes": 81137584,
+            "dirs": 1203,
+            "elapsed_ms": 187,
+            "excluded": [],
+            "files": 4773,
+            "manifest": "b3:a593089a0aba1e06a2ad1066c5aca866fa716a3e9b3c6a9b286cb828bf0c3773",
+            "new_blobs": 5225,
+            "reused_bytes": 5836499,
+            "snapshot": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "stored_bytes": 36069679,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 27844,
+          "seconds": 0.276945172,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 0.71,
+          "detail": {
+            "blobs": 5221,
+            "bytes": 81137584,
+            "dirs": 1203,
+            "elapsed_ms": 197,
+            "excluded": [],
+            "files": 4773,
+            "manifest": "b3:a593089a0aba1e06a2ad1066c5aca866fa716a3e9b3c6a9b286cb828bf0c3773",
+            "new_blobs": 5220,
+            "reused_bytes": 6142802,
+            "snapshot": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "stored_bytes": 35833082,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 26824,
+          "seconds": 0.281006247,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 0.72,
+          "detail": {
+            "blobs": 5221,
+            "bytes": 81137584,
+            "dirs": 1203,
+            "elapsed_ms": 211,
+            "excluded": [],
+            "files": 4773,
+            "manifest": "b3:a593089a0aba1e06a2ad1066c5aca866fa716a3e9b3c6a9b286cb828bf0c3773",
+            "new_blobs": 5220,
+            "reused_bytes": 6142802,
+            "snapshot": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "stored_bytes": 35833082,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 25448,
+          "seconds": 0.274268102,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "websnap pack"
+    },
+    {
+      "group": "app",
+      "max_seconds": 0.109773363,
+      "median_seconds": 0.094425225,
+      "median_wire_bytes": null,
+      "min_seconds": 0.089666935,
+      "name": "view and migration",
+      "notes": "store holds the previous release",
+      "samples": [
+        {
+          "cpu_seconds": 0.18,
+          "detail": {
+            "blobs": 5222,
+            "bytes": 81137700,
+            "dirs": 1203,
+            "elapsed_ms": 63,
+            "excluded": [],
+            "files": 4774,
+            "manifest": "b3:c573d1971f7a5f273a1e989979928e98a0ec39e3f72b16988c4d22d86d32f113",
+            "new_blobs": 2,
+            "reused_bytes": 81137298,
+            "snapshot": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "stored_bytes": 316,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 21920,
+          "seconds": 0.089666935,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 0.18,
+          "detail": {
+            "blobs": 5222,
+            "bytes": 81137700,
+            "dirs": 1203,
+            "elapsed_ms": 73,
+            "excluded": [],
+            "files": 4774,
+            "manifest": "b3:c573d1971f7a5f273a1e989979928e98a0ec39e3f72b16988c4d22d86d32f113",
+            "new_blobs": 2,
+            "reused_bytes": 81137298,
+            "snapshot": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "stored_bytes": 316,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 20148,
+          "seconds": 0.094425225,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 0.22,
+          "detail": {
+            "blobs": 5222,
+            "bytes": 81137700,
+            "dirs": 1203,
+            "elapsed_ms": 81,
+            "excluded": [],
+            "files": 4774,
+            "manifest": "b3:c573d1971f7a5f273a1e989979928e98a0ec39e3f72b16988c4d22d86d32f113",
+            "new_blobs": 2,
+            "reused_bytes": 81137298,
+            "snapshot": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "stored_bytes": 316,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 21816,
+          "seconds": 0.109773363,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "websnap pack"
+    },
+    {
+      "group": "app",
+      "max_seconds": 0.117113142,
+      "median_seconds": 0.109496887,
+      "median_wire_bytes": null,
+      "min_seconds": 0.09770878,
+      "name": "gem update",
+      "notes": "store holds the previous release",
+      "samples": [
+        {
+          "cpu_seconds": 0.2,
+          "detail": {
+            "blobs": 5223,
+            "bytes": 81195759,
+            "dirs": 1203,
+            "elapsed_ms": 70,
+            "excluded": [],
+            "files": 4777,
+            "manifest": "b3:46162d71edb6a1588fab27c324225ab7c40d6b4c34d12684f0d8faeff13e37a5",
+            "new_blobs": 66,
+            "reused_bytes": 79849473,
+            "snapshot": "b3:d528473ae140814a8dd9b53a51c5221f00a5c6b25fc86e6869db9cb71e9801f3",
+            "stored_bytes": 862214,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 22760,
+          "seconds": 0.09770878,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 0.22,
+          "detail": {
+            "blobs": 5223,
+            "bytes": 81195759,
+            "dirs": 1203,
+            "elapsed_ms": 85,
+            "excluded": [],
+            "files": 4777,
+            "manifest": "b3:46162d71edb6a1588fab27c324225ab7c40d6b4c34d12684f0d8faeff13e37a5",
+            "new_blobs": 66,
+            "reused_bytes": 79849473,
+            "snapshot": "b3:d528473ae140814a8dd9b53a51c5221f00a5c6b25fc86e6869db9cb71e9801f3",
+            "stored_bytes": 862214,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 22860,
+          "seconds": 0.117113142,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 0.22,
+          "detail": {
+            "blobs": 5223,
+            "bytes": 81195759,
+            "dirs": 1203,
+            "elapsed_ms": 79,
+            "excluded": [],
+            "files": 4777,
+            "manifest": "b3:46162d71edb6a1588fab27c324225ab7c40d6b4c34d12684f0d8faeff13e37a5",
+            "new_blobs": 66,
+            "reused_bytes": 79849473,
+            "snapshot": "b3:d528473ae140814a8dd9b53a51c5221f00a5c6b25fc86e6869db9cb71e9801f3",
+            "stored_bytes": 862214,
+            "suspicious": [
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/mime_type/definitions.rb",
+              "vendor/bundle/ruby/3.3.0/gems/marcel-1.2.1/lib/marcel/tables.rb",
+              "vendor/bundle/ruby/3.3.0/gems/rbs-4.3.0/stdlib/openssl/0/openssl.rbs"
+            ],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 21496,
+          "seconds": 0.109496887,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "websnap pack"
+    },
+    {
+      "group": "app",
+      "max_seconds": 3.472429215,
+      "median_seconds": 3.430867353,
+      "median_wire_bytes": 34146634,
+      "min_seconds": 3.425108977,
+      "name": "first deploy",
+      "notes": "20 ms RTT, 100 Mbit/s; empty destination; verified and activated",
+      "samples": [
+        {
+          "cpu_seconds": 0.61,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81137584,
+            "elapsed_ms": 3435,
+            "manifest_bytes": 260673,
+            "missing_bytes": 74994782,
+            "objects_sent": 5221,
+            "payload_bytes": 33551680,
+            "previous": null,
+            "protocol_bytes": 34085561,
+            "reused_bytes": 6142802,
+            "snapshot": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 71352,
+          "seconds": 3.472429215,
+          "wire_bytes": 34146870
+        },
+        {
+          "cpu_seconds": 0.62,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81137584,
+            "elapsed_ms": 3392,
+            "manifest_bytes": 260673,
+            "missing_bytes": 74994782,
+            "objects_sent": 5221,
+            "payload_bytes": 33551680,
+            "previous": null,
+            "protocol_bytes": 34085561,
+            "reused_bytes": 6142802,
+            "snapshot": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 72584,
+          "seconds": 3.425108977,
+          "wire_bytes": 34146278
+        },
+        {
+          "cpu_seconds": 0.58,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81137584,
+            "elapsed_ms": 3399,
+            "manifest_bytes": 260673,
+            "missing_bytes": 74994782,
+            "objects_sent": 5221,
+            "payload_bytes": 33551680,
+            "previous": null,
+            "protocol_bytes": 34085561,
+            "reused_bytes": 6142802,
+            "snapshot": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 76160,
+          "seconds": 3.430867353,
+          "wire_bytes": 34146634
+        }
+      ],
+      "tool": "websnap push --activate"
+    },
+    {
+      "group": "app",
+      "max_seconds": 3.468468832,
+      "median_seconds": 3.456586769,
+      "median_wire_bytes": 36274770,
+      "min_seconds": 3.449251455,
+      "name": "first deploy",
+      "notes": "20 ms RTT, 100 Mbit/s; empty destination; no verification",
+      "samples": [
+        {
+          "cpu_seconds": 0.81,
+          "detail": null,
+          "peak_rss_kb": 11480,
+          "seconds": 3.456586769,
+          "wire_bytes": 36274770
+        },
+        {
+          "cpu_seconds": 0.89,
+          "detail": null,
+          "peak_rss_kb": 11680,
+          "seconds": 3.449251455,
+          "wire_bytes": 36274438
+        },
+        {
+          "cpu_seconds": 0.81,
+          "detail": null,
+          "peak_rss_kb": 11628,
+          "seconds": 3.468468832,
+          "wire_bytes": 36274974
+        }
+      ],
+      "tool": "rsync -az"
+    },
+    {
+      "group": "app",
+      "max_seconds": 3.312877404,
+      "median_seconds": 3.292843974,
+      "median_wire_bytes": 36424066,
+      "min_seconds": 3.292821912,
+      "name": "first deploy",
+      "notes": "20 ms RTT, 100 Mbit/s; empty destination; no verification",
+      "samples": [
+        {
+          "cpu_seconds": 0.74,
+          "detail": null,
+          "peak_rss_kb": 89124,
+          "seconds": 3.312877404,
+          "wire_bytes": 36425434
+        },
+        {
+          "cpu_seconds": 0.71,
+          "detail": null,
+          "peak_rss_kb": 78936,
+          "seconds": 3.292821912,
+          "wire_bytes": 36424066
+        },
+        {
+          "cpu_seconds": 0.71,
+          "detail": null,
+          "peak_rss_kb": 83416,
+          "seconds": 3.292843974,
+          "wire_bytes": 36423958
+        }
+      ],
+      "tool": "tar | zstd -3 | ssh"
+    },
+    {
+      "group": "app",
+      "max_seconds": 0.66250219,
+      "median_seconds": 0.633409377,
+      "median_wire_bytes": 9226,
+      "min_seconds": 0.628857983,
+      "name": "view and migration",
+      "notes": "20 ms RTT, 100 Mbit/s; destination holds the 1 earlier release(s), the last active; verified and activated atomically",
+      "samples": [
+        {
+          "cpu_seconds": 0.12,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81137700,
+            "elapsed_ms": 604,
+            "manifest_bytes": 226,
+            "missing_bytes": 402,
+            "objects_sent": 2,
+            "payload_bytes": 316,
+            "previous": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "protocol_bytes": 1242,
+            "reused_bytes": 81137298,
+            "snapshot": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 11492,
+          "seconds": 0.633409377,
+          "wire_bytes": 9226
+        },
+        {
+          "cpu_seconds": 0.1,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81137700,
+            "elapsed_ms": 601,
+            "manifest_bytes": 226,
+            "missing_bytes": 402,
+            "objects_sent": 2,
+            "payload_bytes": 316,
+            "previous": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "protocol_bytes": 1242,
+            "reused_bytes": 81137298,
+            "snapshot": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 11512,
+          "seconds": 0.628857983,
+          "wire_bytes": 9226
+        },
+        {
+          "cpu_seconds": 0.1,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81137700,
+            "elapsed_ms": 634,
+            "manifest_bytes": 226,
+            "missing_bytes": 402,
+            "objects_sent": 2,
+            "payload_bytes": 316,
+            "previous": "b3:c7e5e0fc9d76ada7bd6994a3811ec44cf045d9943825285e22bdec56e3e32bb7",
+            "protocol_bytes": 1242,
+            "reused_bytes": 81137298,
+            "snapshot": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 11508,
+          "seconds": 0.66250219,
+          "wire_bytes": 9226
+        }
+      ],
+      "tool": "websnap push --activate"
+    },
+    {
+      "group": "app",
+      "max_seconds": 1.230290878,
+      "median_seconds": 1.229324974,
+      "median_wire_bytes": 175686,
+      "min_seconds": 1.128558768,
+      "name": "view and migration",
+      "notes": "20 ms RTT, 100 Mbit/s; new release directory, unchanged files hard-linked from the previous one; no verification",
+      "samples": [
+        {
+          "cpu_seconds": 0.12000000000000001,
+          "detail": null,
+          "peak_rss_kb": 8584,
+          "seconds": 1.128558768,
+          "wire_bytes": 175686
+        },
+        {
+          "cpu_seconds": 0.12000000000000001,
+          "detail": null,
+          "peak_rss_kb": 8728,
+          "seconds": 1.229324974,
+          "wire_bytes": 175686
+        },
+        {
+          "cpu_seconds": 0.12,
+          "detail": null,
+          "peak_rss_kb": 8788,
+          "seconds": 1.230290878,
+          "wire_bytes": 175686
+        }
+      ],
+      "tool": "rsync -az --delete --link-dest"
+    },
+    {
+      "group": "app",
+      "max_seconds": 0.763068232,
+      "median_seconds": 0.751001537,
+      "median_wire_bytes": 175734,
+      "min_seconds": 0.737978334,
+      "name": "view and migration",
+      "notes": "20 ms RTT, 100 Mbit/s; in place, not atomic, size and mtime quick check",
+      "samples": [
+        {
+          "cpu_seconds": 0.14,
+          "detail": null,
+          "peak_rss_kb": 8804,
+          "seconds": 0.763068232,
+          "wire_bytes": 175734
+        },
+        {
+          "cpu_seconds": 0.13,
+          "detail": null,
+          "peak_rss_kb": 8708,
+          "seconds": 0.751001537,
+          "wire_bytes": 175734
+        },
+        {
+          "cpu_seconds": 0.12000000000000001,
+          "detail": null,
+          "peak_rss_kb": 8796,
+          "seconds": 0.737978334,
+          "wire_bytes": 175734
+        }
+      ],
+      "tool": "rsync -az --delete"
+    },
+    {
+      "group": "app",
+      "max_seconds": 0.638219047,
+      "median_seconds": 0.633853774,
+      "median_wire_bytes": 880286,
+      "min_seconds": 0.632966578,
+      "name": "gem update",
+      "notes": "20 ms RTT, 100 Mbit/s; destination holds the 2 earlier release(s), the last active; verified and activated atomically",
+      "samples": [
+        {
+          "cpu_seconds": 0.09,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81195759,
+            "elapsed_ms": 604,
+            "manifest_bytes": 3398,
+            "missing_bytes": 1346286,
+            "objects_sent": 66,
+            "payload_bytes": 862214,
+            "previous": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "protocol_bytes": 871115,
+            "reused_bytes": 79849473,
+            "snapshot": "b3:d528473ae140814a8dd9b53a51c5221f00a5c6b25fc86e6869db9cb71e9801f3",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 12920,
+          "seconds": 0.632966578,
+          "wire_bytes": 880250
+        },
+        {
+          "cpu_seconds": 0.09999999999999999,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81195759,
+            "elapsed_ms": 605,
+            "manifest_bytes": 3398,
+            "missing_bytes": 1346286,
+            "objects_sent": 66,
+            "payload_bytes": 862214,
+            "previous": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "protocol_bytes": 871115,
+            "reused_bytes": 79849473,
+            "snapshot": "b3:d528473ae140814a8dd9b53a51c5221f00a5c6b25fc86e6869db9cb71e9801f3",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 12856,
+          "seconds": 0.633853774,
+          "wire_bytes": 880286
+        },
+        {
+          "cpu_seconds": 0.09000000000000001,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 81195759,
+            "elapsed_ms": 610,
+            "manifest_bytes": 3398,
+            "missing_bytes": 1346286,
+            "objects_sent": 66,
+            "payload_bytes": 862214,
+            "previous": "b3:08b10d4ab4efb0a77d216f3ce435e8389546046c276a309d8a7198756ba2885a",
+            "protocol_bytes": 871115,
+            "reused_bytes": 79849473,
+            "snapshot": "b3:d528473ae140814a8dd9b53a51c5221f00a5c6b25fc86e6869db9cb71e9801f3",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 12904,
+          "seconds": 0.638219047,
+          "wire_bytes": 880286
+        }
+      ],
+      "tool": "websnap push --activate"
+    },
+    {
+      "group": "app",
+      "max_seconds": 1.223705774,
+      "median_seconds": 1.190192962,
+      "median_wire_bytes": 1100314,
+      "min_seconds": 1.118562906,
+      "name": "gem update",
+      "notes": "20 ms RTT, 100 Mbit/s; new release directory, unchanged files hard-linked from the previous one; no verification",
+      "samples": [
+        {
+          "cpu_seconds": 0.12000000000000001,
+          "detail": null,
+          "peak_rss_kb": 11236,
+          "seconds": 1.190192962,
+          "wire_bytes": 1100350
+        },
+        {
+          "cpu_seconds": 0.12000000000000001,
+          "detail": null,
+          "peak_rss_kb": 11348,
+          "seconds": 1.118562906,
+          "wire_bytes": 1100314
+        },
+        {
+          "cpu_seconds": 0.13,
+          "detail": null,
+          "peak_rss_kb": 11040,
+          "seconds": 1.223705774,
+          "wire_bytes": 1100314
+        }
+      ],
+      "tool": "rsync -az --delete --link-dest"
+    },
+    {
+      "group": "app",
+      "max_seconds": 0.878080301,
+      "median_seconds": 0.869163331,
+      "median_wire_bytes": 1100770,
+      "min_seconds": 0.839807679,
+      "name": "gem update",
+      "notes": "20 ms RTT, 100 Mbit/s; in place, not atomic, size and mtime quick check",
+      "samples": [
+        {
+          "cpu_seconds": 0.15,
+          "detail": null,
+          "peak_rss_kb": 10948,
+          "seconds": 0.878080301,
+          "wire_bytes": 1100770
+        },
+        {
+          "cpu_seconds": 0.12000000000000001,
+          "detail": null,
+          "peak_rss_kb": 11120,
+          "seconds": 0.839807679,
+          "wire_bytes": 1100770
+        },
+        {
+          "cpu_seconds": 0.13,
+          "detail": null,
+          "peak_rss_kb": 11148,
+          "seconds": 0.869163331,
+          "wire_bytes": 1100770
+        }
+      ],
+      "tool": "rsync -az --delete"
+    }
+  ]
+}

@@ -1,0 +1,1149 @@
+{
+  "environment": {
+    "casync": "casync 2",
+    "cores": 4,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "edits": 1,
+    "filesystem": "ext2/ext3",
+    "kernel": "Linux 6.18.44-fc-v1607",
+    "link": {
+      "emulation": "userspace TCP proxy (benchmarks/src/netem.rs)",
+      "mbps": 100.0,
+      "rtt_ms": 20
+    },
+    "reps": 3,
+    "rsync": "rsync  version 3.2.8  protocol version 31",
+    "size": 1000000000,
+    "ssh": "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13 30 Jan 2024",
+    "tar": "tar (GNU tar) 1.35",
+    "websnap": "websnap 0.1.0",
+    "xdelta3": "Xdelta version 3.0.11, Copyright (C) 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015 Joshua MacDonald",
+    "zstd": "*** Zstandard CLI (64-bit) v1.5.5, by Yann Collet ***",
+    "zsync": "zsync v0.6.2 (compiled Apr 18 2024 17:54:59)"
+  },
+  "results": [
+    {
+      "group": "local",
+      "max_seconds": 3.748995892,
+      "median_seconds": 3.32026831,
+      "median_wire_bytes": null,
+      "min_seconds": 3.240499493,
+      "name": "pack, cold store",
+      "notes": "durable",
+      "samples": [
+        {
+          "cpu_seconds": 9.09,
+          "detail": {
+            "blobs": 35728,
+            "bytes": 1000020684,
+            "dirs": 66,
+            "elapsed_ms": 3139,
+            "excluded": [],
+            "files": 24782,
+            "manifest": "b3:f3a7d3589b9c7e919d18fcd5c4537d43952cb04c865251f263453ec044f71260",
+            "new_blobs": 35728,
+            "reused_bytes": 0,
+            "snapshot": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "stored_bytes": 669733715,
+            "suspicious": [],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 49644,
+          "seconds": 3.748995892,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 8.76,
+          "detail": {
+            "blobs": 35728,
+            "bytes": 1000020684,
+            "dirs": 66,
+            "elapsed_ms": 2766,
+            "excluded": [],
+            "files": 24782,
+            "manifest": "b3:f3a7d3589b9c7e919d18fcd5c4537d43952cb04c865251f263453ec044f71260",
+            "new_blobs": 35728,
+            "reused_bytes": 0,
+            "snapshot": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "stored_bytes": 669733715,
+            "suspicious": [],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 44240,
+          "seconds": 3.32026831,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 7.85,
+          "detail": {
+            "blobs": 35728,
+            "bytes": 1000020684,
+            "dirs": 66,
+            "elapsed_ms": 2694,
+            "excluded": [],
+            "files": 24782,
+            "manifest": "b3:f3a7d3589b9c7e919d18fcd5c4537d43952cb04c865251f263453ec044f71260",
+            "new_blobs": 35728,
+            "reused_bytes": 0,
+            "snapshot": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "stored_bytes": 669733715,
+            "suspicious": [],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 43364,
+          "seconds": 3.240499493,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "websnap"
+    },
+    {
+      "group": "local",
+      "max_seconds": 1.093799001,
+      "median_seconds": 1.015191853,
+      "median_wire_bytes": null,
+      "min_seconds": 0.773057271,
+      "name": "pack, unchanged (rescan)",
+      "notes": "reads and hashes all content",
+      "samples": [
+        {
+          "cpu_seconds": 1.8499999999999999,
+          "detail": null,
+          "peak_rss_kb": 42092,
+          "seconds": 1.015191853,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 1.5999999999999999,
+          "detail": null,
+          "peak_rss_kb": 45016,
+          "seconds": 0.773057271,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 1.5999999999999999,
+          "detail": null,
+          "peak_rss_kb": 29976,
+          "seconds": 1.093799001,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "websnap"
+    },
+    {
+      "group": "local",
+      "max_seconds": 0.962102116,
+      "median_seconds": 0.861314754,
+      "median_wire_bytes": null,
+      "min_seconds": 0.794393649,
+      "name": "pack, next release",
+      "notes": "store holds previous release",
+      "samples": [
+        {
+          "cpu_seconds": 1.82,
+          "detail": {
+            "blobs": 35728,
+            "bytes": 1000020706,
+            "dirs": 66,
+            "elapsed_ms": 758,
+            "excluded": [],
+            "files": 24782,
+            "manifest": "b3:f6cdb9be8b0ffac49418826dd03bbe3ad664c15442b8e0ac5f7cbff513da30c1",
+            "new_blobs": 2,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "stored_bytes": 56080,
+            "suspicious": [],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 32736,
+          "seconds": 0.861314754,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 1.6400000000000001,
+          "detail": {
+            "blobs": 35728,
+            "bytes": 1000020706,
+            "dirs": 66,
+            "elapsed_ms": 705,
+            "excluded": [],
+            "files": 24782,
+            "manifest": "b3:f6cdb9be8b0ffac49418826dd03bbe3ad664c15442b8e0ac5f7cbff513da30c1",
+            "new_blobs": 2,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "stored_bytes": 56080,
+            "suspicious": [],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 32540,
+          "seconds": 0.794393649,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 1.83,
+          "detail": {
+            "blobs": 35728,
+            "bytes": 1000020706,
+            "dirs": 66,
+            "elapsed_ms": 878,
+            "excluded": [],
+            "files": 24782,
+            "manifest": "b3:f6cdb9be8b0ffac49418826dd03bbe3ad664c15442b8e0ac5f7cbff513da30c1",
+            "new_blobs": 2,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "stored_bytes": 56080,
+            "suspicious": [],
+            "symlinks": 0
+          },
+          "peak_rss_kb": 32776,
+          "seconds": 0.962102116,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "websnap"
+    },
+    {
+      "group": "local",
+      "max_seconds": 1.834694348,
+      "median_seconds": 1.590809862,
+      "median_wire_bytes": null,
+      "min_seconds": 1.577902222,
+      "name": "restore",
+      "notes": "verified, durable, atomic",
+      "samples": [
+        {
+          "cpu_seconds": 2.6100000000000003,
+          "detail": null,
+          "peak_rss_kb": 27776,
+          "seconds": 1.834694348,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 2.6,
+          "detail": null,
+          "peak_rss_kb": 29116,
+          "seconds": 1.577902222,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 2.56,
+          "detail": null,
+          "peak_rss_kb": 29404,
+          "seconds": 1.590809862,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "websnap"
+    },
+    {
+      "group": "local",
+      "max_seconds": 2.447630566,
+      "median_seconds": 2.018422073,
+      "median_wire_bytes": null,
+      "min_seconds": 1.922511807,
+      "name": "copy tree",
+      "notes": "no verification",
+      "samples": [
+        {
+          "cpu_seconds": 2.59,
+          "detail": null,
+          "peak_rss_kb": 7044,
+          "seconds": 2.018422073,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 2.59,
+          "detail": null,
+          "peak_rss_kb": 7284,
+          "seconds": 2.447630566,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 2.51,
+          "detail": null,
+          "peak_rss_kb": 7328,
+          "seconds": 1.922511807,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "rsync -a"
+    },
+    {
+      "group": "local",
+      "max_seconds": 2.215315019,
+      "median_seconds": 2.183421901,
+      "median_wire_bytes": null,
+      "min_seconds": 2.00006198,
+      "name": "archive",
+      "notes": "",
+      "samples": [
+        {
+          "cpu_seconds": 7.2700000000000005,
+          "detail": null,
+          "peak_rss_kb": 107196,
+          "seconds": 2.183421901,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 6.960000000000001,
+          "detail": null,
+          "peak_rss_kb": 111504,
+          "seconds": 2.00006198,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 7.659999999999999,
+          "detail": null,
+          "peak_rss_kb": 107000,
+          "seconds": 2.215315019,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "tar | zstd -3 -T0"
+    },
+    {
+      "group": "local",
+      "max_seconds": 2.276971277,
+      "median_seconds": 2.152361803,
+      "median_wire_bytes": null,
+      "min_seconds": 1.9525857119999999,
+      "name": "extract",
+      "notes": "no verification",
+      "samples": [
+        {
+          "cpu_seconds": 3.96,
+          "detail": null,
+          "peak_rss_kb": 6876,
+          "seconds": 2.276971277,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 3.9,
+          "detail": null,
+          "peak_rss_kb": 6584,
+          "seconds": 2.152361803,
+          "wire_bytes": null
+        },
+        {
+          "cpu_seconds": 3.57,
+          "detail": null,
+          "peak_rss_kb": 6592,
+          "seconds": 1.9525857119999999,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "tar | zstd -d"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 0.949254742,
+      "median_seconds": 0.854125422,
+      "median_wire_bytes": 57878,
+      "min_seconds": 0.816704183,
+      "name": "produce the update",
+      "notes": "pack v2 into a store holding v1, export a .snap.delta against v1",
+      "samples": [
+        {
+          "cpu_seconds": 1.94,
+          "detail": null,
+          "peak_rss_kb": 50320,
+          "seconds": 0.949254742,
+          "wire_bytes": 57878
+        },
+        {
+          "cpu_seconds": 1.7200000000000002,
+          "detail": null,
+          "peak_rss_kb": 29792,
+          "seconds": 0.854125422,
+          "wire_bytes": 57878
+        },
+        {
+          "cpu_seconds": 1.7600000000000002,
+          "detail": null,
+          "peak_rss_kb": 41884,
+          "seconds": 0.816704183,
+          "wire_bytes": 57878
+        }
+      ],
+      "tool": "websnap"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 3.284216474,
+      "median_seconds": 2.929710658,
+      "median_wire_bytes": 57878,
+      "min_seconds": 2.670006025,
+      "name": "apply the update",
+      "notes": "import into a store holding v1, restore v2 verified",
+      "samples": [
+        {
+          "cpu_seconds": 3.38,
+          "detail": null,
+          "peak_rss_kb": 28744,
+          "seconds": 2.670006025,
+          "wire_bytes": 57878
+        },
+        {
+          "cpu_seconds": 4.51,
+          "detail": null,
+          "peak_rss_kb": 32516,
+          "seconds": 2.929710658,
+          "wire_bytes": 57878
+        },
+        {
+          "cpu_seconds": 5.27,
+          "detail": null,
+          "peak_rss_kb": 29544,
+          "seconds": 3.284216474,
+          "wire_bytes": 57878
+        }
+      ],
+      "tool": "websnap"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 7.009828008,
+      "median_seconds": 6.166689098,
+      "median_wire_bytes": 5101,
+      "min_seconds": 4.875532069,
+      "name": "produce the update",
+      "notes": "VCDIFF of v2.tar against v1.tar, 1 GiB source window",
+      "samples": [
+        {
+          "cpu_seconds": 6.890000000000001,
+          "detail": null,
+          "peak_rss_kb": 1564944,
+          "seconds": 7.009828008,
+          "wire_bytes": 5101
+        },
+        {
+          "cpu_seconds": 5.98,
+          "detail": null,
+          "peak_rss_kb": 1565208,
+          "seconds": 6.166689098,
+          "wire_bytes": 5101
+        },
+        {
+          "cpu_seconds": 4.84,
+          "detail": null,
+          "peak_rss_kb": 1565260,
+          "seconds": 4.875532069,
+          "wire_bytes": 5101
+        }
+      ],
+      "tool": "xdelta3"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 2.86635392,
+      "median_seconds": 2.320086228,
+      "median_wire_bytes": 5101,
+      "min_seconds": 2.044880014,
+      "name": "apply the update",
+      "notes": "decode v2.tar; checks the VCDIFF window checksums, untar not included",
+      "samples": [
+        {
+          "cpu_seconds": 2.7399999999999998,
+          "detail": null,
+          "peak_rss_kb": 1005540,
+          "seconds": 2.86635392,
+          "wire_bytes": 5101
+        },
+        {
+          "cpu_seconds": 2.02,
+          "detail": null,
+          "peak_rss_kb": 1005700,
+          "seconds": 2.044880014,
+          "wire_bytes": 5101
+        },
+        {
+          "cpu_seconds": 2.27,
+          "detail": null,
+          "peak_rss_kb": 1005508,
+          "seconds": 2.320086228,
+          "wire_bytes": 5101
+        }
+      ],
+      "tool": "xdelta3"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 3.430680578,
+      "median_seconds": 3.307831043,
+      "median_wire_bytes": 1990609,
+      "min_seconds": 3.211240557,
+      "name": "produce the update",
+      "notes": "control file for v2.tar (the receiver then fetches ranges of v2.tar)",
+      "samples": [
+        {
+          "cpu_seconds": 3.41,
+          "detail": null,
+          "peak_rss_kb": 2388,
+          "seconds": 3.430680578,
+          "wire_bytes": 1990609
+        },
+        {
+          "cpu_seconds": 3.2800000000000002,
+          "detail": null,
+          "peak_rss_kb": 2396,
+          "seconds": 3.307831043,
+          "wire_bytes": 1990609
+        },
+        {
+          "cpu_seconds": 3.1900000000000004,
+          "detail": null,
+          "peak_rss_kb": 2396,
+          "seconds": 3.211240557,
+          "wire_bytes": 1990609
+        }
+      ],
+      "tool": "zsyncmake"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 5.047212117,
+      "median_seconds": 4.726292677,
+      "median_wire_bytes": 2035665,
+      "min_seconds": 4.693010279,
+      "name": "apply the update",
+      "notes": "byte ranges of v2.tar over local HTTP; bytes are everything served, control file included; SHA-1 checked",
+      "samples": [
+        {
+          "cpu_seconds": 5.02,
+          "detail": null,
+          "peak_rss_kb": 10644,
+          "seconds": 5.047212117,
+          "wire_bytes": 2035665
+        },
+        {
+          "cpu_seconds": 4.62,
+          "detail": null,
+          "peak_rss_kb": 10916,
+          "seconds": 4.693010279,
+          "wire_bytes": 2035665
+        },
+        {
+          "cpu_seconds": 4.67,
+          "detail": null,
+          "peak_rss_kb": 10836,
+          "seconds": 4.726292677,
+          "wire_bytes": 2035665
+        }
+      ],
+      "tool": "zsync"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 7.184281221,
+      "median_seconds": 7.116571851,
+      "median_wire_bytes": 1077109,
+      "min_seconds": 7.084255666,
+      "name": "produce the update",
+      "notes": "chunk v2 into a store holding v1; bytes are the new compressed chunks",
+      "samples": [
+        {
+          "cpu_seconds": 7.11,
+          "detail": null,
+          "peak_rss_kb": 6788,
+          "seconds": 7.184281221,
+          "wire_bytes": 1077109
+        },
+        {
+          "cpu_seconds": 7.07,
+          "detail": null,
+          "peak_rss_kb": 6744,
+          "seconds": 7.116571851,
+          "wire_bytes": 1077109
+        },
+        {
+          "cpu_seconds": 7.01,
+          "detail": null,
+          "peak_rss_kb": 6728,
+          "seconds": 7.084255666,
+          "wire_bytes": 1077109
+        }
+      ],
+      "tool": "casync"
+    },
+    {
+      "group": "delta",
+      "max_seconds": 14.217242402,
+      "median_seconds": 13.990866135,
+      "median_wire_bytes": 1077109,
+      "min_seconds": 13.295329256,
+      "name": "apply the update",
+      "notes": "extract v2 from the store, seeded with v1",
+      "samples": [
+        {
+          "cpu_seconds": 12.469999999999999,
+          "detail": null,
+          "peak_rss_kb": 18208,
+          "seconds": 14.217242402,
+          "wire_bytes": 1077109
+        },
+        {
+          "cpu_seconds": 12.620000000000001,
+          "detail": null,
+          "peak_rss_kb": 18152,
+          "seconds": 13.990866135,
+          "wire_bytes": 1077109
+        },
+        {
+          "cpu_seconds": 11.9,
+          "detail": null,
+          "peak_rss_kb": 18196,
+          "seconds": 13.295329256,
+          "wire_bytes": 1077109
+        }
+      ],
+      "tool": "casync"
+    },
+    {
+      "group": "network",
+      "max_seconds": 50.305826587,
+      "median_seconds": 49.89737596,
+      "median_wire_bytes": 607822558,
+      "min_seconds": 49.867778419,
+      "name": "cold distribution",
+      "notes": "20 ms RTT, 100 Mbit/s; fresh SSH connection; verified and activated",
+      "samples": [
+        {
+          "cpu_seconds": 9.36,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020684,
+            "elapsed_ms": 50273,
+            "manifest_bytes": 1474113,
+            "missing_bytes": 1000020684,
+            "objects_sent": 35728,
+            "payload_bytes": 604222447,
+            "previous": null,
+            "protocol_bytes": 606863904,
+            "reused_bytes": 0,
+            "snapshot": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 94660,
+          "seconds": 50.305826587,
+          "wire_bytes": 607820958
+        },
+        {
+          "cpu_seconds": 9.52,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020684,
+            "elapsed_ms": 49827,
+            "manifest_bytes": 1474113,
+            "missing_bytes": 1000020684,
+            "objects_sent": 35728,
+            "payload_bytes": 604222447,
+            "previous": null,
+            "protocol_bytes": 606863904,
+            "reused_bytes": 0,
+            "snapshot": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 96980,
+          "seconds": 49.867778419,
+          "wire_bytes": 607822590
+        },
+        {
+          "cpu_seconds": 9.95,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020684,
+            "elapsed_ms": 49861,
+            "manifest_bytes": 1474113,
+            "missing_bytes": 1000020684,
+            "objects_sent": 35728,
+            "payload_bytes": 604222447,
+            "previous": null,
+            "protocol_bytes": 606863904,
+            "reused_bytes": 0,
+            "snapshot": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 96400,
+          "seconds": 49.89737596,
+          "wire_bytes": 607822558
+        }
+      ],
+      "tool": "websnap push"
+    },
+    {
+      "group": "network",
+      "max_seconds": 48.728891497,
+      "median_seconds": 48.688029854,
+      "median_wire_bytes": 602485242,
+      "min_seconds": 48.684755033,
+      "name": "cold distribution",
+      "notes": "20 ms RTT, 100 Mbit/s; no end-to-end verification",
+      "samples": [
+        {
+          "cpu_seconds": 9.26,
+          "detail": null,
+          "peak_rss_kb": 10804,
+          "seconds": 48.684755033,
+          "wire_bytes": 602485242
+        },
+        {
+          "cpu_seconds": 9.549999999999999,
+          "detail": null,
+          "peak_rss_kb": 10768,
+          "seconds": 48.728891497,
+          "wire_bytes": 602506778
+        },
+        {
+          "cpu_seconds": 9.4,
+          "detail": null,
+          "peak_rss_kb": 10672,
+          "seconds": 48.688029854,
+          "wire_bytes": 602484206
+        }
+      ],
+      "tool": "rsync -az over ssh"
+    },
+    {
+      "group": "network",
+      "max_seconds": 48.456365899,
+      "median_seconds": 48.444842013,
+      "median_wire_bytes": 600573786,
+      "min_seconds": 48.421462802,
+      "name": "cold distribution",
+      "notes": "20 ms RTT, 100 Mbit/s; no verification",
+      "samples": [
+        {
+          "cpu_seconds": 9.530000000000001,
+          "detail": null,
+          "peak_rss_kb": 88336,
+          "seconds": 48.421462802,
+          "wire_bytes": 600573714
+        },
+        {
+          "cpu_seconds": 10.03,
+          "detail": null,
+          "peak_rss_kb": 93724,
+          "seconds": 48.444842013,
+          "wire_bytes": 600589266
+        },
+        {
+          "cpu_seconds": 10.14,
+          "detail": null,
+          "peak_rss_kb": 84388,
+          "seconds": 48.456365899,
+          "wire_bytes": 600573786
+        }
+      ],
+      "tool": "tar | zstd | ssh"
+    },
+    {
+      "group": "network",
+      "max_seconds": 1.035430318,
+      "median_seconds": 0.991782882,
+      "median_wire_bytes": 66006,
+      "min_seconds": 0.923861276,
+      "name": "next release (1 GB challenge)",
+      "notes": "20 ms RTT, 100 Mbit/s; destination has v1 active and two older releases (the default 3 kept); v2 verified and activated",
+      "samples": [
+        {
+          "cpu_seconds": 0.21000000000000002,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 1004,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "protocol_bytes": 58075,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22524,
+          "seconds": 1.035430318,
+          "wire_bytes": 66006
+        },
+        {
+          "cpu_seconds": 0.21000000000000002,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 957,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "protocol_bytes": 58075,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22700,
+          "seconds": 0.991782882,
+          "wire_bytes": 66006
+        },
+        {
+          "cpu_seconds": 0.18000000000000002,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 895,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "protocol_bytes": 58075,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22588,
+          "seconds": 0.923861276,
+          "wire_bytes": 66006
+        }
+      ],
+      "tool": "websnap push"
+    },
+    {
+      "group": "network",
+      "max_seconds": 1.7666180219999998,
+      "median_seconds": 1.7201949810000001,
+      "median_wire_bytes": 65942,
+      "min_seconds": 1.70186112,
+      "name": "next release, no older release directory",
+      "notes": "20 ms RTT, 100 Mbit/s; destination has only v1; v2 written in full, verified and activated",
+      "samples": [
+        {
+          "cpu_seconds": 0.12,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 1737,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "protocol_bytes": 58007,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22660,
+          "seconds": 1.7666180219999998,
+          "wire_bytes": 65942
+        },
+        {
+          "cpu_seconds": 0.13,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 1691,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "protocol_bytes": 58007,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22456,
+          "seconds": 1.7201949810000001,
+          "wire_bytes": 65942
+        },
+        {
+          "cpu_seconds": 0.12,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 1671,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": "b3:bab0d5bf1ca5f62675a3165b361e5c1371024b941ad3a7f10e2e5c5a437e2b94",
+            "protocol_bytes": 58007,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22648,
+          "seconds": 1.70186112,
+          "wire_bytes": 65942
+        }
+      ],
+      "tool": "websnap push"
+    },
+    {
+      "group": "network",
+      "max_seconds": 0.710150357,
+      "median_seconds": 0.691445918,
+      "median_wire_bytes": 65910,
+      "min_seconds": 0.669684094,
+      "name": "next release, content only",
+      "notes": "20 ms RTT, 100 Mbit/s; destination store has v1; v2 verified in store, not materialized",
+      "samples": [
+        {
+          "cpu_seconds": 0.13,
+          "detail": {
+            "activated": false,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 635,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": null,
+            "protocol_bytes": 57972,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22868,
+          "seconds": 0.669684094,
+          "wire_bytes": 65910
+        },
+        {
+          "cpu_seconds": 0.17,
+          "detail": {
+            "activated": false,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 676,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": null,
+            "protocol_bytes": 57972,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22612,
+          "seconds": 0.710150357,
+          "wire_bytes": 65910
+        },
+        {
+          "cpu_seconds": 0.16,
+          "detail": {
+            "activated": false,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 663,
+            "manifest_bytes": 1260,
+            "missing_bytes": 135253,
+            "objects_sent": 2,
+            "payload_bytes": 56080,
+            "previous": null,
+            "protocol_bytes": 57972,
+            "reused_bytes": 999885453,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": false
+          },
+          "peak_rss_kb": 22616,
+          "seconds": 0.691445918,
+          "wire_bytes": 65874
+        }
+      ],
+      "tool": "websnap push"
+    },
+    {
+      "group": "network",
+      "max_seconds": 1.311619827,
+      "median_seconds": 1.305941634,
+      "median_wire_bytes": 787798,
+      "min_seconds": 1.250368345,
+      "name": "next release (1 GB challenge)",
+      "notes": "20 ms RTT, 100 Mbit/s; in place, not atomic, size+mtime quick check",
+      "samples": [
+        {
+          "cpu_seconds": 0.16,
+          "detail": null,
+          "peak_rss_kb": 9064,
+          "seconds": 1.250368345,
+          "wire_bytes": 787798
+        },
+        {
+          "cpu_seconds": 0.18,
+          "detail": null,
+          "peak_rss_kb": 9140,
+          "seconds": 1.311619827,
+          "wire_bytes": 787798
+        },
+        {
+          "cpu_seconds": 0.16,
+          "detail": null,
+          "peak_rss_kb": 9164,
+          "seconds": 1.305941634,
+          "wire_bytes": 787798
+        }
+      ],
+      "tool": "rsync -az --delete"
+    },
+    {
+      "group": "network",
+      "max_seconds": 2.57827039,
+      "median_seconds": 1.7543894930000001,
+      "median_wire_bytes": 1186218,
+      "min_seconds": 1.722935662,
+      "name": "next release (1 GB challenge)",
+      "notes": "20 ms RTT, 100 Mbit/s; in place, not atomic, full checksums",
+      "samples": [
+        {
+          "cpu_seconds": 0.45999999999999996,
+          "detail": null,
+          "peak_rss_kb": 9364,
+          "seconds": 1.722935662,
+          "wire_bytes": 1186218
+        },
+        {
+          "cpu_seconds": 0.5,
+          "detail": null,
+          "peak_rss_kb": 9368,
+          "seconds": 1.7543894930000001,
+          "wire_bytes": 1186218
+        },
+        {
+          "cpu_seconds": 0.5,
+          "detail": null,
+          "peak_rss_kb": 9360,
+          "seconds": 2.57827039,
+          "wire_bytes": 1186254
+        }
+      ],
+      "tool": "rsync -az --delete -c"
+    },
+    {
+      "group": "network",
+      "max_seconds": 0.835161343,
+      "median_seconds": 0.658730469,
+      "median_wire_bytes": 8146,
+      "min_seconds": 0.588503815,
+      "name": "identical release",
+      "notes": "20 ms RTT, 100 Mbit/s; already active",
+      "samples": [
+        {
+          "cpu_seconds": 0.12,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 630,
+            "manifest_bytes": 0,
+            "missing_bytes": 0,
+            "objects_sent": 0,
+            "payload_bytes": 0,
+            "previous": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "protocol_bytes": 405,
+            "reused_bytes": 1000020706,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": true
+          },
+          "peak_rss_kb": 17452,
+          "seconds": 0.658730469,
+          "wire_bytes": 8146
+        },
+        {
+          "cpu_seconds": 0.13,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 560,
+            "manifest_bytes": 0,
+            "missing_bytes": 0,
+            "objects_sent": 0,
+            "payload_bytes": 0,
+            "previous": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "protocol_bytes": 405,
+            "reused_bytes": 1000020706,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": true
+          },
+          "peak_rss_kb": 17612,
+          "seconds": 0.588503815,
+          "wire_bytes": 8146
+        },
+        {
+          "cpu_seconds": 0.11,
+          "detail": {
+            "activated": true,
+            "artifact_bytes": 1000020706,
+            "elapsed_ms": 807,
+            "manifest_bytes": 0,
+            "missing_bytes": 0,
+            "objects_sent": 0,
+            "payload_bytes": 0,
+            "previous": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "protocol_bytes": 405,
+            "reused_bytes": 1000020706,
+            "snapshot": "b3:f5b45cf9509745d94230c8859c4bbe51c4e6239741990f6d4c1dd7720506fcb9",
+            "up_to_date": true
+          },
+          "peak_rss_kb": 17640,
+          "seconds": 0.835161343,
+          "wire_bytes": 8146
+        }
+      ],
+      "tool": "websnap push"
+    },
+    {
+      "group": "network",
+      "max_seconds": 1.202632614,
+      "median_seconds": 1.188076726,
+      "median_wire_bytes": 576718,
+      "min_seconds": 1.15904968,
+      "name": "identical release",
+      "notes": "20 ms RTT, 100 Mbit/s; quick check",
+      "samples": [
+        {
+          "cpu_seconds": 0.16999999999999998,
+          "detail": null,
+          "peak_rss_kb": 7888,
+          "seconds": 1.202632614,
+          "wire_bytes": 576718
+        },
+        {
+          "cpu_seconds": 0.16999999999999998,
+          "detail": null,
+          "peak_rss_kb": 7912,
+          "seconds": 1.188076726,
+          "wire_bytes": 576718
+        },
+        {
+          "cpu_seconds": 0.14,
+          "detail": null,
+          "peak_rss_kb": 7920,
+          "seconds": 1.15904968,
+          "wire_bytes": 576718
+        }
+      ],
+      "tool": "rsync -az --delete"
+    },
+    {
+      "group": "network",
+      "max_seconds": 0.368349125,
+      "median_seconds": 0.368349125,
+      "median_wire_bytes": null,
+      "min_seconds": 0.368349125,
+      "name": "SSH connection setup",
+      "notes": "20 ms RTT, 100 Mbit/s",
+      "samples": [
+        {
+          "cpu_seconds": 0.08,
+          "detail": null,
+          "peak_rss_kb": 7864,
+          "seconds": 0.368349125,
+          "wire_bytes": null
+        }
+      ],
+      "tool": "ssh true"
+    }
+  ]
+}

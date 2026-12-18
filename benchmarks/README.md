@@ -98,6 +98,8 @@ websnap-bench suite --size 1000000000 --reps 3 --groups local,network,delta \
   --ssh root@127.0.0.1:2222 --rtt-ms 20 --mbps 100
 ```
 
+Its raw samples are in [results/2026-12-13-suite.json](results/2026-12-13-suite.json).
+
 An earlier run on a 2.30 GHz machine of the same kind took about a quarter
 less time in the local scenarios for every tool, rsync and tar included;
 compare rows within one run, not across machines.
@@ -181,6 +183,9 @@ Capistrano does. Same machine, link and repetitions as above, from one run
 benchmarks/rails.sh /tmp/wsr --ssh root@127.0.0.1:2222 --ssh-key ~/.ssh/bench \
   --reps 3 --rtt-ms 20 --mbps 100 --out rails.json
 ```
+
+Raw samples: [results/2026-12-13-rails.json](results/2026-12-13-rails.json)
+(release directories shortened to their names).
 
 | Release | Tool | Median | Range | Wire | Notes |
 |---|---|---:|---:|---:|---|
