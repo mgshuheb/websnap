@@ -750,8 +750,7 @@ fn a_paced_answer_keeps_flowing_and_stops_with_the_server() {
     // Admission leases the content until a server renews it.
     assert!(a_root.join("leases").join(format!("{}.admitted", m.id().to_hex())).exists());
     let opts = ServeOptions { max_upload_rate: Some(4 << 10), ..ServeOptions::new(GROUP, "node-a") };
-    let server =
-        start_with(TcpListener::bind("127.0.0.1:0").unwrap(), &a_root, f.ca.creds(f.t.path(), "node-a"), opts);
+    let server = start_with(TcpListener::bind("127.0.0.1:0").unwrap(), &a_root, f.ca.creds(f.t.path(), "node-a"), opts);
     // About a megabyte, stored compressed to some 45 KB: ten seconds or so
     // at this rate.
     let mut ids = Vec::new();

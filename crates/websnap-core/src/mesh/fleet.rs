@@ -174,7 +174,9 @@ impl Fleet {
                 return bad(format!("node {name} appears twice"));
             }
             if address.rsplit_once(':').is_none_or(|(h, p)| {
-                h.is_empty() || p.parse::<u16>().is_err() || (h.contains(':') && !(h.starts_with('[') && h.ends_with(']')))
+                h.is_empty()
+                    || p.parse::<u16>().is_err()
+                    || (h.contains(':') && !(h.starts_with('[') && h.ends_with(']')))
             }) {
                 return bad(format!("node {name}: address {address:?} must be HOST:PORT, or [IPV6]:PORT"));
             }
