@@ -6,8 +6,10 @@
 # The image has no entrypoint so CI systems can run shell scripts in it. It
 # contains websnap, the websnap-ci helper, an SSH client and CA certificates.
 
-ARG RUST_IMAGE=rust:1-slim-trixie
-ARG BASE_IMAGE=debian:trixie-slim
+# Pinned by digest, so a rebuild uses the same compiler and base system;
+# the Rust version matches rust-toolchain.toml.
+ARG RUST_IMAGE=rust:1.100.1-slim-trixie@sha256:996ea1f6b13cbc7c6af06cca5e109a178aadc9717bfcd58ca64240f9bbc15e7c
+ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 FROM ${RUST_IMAGE} AS build
 WORKDIR /src
