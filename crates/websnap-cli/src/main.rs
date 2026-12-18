@@ -1506,7 +1506,8 @@ fn run_sync(
     }
     let release = (key.as_str(), expected, name);
     let rest = (keep, hooks, retry_quarantined);
-    match mesh::mesh_bucket(origin, &mesh_args)? {
+    let signed = !trust.trusted_key.is_empty() || trust.require_signature || trust.trust_root.is_some();
+    match mesh::mesh_bucket(origin, &mesh_args, signed)? {
         Ok(m) => run_sync_through(g, out, &m, None, Some(&m), release, root, mode, rest, trust),
         Err(target) if peers.is_empty() => {
             run_sync_through(g, out, target.as_ref(), None, None, release, root, mode, rest, trust)

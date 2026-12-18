@@ -70,7 +70,12 @@ pub fn is_node(source: &str) -> bool {
 
 /// The bucket a sync reads through: the mesh when a group or a node
 /// source was given, else `None`.
-pub fn mesh_bucket(origin: SyncOrigin, a: &MeshArgs) -> Result<Result<MeshBucket, Box<dyn Bucket>>, Error> {
+/// `require_signed`: the fetch's trust policy requires signatures.
+pub fn mesh_bucket(
+    origin: SyncOrigin,
+    a: &MeshArgs,
+    require_signed: bool,
+) -> Result<Result<MeshBucket, Box<dyn Bucket>>, Error> {
     let node = matches!(origin, SyncOrigin::Node(_));
     if a.mesh_group.is_none() {
         if !a.mesh_seed.is_empty() || !a.mesh_peer.is_empty() {
@@ -117,6 +122,7 @@ pub fn mesh_bucket(origin: SyncOrigin, a: &MeshArgs) -> Result<Result<MeshBucket
         region: a.mesh_region.clone(),
         cross_region: !a.no_cross_region,
         admit_to: a.mesh_group.clone(),
+        require_signed,
         ..Default::default()
     };
     Ok(Ok(MeshBucket::new(origin, neighbours, opts)))

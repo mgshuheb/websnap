@@ -33,7 +33,7 @@ use crate::store::{Compression, validate_ref_name};
 use crate::sync::SyncReport;
 use crate::{Descriptor, Error, Manifest, ObjectId, Result, Store};
 
-const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+pub(crate) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const MUTABLE: &str = "no-cache";
 const DESCRIPTOR_LIMIT: u64 = 1 << 20;

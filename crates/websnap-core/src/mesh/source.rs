@@ -107,6 +107,10 @@ pub struct MeshOptions {
     /// Admit the snapshot to this group as soon as it is known, so this
     /// node's server shares objects while they arrive.
     pub admit_to: Option<String>,
+    /// The fetch requires signed descriptors (its trust policy does): a
+    /// neighbour's descriptor without a valid signature is not used, so the
+    /// signed one is fetched from elsewhere instead of failing the fetch.
+    pub require_signed: bool,
 }
 
 impl Default for MeshOptions {
@@ -121,6 +125,7 @@ impl Default for MeshOptions {
             region: None,
             cross_region: true,
             admit_to: None,
+            require_signed: false,
         }
     }
 }
@@ -237,6 +242,9 @@ pub struct MeshBucket {
     opts: MeshOptions,
     reassigned: AtomicU64,
     salt: u64,
+    /// The manifest checked along with a neighbour's descriptor, kept for
+    /// the request for it that follows.
+    checked_manifest: Mutex<Option<(ObjectId, Vec<u8>)>>,
 }
 
 impl MeshBucket {
@@ -265,6 +273,7 @@ impl MeshBucket {
             opts,
             reassigned: AtomicU64::new(0),
             salt,
+            checked_manifest: Mutex::new(None),
         };
         mesh.fill_active();
         mesh
@@ -415,6 +424,65 @@ impl MeshBucket {
     }
 }
 
+/// What a neighbour's answer turned out to be.
+enum Checked {
+    Good(Vec<u8>),
+    /// Consistent, but not signed as the fetch requires: try elsewhere.
+    Unsigned,
+    Corrupt,
+}
+
+impl Checked {
+    fn from(ok: bool, body: Vec<u8>) -> Checked {
+        if ok { Checked::Good(body) } else { Checked::Corrupt }
+    }
+}
+
+impl MeshBucket {
+    /// Checks a neighbour's descriptor for snapshot `s` against the
+    /// manifest it names, fetched from the same neighbour: everything the
+    /// manifest determines must match it, and signatures that do not verify
+    /// are dropped. Returns the descriptor to use.
+    fn check_descriptor(&self, p: &Peer, s: &ObjectId, body: &[u8]) -> Checked {
+        let Ok(mut d) = Descriptor::from_json(body) else { return Checked::Corrupt };
+        if d.snapshot != *s || d.release.is_some() {
+            return Checked::Corrupt;
+        }
+        let limits = crate::Limits::default();
+        let max = limits.max_manifest_bytes;
+        let Ok(Some(encoded)) = p.manifest(&d.manifest, max + 4096) else { return Checked::Corrupt };
+        if !verify(Content::Manifest(d.manifest), &encoded, max) {
+            return Checked::Corrupt;
+        }
+        let plain = if encoded.starts_with(&crate::bucket::ZSTD_MAGIC) {
+            let size = crate::codec::zstd_content_size(&encoded).unwrap_or(0) as usize;
+            match crate::codec::decode(crate::codec::Codec::Zstd, &encoded, size, d.manifest) {
+                Ok(b) => b,
+                Err(_) => return Checked::Corrupt,
+            }
+        } else {
+            encoded.clone()
+        };
+        let Ok(manifest) = crate::Manifest::decode(&plain, &limits) else { return Checked::Corrupt };
+        let expected = Descriptor::for_manifest(&manifest);
+        if (expected.snapshot, expected.manifest, expected.size, expected.files, &expected.requires)
+            != (d.snapshot, d.manifest, d.size, d.files, &d.requires)
+        {
+            return Checked::Corrupt;
+        }
+        d.signatures
+            .retain(|sig| crate::sign::PublicKey::parse(&sig.key).is_ok_and(|k| k.verify(&d.snapshot, sig).is_ok()));
+        if self.opts.require_signed && d.signatures.is_empty() {
+            return Checked::Unsigned;
+        }
+        *self.checked_manifest.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.manifest, encoded));
+        match serde_json::to_vec(&d) {
+            Ok(b) => Checked::Good(b),
+            Err(_) => Checked::Corrupt,
+        }
+    }
+}
+
 fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -429,6 +497,14 @@ impl Bucket for MeshBucket {
         let snapshot =
             key.strip_prefix("snapshots/").and_then(|k| k.strip_suffix(".snap.json")).and_then(ObjectId::from_hex);
         let manifest = key.strip_prefix("manifests/").and_then(ObjectId::from_hex);
+        if let Some(m) = manifest {
+            let cached = self.checked_manifest.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((id, body)) = cached.as_ref()
+                && *id == m
+            {
+                return Ok(Some(body.clone()));
+            }
+        }
         if snapshot.is_some() || manifest.is_some() {
             // A peer waits a while for a neighbour to have it (seeds admit a
             // snapshot as soon as they hold its manifest) before asking the
@@ -449,16 +525,19 @@ impl Bucket for MeshBucket {
                     };
                     match r {
                         Ok(Some(body)) => {
-                            let ok = match (snapshot, manifest) {
-                                (Some(s), _) => Descriptor::from_json(&body).is_ok_and(|d| d.snapshot == s),
-                                (_, Some(m)) => verify(Content::Manifest(m), &body, limit),
-                                _ => false,
+                            let checked = match (snapshot, manifest) {
+                                (Some(s), _) => self.check_descriptor(p, &s, &body),
+                                (_, Some(m)) => Checked::from(verify(Content::Manifest(m), &body, limit), body),
+                                _ => Checked::Corrupt,
                             };
-                            if ok {
-                                self.record(i, body.len() as u64, 0, start.elapsed());
-                                return Ok(Some(body));
+                            match checked {
+                                Checked::Good(body) => {
+                                    self.record(i, body.len() as u64, 0, start.elapsed());
+                                    return Ok(Some(body));
+                                }
+                                Checked::Unsigned => {}
+                                Checked::Corrupt => self.corrupt(i),
                             }
-                            self.corrupt(i);
                         }
                         Ok(None) => {}
                         Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),

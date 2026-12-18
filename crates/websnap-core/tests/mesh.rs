@@ -501,6 +501,25 @@ fn a_mesh_node_can_be_the_origin() {
 /// A group member that claims to hold every object and answers every
 /// request for objects with `status` (1: missing, 2: not sent).
 fn withholding_node(n: &Issued, status: u8, requests: Arc<std::sync::atomic::AtomicU64>) -> String {
+    fake_node(n, move |path, ids| match path {
+        "/v1/have" => (200, vec![0xff; ids.div_ceil(8)]),
+        "/v1/objects" => {
+            requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut o = Vec::new();
+            for _ in 0..ids {
+                o.push(status);
+                o.extend_from_slice(&0u64.to_le_bytes());
+            }
+            (200, o)
+        }
+        _ => (404, vec![]),
+    })
+}
+
+/// A group member answering each request with `answer(path, number of
+/// identities in the body)`.
+fn fake_node(n: &Issued, answer: impl Fn(&str, usize) -> (u16, Vec<u8>) + Send + Sync + 'static) -> String {
+    let answer = Arc::new(answer);
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
     use std::io::{BufRead, BufReader, Read, Write};
     let chain: Vec<CertificateDer> =
@@ -522,7 +541,7 @@ fn withholding_node(n: &Issued, status: u8, requests: Arc<std::sync::atomic::Ato
     std::thread::spawn(move || {
         for sock in listener.incoming() {
             let Ok(sock) = sock else { continue };
-            let (cfg, requests) = (cfg.clone(), requests.clone());
+            let (cfg, answer) = (cfg.clone(), answer.clone());
             std::thread::spawn(move || {
                 let conn = rustls::ServerConnection::new(cfg).unwrap();
                 let mut r = BufReader::new(rustls::StreamOwned::new(conn, sock));
@@ -551,19 +570,7 @@ fn withholding_node(n: &Issued, status: u8, requests: Arc<std::sync::atomic::Ato
                     }
                     // The body is the snapshot identity, then object identities.
                     let ids = (len / 32).saturating_sub(1);
-                    let (code, out) = match path.as_str() {
-                        "/v1/have" => (200, vec![0xff; ids.div_ceil(8)]),
-                        "/v1/objects" => {
-                            requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let mut o = Vec::new();
-                            for _ in 0..ids {
-                                o.push(status);
-                                o.extend_from_slice(&0u64.to_le_bytes());
-                            }
-                            (200, o)
-                        }
-                        _ => (404, vec![]),
-                    };
+                    let (code, out) = answer(&path, ids);
                     let w = r.get_mut();
                     let _ = write!(w, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n", out.len());
                     let _ = w.write_all(&out);
@@ -663,4 +670,69 @@ fn a_seed_that_was_down_is_used_again_by_the_next_fetch() {
     bucket::fetch(&b2, &mesh_b, &key(m), None, None, &TrustPolicy::default()).unwrap();
     check_restores(&b2, m, &f.t.join("out"));
     assert!(mesh_b.stats().peer_bytes > 0, "{:?}", mesh_b.stats());
+}
+
+#[test]
+fn a_neighbour_descriptor_must_match_its_manifest_and_keep_its_signatures() {
+    use websnap_core::sign::SecretKey;
+    let f = fixture("mesh-descriptor");
+    let m = &f.manifest;
+    let hex = m.snapshot_id().to_hex();
+    // Sign the published snapshot.
+    let signer = SecretKey::generate().unwrap();
+    let path = f.bucket.join(format!("snapshots/{hex}.snap.json"));
+    let mut signed = websnap_core::Descriptor::from_json(&std::fs::read(&path).unwrap()).unwrap();
+    signed.signatures.push(signer.sign(&m.snapshot_id()));
+    std::fs::write(&path, serde_json::to_vec(&signed).unwrap()).unwrap();
+    let manifest_body = std::fs::read(f.bucket.join(format!("manifests/{}", m.id().to_hex()))).unwrap();
+
+    let (_, issued) = f.ca.node(f.t.path(), "node-a", Duration::from_secs(3600));
+    let creds = f.ca.creds(f.t.path(), "node-b");
+    let fetch = |name: &str, descriptor: websnap_core::Descriptor, policy: TrustPolicy| {
+        let (body, manifest_body) = (serde_json::to_vec(&descriptor).unwrap(), manifest_body.clone());
+        let (snap_path, manifest_path) = (format!("/v1/snapshots/{hex}"), format!("/v1/manifests/{}", m.id().to_hex()));
+        let addr = fake_node(&issued, move |path, _| {
+            if path == snap_path {
+                (200, body.clone())
+            } else if path == manifest_path {
+                (200, manifest_body.clone())
+            } else {
+                (404, vec![])
+            }
+        });
+        let b = store_at(&f.t.join(name));
+        let mesh_b = MeshBucket::new(
+            Origin::Bucket(Box::new(DirBucket::new(&f.bucket))),
+            vec![Neighbour {
+                peer: Arc::new(Peer::new("node-a", &addr, creds.clone()).unwrap()),
+                region: None,
+                seed: true,
+            }],
+            MeshOptions {
+                stall: Duration::from_millis(300),
+                require_signed: policy.required(),
+                admit_to: None,
+                ..opts(Role::Peer, true)
+            },
+        );
+        let r = bucket::fetch(&b, &mesh_b, &key(m), None, None, &policy);
+        (b, r, mesh_b.stats())
+    };
+
+    // A size that the manifest contradicts: the neighbour is not believed.
+    let mut wrong = signed.clone();
+    wrong.size += 1;
+    let (b, r, stats) = fetch("b1", wrong, TrustPolicy::default());
+    r.unwrap();
+    assert_eq!(b.get_descriptor(&m.snapshot_id()).unwrap().size, signed.size);
+    assert_eq!(stats.verification_failures, 1, "{stats:?}");
+
+    // Signatures stripped while the policy requires one: the signed
+    // descriptor comes from the origin and the fetch succeeds.
+    let mut stripped = signed.clone();
+    stripped.signatures.clear();
+    let policy = TrustPolicy { trusted: vec![signer.public()], require_signature: true, ..Default::default() };
+    let (b, r, _) = fetch("b2", stripped, policy);
+    r.unwrap();
+    assert_eq!(b.get_descriptor(&m.snapshot_id()).unwrap().signatures.len(), 1);
 }
