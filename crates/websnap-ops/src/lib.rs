@@ -32,14 +32,64 @@ pub struct Options {
     control: Control,
 }
 
+/// Every option an operation reads. Anything else is refused, so that a
+/// misspelled option (such as one meant to require signatures) is an error
+/// rather than silently ignored.
+const KNOWN: &[&str] = &[
+    "activate",
+    "allow_downgrade",
+    "allow_http",
+    "bases",
+    "branch",
+    "credentials",
+    "default_excludes",
+    "descriptor",
+    "direct",
+    "dry_run",
+    "exclude",
+    "expires_in",
+    "fsync",
+    "hooks",
+    "include",
+    "keep_last",
+    "keep_releases",
+    "listen",
+    "max_age",
+    "min_receiver",
+    "name",
+    "origin",
+    "output",
+    "parallel",
+    "peers",
+    "platforms",
+    "preview",
+    "replace",
+    "require_release",
+    "require_signature",
+    "retry",
+    "retry_quarantined",
+    "runtime",
+    "signing_key",
+    "state_dir",
+    "store",
+    "threshold",
+    "trust_root",
+    "trusted_keys",
+];
+
 impl Options {
-    /// `value` must be an object or null.
+    /// `value` must be an object or null, naming only options some
+    /// operation reads.
     pub fn new(value: Option<Value>, control: Control) -> Result<Options> {
-        match value {
-            None | Some(Value::Null) => Ok(Options { map: Map::new(), control }),
-            Some(Value::Object(map)) => Ok(Options { map, control }),
-            Some(_) => Err(Error::InvalidArgument("options must be an object".into())),
+        let map = match value {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(map)) => map,
+            Some(_) => return Err(Error::InvalidArgument("options must be an object".into())),
+        };
+        if let Some(k) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+            return Err(Error::InvalidArgument(format!("unknown option `{k}`")));
         }
+        Ok(Options { map, control })
     }
 
     fn get(&self, k: &str) -> Option<&Value> {
@@ -543,4 +593,32 @@ pub fn public_key(key: &str) -> Result<Value> {
 /// The library version.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn known_options_are_exactly_those_read() {
+        let src = include_str!("lib.rs");
+        let mut read = std::collections::BTreeSet::new();
+        for accessor in [".str(\"", ".bool(\"", ".u64(\"", ".strs(\"", ".get(\""] {
+            for part in src.split(accessor).skip(1) {
+                let name = &part[..part.find('"').unwrap()];
+                if name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') && !name.is_empty() {
+                    read.insert(name);
+                }
+            }
+        }
+        let known: std::collections::BTreeSet<&str> = KNOWN.iter().copied().collect();
+        assert_eq!(read, known);
+    }
+
+    #[test]
+    fn unknown_options_are_refused() {
+        let e = Options::new(Some(serde_json::json!({"require_signatures": true})), Control::new()).err().unwrap();
+        assert!(e.to_string().contains("unknown option `require_signatures`"), "{e}");
+        Options::new(Some(serde_json::json!({"require_signature": true})), Control::new()).unwrap();
+    }
 }
