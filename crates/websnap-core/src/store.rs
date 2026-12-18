@@ -751,25 +751,21 @@ impl Store {
         self.note_written(dest)?;
         let tmp = self.write_temp(data, false)?;
         // The fan-out directory usually exists; create it only when needed.
-        let mut renamed = fs::rename(&tmp, dest);
-        if let (Err(e), Some(parent)) = (&renamed, dest.parent())
+        let mut placed = place_new(&tmp, dest);
+        if let (Err(e), Some(parent)) = (&placed, dest.parent())
             && e.kind() == std::io::ErrorKind::NotFound
         {
             if let Err(e) = fs::create_dir_all(parent) {
                 let _ = fs::remove_file(&tmp);
                 return Err(Error::io("create directory", parent)(e));
             }
-            renamed = fs::rename(&tmp, dest);
+            placed = place_new(&tmp, dest);
         }
-        match renamed {
+        match placed {
             Ok(()) => Ok(()),
-            Err(_) if dest.is_file() => {
-                let _ = fs::remove_file(&tmp);
-                Ok(())
-            }
             Err(e) => {
                 let _ = fs::remove_file(&tmp);
-                Err(Error::io("rename", dest)(e))
+                if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(Error::io("rename", dest)(e)) }
             }
         }
     }
@@ -1000,6 +996,30 @@ fn list_hex_dir_suffix(dir: &Path, suffix: &str) -> Result<Vec<ObjectId>> {
     Ok(out)
 }
 
+/// Moves `tmp` to `dest` unless `dest` exists, failing with `AlreadyExists`
+/// then. A copy already in place may be durable where the new one is not
+/// yet, so it is never replaced.
+fn place_new(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        match renameat_with(CWD, tmp, CWD, dest, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(()),
+            // Filesystems without RENAME_NOREPLACE fall through to a link.
+            Err(e) if e == rustix::io::Errno::INVAL || e == rustix::io::Errno::NOSYS => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // A hard link never replaces its destination.
+    match fs::hard_link(tmp, dest) {
+        Ok(()) => fs::remove_file(tmp),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || e.kind() == std::io::ErrorKind::NotFound => Err(e),
+        // No hard links here: check, then rename, leaving a small window.
+        Err(_) if dest.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => fs::rename(tmp, dest),
+    }
+}
+
 pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -1033,4 +1053,23 @@ pub(crate) fn sync_filesystem(path: &Path) -> Result<bool> {
 
 pub(crate) fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publishing_never_replaces_a_stored_copy() {
+        let root = std::env::temp_dir().join(format!("websnap-place-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let dest = root.join("objects").join("ab").join("x");
+        store.publish(&dest, b"first").unwrap();
+        store.publish(&dest, b"second").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"first");
+        // The discarded copy does not linger in tmp.
+        assert_eq!(fs::read_dir(root.join("tmp")).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
