@@ -397,10 +397,12 @@ fn connection(ctx: &Ctx, conn: TcpStream, creds: &Credentials) -> std::io::Resul
         let body = wire::read_body(&mut reader, head.content_length, (32 * (MAX_HAVE + 1)) as u64);
         let (status, answer, objects, payload) = match body {
             Ok(body) => respond(ctx, &head.method, &head.path, &body),
-            Err(_) => {
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
                 let _ = wire::write_response(reader.get_mut(), 413, b"", true);
                 return Ok(());
             }
+            // Cut off or too slow: there is nobody to answer.
+            Err(_) => return Ok(()),
         };
         let mut out = Paced {
             inner: reader.get_mut(),

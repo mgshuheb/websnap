@@ -19,10 +19,14 @@ pub(crate) struct Head {
     pub close: bool,
 }
 
+/// Reads one line, which must end in `\n` within [`LINE`] bytes.
 fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<String>> {
     let mut line = String::new();
     if r.take(LINE).read_line(&mut line)? == 0 {
         return Ok(None);
+    }
+    if !line.ends_with('\n') {
+        return Err(invalid("line too long or cut off"));
     }
     Ok(Some(line))
 }
@@ -33,20 +37,26 @@ fn invalid(what: &str) -> std::io::Error {
 
 /// Reads header lines up to the blank line: (content length, connection close).
 fn headers(r: &mut impl BufRead) -> std::io::Result<(u64, bool)> {
-    let (mut len, mut close, mut total) = (0u64, false, 0usize);
+    let (mut len, mut close, mut total) = (None, false, 0usize);
     loop {
         let h = read_line(r)?.ok_or_else(|| invalid("connection closed in header"))?;
         total += h.len();
-        if total > HEAD || !h.ends_with('\n') {
+        if total > HEAD {
             return Err(invalid("header too long"));
         }
         if h == "\r\n" || h == "\n" {
-            return Ok((len, close));
+            return Ok((len.unwrap_or(0), close));
         }
         let Some((name, value)) = h.split_once(':') else { return Err(invalid("malformed header")) };
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
-            len = value.parse().map_err(|_| invalid("bad content-length"))?;
+            if len.is_some() {
+                return Err(invalid("more than one content-length"));
+            }
+            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid("bad content-length"));
+            }
+            len = Some(value.parse().map_err(|_| invalid("bad content-length"))?);
         } else if name.eq_ignore_ascii_case("connection") {
             close = value.eq_ignore_ascii_case("close");
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
@@ -59,17 +69,19 @@ fn headers(r: &mut impl BufRead) -> std::io::Result<(u64, bool)> {
 pub(crate) fn read_request(r: &mut impl BufRead) -> std::io::Result<Option<Head>> {
     let Some(line) = read_line(r)? else { return Ok(None) };
     let mut parts = line.split_ascii_whitespace();
-    let (Some(method), Some(path), Some("HTTP/1.1")) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some(method), Some(path), Some("HTTP/1.1"), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return Err(invalid("malformed request line"));
     };
     let (content_length, close) = headers(r)?;
     Ok(Some(Head { method: method.to_string(), path: path.to_string(), content_length, close }))
 }
 
-/// Reads a body of `len` bytes, refusing bodies over `limit`.
+/// Reads a body of `len` bytes, refusing bodies over `limit` with
+/// [`std::io::ErrorKind::FileTooLarge`].
 pub(crate) fn read_body(r: &mut impl Read, len: u64, limit: u64) -> std::io::Result<Vec<u8>> {
     if len > limit {
-        return Err(invalid("body too large"));
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "body too large"));
     }
     let mut body = vec![0; len as usize];
     r.read_exact(&mut body)?;
@@ -165,7 +177,9 @@ pub(crate) fn read_response(r: &mut impl BufRead, limit: u64) -> std::io::Result
     let line = read_line(r)?.ok_or_else(|| invalid("connection closed before the response"))?;
     let mut parts = line.split_ascii_whitespace();
     let status = match (parts.next(), parts.next()) {
-        (Some("HTTP/1.1"), Some(s)) => s.parse::<u16>().map_err(|_| invalid("bad status"))?,
+        (Some("HTTP/1.1"), Some(s)) if s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse::<u16>().map_err(|_| invalid("bad status"))?
+        }
         _ => return Err(invalid("malformed status line")),
     };
     let (len, close) = headers(r)?;
@@ -212,5 +226,24 @@ mod tests {
         assert!(read_request(&mut std::io::BufReader::new(chunked.as_bytes())).is_err());
         assert!(read_body(&mut &b"0123456789"[..], 10, 5).is_err());
         assert!(read_request(&mut std::io::BufReader::new(&b"GET / HTTP/1.0\r\n\r\n"[..])).is_err());
+        assert_eq!(read_body(&mut &b"0123456789"[..], 10, 5).unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn loose_requests_are_refused() {
+        let long_line = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(9 << 10));
+        for bad in [
+            long_line.as_str(),
+            "GET / HTTP/1.1 extra\r\n\r\n",
+            "POST / HTTP/1.1\r\nContent-Length: +5\r\n\r\nabcde",
+            "POST / HTTP/1.1\r\nContent-Length: \r\n\r\n",
+            "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 5\r\n\r\nabcde",
+            "GET / HTTP/1.1",
+        ] {
+            assert!(read_request(&mut std::io::BufReader::new(bad.as_bytes())).is_err(), "{bad:?}");
+        }
+        for bad in ["HTTP/1.1 2000 OK\r\n\r\n", "HTTP/1.1 +20 OK\r\n\r\n"] {
+            assert!(read_response(&mut std::io::BufReader::new(bad.as_bytes()), 10).is_err(), "{bad:?}");
+        }
     }
 }
