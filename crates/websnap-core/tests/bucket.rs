@@ -69,6 +69,21 @@ fn publishes_and_fetches_only_missing_objects() {
     bucket::fetch(&reader, &b, &key, Some(&m1.snapshot_id().to_string()), None, &TrustPolicy::default()).unwrap();
     let e = bucket::fetch(&reader, &b, &key, Some("b3:00000000"), None, &TrustPolicy::default()).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
+
+    // A descriptor stored under one identity must name that snapshot: a
+    // bucket writer cannot serve v2 to a pull of v1 by identity.
+    let v1 = t.join(&format!("bucket/snapshots/{}.snap.json", m1.snapshot_id().to_hex()));
+    let v2 = t.join(&format!("bucket/snapshots/{}.snap.json", m2.snapshot_id().to_hex()));
+    let original = fs::read(&v1).unwrap();
+    fs::copy(&v2, &v1).unwrap();
+    let fresh = store_at(&t.join("fresh"));
+    let e = bucket::fetch(&fresh, &b, &key, None, None, &TrustPolicy::default()).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Integrity, "{e}");
+    assert!(fresh.list_snapshots().unwrap().is_empty());
+    // Publishing v1 again replaces the substituted descriptor.
+    bucket::publish(&publisher, &b, &m1.snapshot_id(), None, &Default::default()).unwrap();
+    assert_eq!(fs::read(&v1).unwrap(), original);
+    bucket::fetch(&fresh, &b, &key, None, None, &TrustPolicy::default()).unwrap();
 }
 
 #[test]

@@ -218,8 +218,24 @@ fn decode_manifest(store: &Store, id: &ObjectId, body: &[u8]) -> Result<Vec<u8>>
     Ok(bytes)
 }
 
+/// Reads the descriptor at `key`. A descriptor stored under a snapshot
+/// identity (`snapshots/<id>.snap.json`) must name that snapshot: anyone able
+/// to write the bucket could otherwise serve a different snapshot, such as an
+/// older signed release, to a pull by identity.
 fn get_descriptor(bucket: &dyn Bucket, key: &str) -> Result<Option<Descriptor>> {
-    bucket.get(key, DESCRIPTOR_LIMIT)?.map(|b| Descriptor::from_json(&b)).transpose()
+    let Some(desc) = bucket.get(key, DESCRIPTOR_LIMIT)?.map(|b| Descriptor::from_json(&b)).transpose()? else {
+        return Ok(None);
+    };
+    if let Some(id) =
+        key.strip_prefix("snapshots/").and_then(|k| k.strip_suffix(".snap.json")).and_then(ObjectId::from_hex)
+        && desc.snapshot != id
+    {
+        return Err(Error::CorruptObject {
+            id,
+            reason: format!("{}/{key} describes snapshot {}", bucket.describe(), desc.snapshot),
+        });
+    }
+    Ok(Some(desc))
 }
 
 /// Runs `f` over `items` on up to `WEBSNAP_BUCKET_CONCURRENCY` (default 16) threads, stopping at the
@@ -273,7 +289,13 @@ pub fn publish(
     let blobs = manifest.unique_blobs();
     let mut report = SyncReport { snapshot: *snapshot, artifact_bytes: desc.size, ..Default::default() };
 
-    let complete = get_descriptor(bucket, &snapshot_key(snapshot))?.is_some();
+    // A descriptor naming another snapshot is replaced, along with any
+    // content it claimed was complete.
+    let complete = match get_descriptor(bucket, &snapshot_key(snapshot)) {
+        Ok(d) => d.is_some(),
+        Err(Error::CorruptObject { .. }) => false,
+        Err(e) => return Err(e),
+    };
     let mut wanted: Vec<(ObjectId, u64)> = Vec::new();
     if !complete {
         let mut present = std::collections::HashSet::new();
