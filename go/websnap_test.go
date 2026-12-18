@@ -103,6 +103,17 @@ func TestRoundTrip(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(out, "assets", "app.js")); string(b) != `console.log("app")` {
 		t.Fatalf("restored %q", b)
 	}
+	// A value that starts with "-" stays a value.
+	wd, err := os.Getwd()
+	must(t, err)
+	must(t, os.Chdir(dir))
+	defer func() { must(t, os.Chdir(wd)) }()
+	if _, err := ws.Restore(ctx, p.Snapshot, "-out", nil); err != nil {
+		t.Fatalf("restoring to -out: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "-out", "index.html")); err != nil {
+		t.Fatal(err)
+	}
 	must(t, ws.Tag(ctx, "v1-copy", "v1"))
 	h, err := ws.History(ctx)
 	must(t, err)

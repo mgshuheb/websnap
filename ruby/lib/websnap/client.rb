@@ -92,7 +92,7 @@ module Websnap
       opt(a, "--sign", o[:signing_key])
       opt(a, "--output", o[:output])
       opt(a, "--descriptor", o[:descriptor])
-      (o[:runtime] || {}).each { |k, v| a.push("--runtime", "#{k}=#{v}") }
+      (o[:runtime] || {}).each { |k, v| a.push("--runtime=#{k}=#{v}") }
       run(a, [dir], **o)
     end
 
@@ -117,7 +117,7 @@ module Websnap
     # swaps an existing output directory. Takes the trust options.
     def restore(snapshot, output, replace: false, **o)
       check(o, TRUST)
-      a = ["restore", "--output", path(output)]
+      a = ["restore", "--output=#{path(output)}"]
       a << "--replace" if replace
       run(a + trust(o), [snapshot], **o)
     end
@@ -132,7 +132,7 @@ module Websnap
     # the content of those snapshots.
     def export(snapshot, output, bases: [], **o)
       check(o, [])
-      a = ["export", "--output", path(output)]
+      a = ["export", "--output=#{path(output)}"]
       list(a, "--base", bases)
       run(a, [snapshot], **o)
     end
@@ -209,7 +209,7 @@ module Websnap
     # allow_http:.
     def sync(source, snapshot, root:, **o)
       check(o, SYNC)
-      run(["sync", "--root", path(root), *sync_args(o)], [source, snapshot].compact, **o)
+      run(["sync", "--root=#{path(root)}", *sync_args(o)], [source, snapshot].compact, **o)
     end
 
     # Keeps +root+ at the snapshot the reference names, checking every
@@ -237,14 +237,14 @@ module Websnap
     # activation. :dir is the directory to load on every platform.
     def current(root, **o)
       check(o, [])
-      run(["current", "--root", path(root)], [], **o)
+      run(["current", "--root=#{path(root)}"], [], **o)
     end
 
     # Makes a retained snapshot the current release of a local release root;
     # without +snapshot+, the previously active one.
     def rollback(root, snapshot = nil, keep_releases: nil, hooks: nil, **o)
       check(o, [])
-      a = ["rollback", "--root", path(root)]
+      a = ["rollback", "--root=#{path(root)}"]
       opt(a, "--keep-releases", keep_releases)
       opt(a, "--hooks", hooks)
       run(a, [snapshot].compact, **o)
@@ -277,7 +277,7 @@ module Websnap
     # Adds a signature by the secret key in +key+ to a snapshot.
     def sign(snapshot, key:, **o)
       check(o, [])
-      run(["sign", "--key", path(key)], [snapshot], **o)
+      run(["sign", "--key=#{path(key)}"], [snapshot], **o)
     end
 
     # The store's events and references.
@@ -302,7 +302,7 @@ module Websnap
     # owner. Never overwrites a file. Returns :public_key and :path.
     def generate_key(output, **o)
       check(o, [])
-      run(["key", "generate", "--output", path(output)], [], **o)
+      run(["key", "generate", "--output=#{path(output)}"], [], **o)
     end
 
     # The public key ("ed25519:<hex>") of a secret key file.
@@ -356,11 +356,12 @@ module Websnap
     end
 
     def opt(args, flag, value)
-      args.push(flag, path(value)) unless value.nil? || value == ""
+      # One word, so a value that starts with "-" stays a value.
+      args.push("#{flag}=#{path(value)}") unless value.nil? || value == ""
     end
 
     def list(args, flag, values)
-      Array(values).each { |v| args.push(flag, path(v)) }
+      Array(values).each { |v| args.push("#{flag}=#{path(v)}") }
     end
 
     def path(value)

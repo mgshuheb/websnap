@@ -120,7 +120,7 @@ func (c *Client) run(ctx context.Context, out any, cmd []string, positional ...s
 	}
 	args := []string{"--json"}
 	if c.Store != "" {
-		args = append(args, "--store", c.Store)
+		args = append(args, "--store="+c.Store)
 	}
 	if c.NoFsync {
 		args = append(args, "--no-fsync")

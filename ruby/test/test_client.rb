@@ -27,6 +27,9 @@ class ClientTest < WebsnapTest
     r = ws.restore(p[:snapshot], path("out"))
     assert_equal 3, r[:report][:files]
     assert_equal 'console.log("app")', File.read(path("out", "assets", "app.js"))
+    # A value that starts with "-" stays a value.
+    Dir.chdir(path) { ws.restore(p[:snapshot], "-out") }
+    assert File.file?(path("-out", "index.html"))
 
     ws.tag("v1-copy", "v1")
     assert_equal 2, ws.history[:refs].size

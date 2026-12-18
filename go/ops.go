@@ -39,7 +39,7 @@ func (t *TrustOptions) args() []string {
 	}
 	var a []string
 	for _, k := range t.TrustedKeys {
-		a = append(a, "--trusted-key", k)
+		a = append(a, "--trusted-key="+k)
 	}
 	if t.RequireSignature {
 		a = append(a, "--require-signature")
@@ -52,10 +52,10 @@ func (t *TrustOptions) args() []string {
 	}
 	a = appendOpt(a, "--trust-root", t.TrustRoot)
 	if t.Threshold > 0 {
-		a = append(a, "--threshold", strconv.Itoa(t.Threshold))
+		a = append(a, "--threshold="+strconv.Itoa(t.Threshold))
 	}
 	if t.MaxAge > 0 {
-		a = append(a, "--max-age", strconv.FormatInt(int64((t.MaxAge+time.Second-1)/time.Second), 10)+"s")
+		a = append(a, "--max-age="+strconv.FormatInt(int64((t.MaxAge+time.Second-1)/time.Second), 10)+"s")
 	}
 	a = appendOpt(a, "--state-dir", t.StateDir)
 	return a
@@ -83,10 +83,10 @@ func (c *Client) Pack(ctx context.Context, dir string, o *PackOptions) (*PackRes
 	if o != nil {
 		a = appendOpt(a, "--name", o.Name)
 		for _, g := range o.Exclude {
-			a = append(a, "--exclude", g)
+			a = append(a, "--exclude="+g)
 		}
 		for _, g := range o.Include {
-			a = append(a, "--include", g)
+			a = append(a, "--include="+g)
 		}
 		if o.NoDefaultExcludes {
 			a = append(a, "--no-default-excludes")
@@ -126,7 +126,7 @@ type RestoreOptions struct {
 
 // Restore reconstructs a snapshot into output, atomically.
 func (c *Client) Restore(ctx context.Context, snapshot, output string, o *RestoreOptions) (*RestoreResult, error) {
-	a := []string{"restore", "--output", output}
+	a := []string{"restore", "--output=" + output}
 	if o != nil {
 		if o.Replace {
 			a = append(a, "--replace")
@@ -146,9 +146,9 @@ func (c *Client) Diff(ctx context.Context, old, new string) (*DiffResult, error)
 // Export writes a portable .snap bundle, or a .snap.delta without the
 // content of bases.
 func (c *Client) Export(ctx context.Context, snapshot, output string, bases ...string) (*ExportResult, error) {
-	a := []string{"export", "--output", output}
+	a := []string{"export", "--output=" + output}
 	for _, b := range bases {
-		a = append(a, "--base", b)
+		a = append(a, "--base="+b)
 	}
 	var r ExportResult
 	return &r, c.run(ctx, &r, a, snapshot)
@@ -201,13 +201,13 @@ func (c *Client) Push(ctx context.Context, snapshot, destination string, o *Push
 		a = appendOpt(a, "--name", o.Name)
 		a = appendOpt(a, "--sign", o.SigningKey)
 		for _, k := range o.SigningKeys {
-			a = append(a, "--sign", k)
+			a = append(a, "--sign="+k)
 		}
 		if o.Expires > 0 {
-			a = append(a, "--expires", strconv.FormatInt(int64((o.Expires+time.Second-1)/time.Second), 10)+"s")
+			a = append(a, "--expires="+strconv.FormatInt(int64((o.Expires+time.Second-1)/time.Second), 10)+"s")
 		}
 		for _, p := range o.Platforms {
-			a = append(a, "--platform", p)
+			a = append(a, "--platform="+p)
 		}
 		a = appendOpt(a, "--min-receiver", o.MinReceiver)
 		if o.AllowHTTP {
@@ -281,7 +281,7 @@ func (c *Client) Pull(ctx context.Context, source, snapshot string, o *PullOptio
 	if o != nil {
 		a = append(a, o.TrustOptions.args()...)
 		for _, p := range o.Peers {
-			a = append(a, "--peer", p)
+			a = append(a, "--peer="+p)
 		}
 		if o.AllowHTTP {
 			a = append(a, "--allow-http")
@@ -320,19 +320,19 @@ func (o *SyncOptions) args() []string {
 	}
 	a := o.TrustOptions.args()
 	if o.KeepReleases > 0 {
-		a = append(a, "--keep-releases", strconv.Itoa(o.KeepReleases))
+		a = append(a, "--keep-releases="+strconv.Itoa(o.KeepReleases))
 	}
 	if o.AllowHTTP {
 		a = append(a, "--allow-http")
 	}
 	if o.Hooks != "" {
-		a = append(a, "--hooks", o.Hooks)
+		a = append(a, "--hooks="+o.Hooks)
 	}
 	if o.RetryQuarantined {
 		a = append(a, "--retry-quarantined")
 	}
 	for _, p := range o.Peers {
-		a = append(a, "--peer", p)
+		a = append(a, "--peer="+p)
 	}
 	return a
 }
@@ -342,7 +342,7 @@ func (o *SyncOptions) args() []string {
 // verifies them, activates the snapshot atomically and collects content no
 // kept release needs. It does nothing when the snapshot is already current.
 func (c *Client) Sync(ctx context.Context, source, snapshot, root string, o *SyncOptions) (*SyncResult, error) {
-	a := append([]string{"sync", "--root", root}, o.args()...)
+	a := append([]string{"sync", "--root=" + root}, o.args()...)
 	if o != nil && o.DryRun {
 		a = append(a, "--dry-run")
 	}
@@ -381,7 +381,7 @@ func (c *Client) Follow(ctx context.Context, source, snapshot, root string, ever
 // symbolic link; Dir is the directory to load on every platform.
 func (c *Client) Current(ctx context.Context, root string) (*CurrentRelease, error) {
 	var r *CurrentRelease
-	return r, c.run(ctx, &r, []string{"current", "--root", root})
+	return r, c.run(ctx, &r, []string{"current", "--root=" + root})
 }
 
 // RollbackOptions configures Rollback. A nil *RollbackOptions uses the
@@ -397,12 +397,12 @@ type RollbackOptions struct {
 // Rollback makes a retained snapshot the current release of a local release
 // root; with an empty snapshot, the previously active one.
 func (c *Client) Rollback(ctx context.Context, root, snapshot string, o *RollbackOptions) (*ActivateResult, error) {
-	a := []string{"rollback", "--root", root}
+	a := []string{"rollback", "--root=" + root}
 	if o != nil && o.KeepReleases > 0 {
-		a = append(a, "--keep-releases", strconv.Itoa(o.KeepReleases))
+		a = append(a, "--keep-releases="+strconv.Itoa(o.KeepReleases))
 	}
 	if o != nil && o.Hooks != "" {
-		a = append(a, "--hooks", o.Hooks)
+		a = append(a, "--hooks="+o.Hooks)
 	}
 	var r ActivateResult
 	return &r, c.run(ctx, &r, a, positional(snapshot)...)
@@ -431,7 +431,7 @@ func (c *Client) Remove(ctx context.Context, snapshot string) error {
 // Sign adds a signature by the secret key in keyFile to a snapshot.
 func (c *Client) Sign(ctx context.Context, snapshot, keyFile string) (*Signature, error) {
 	var r Signature
-	return &r, c.run(ctx, &r, []string{"sign", "--key", keyFile}, snapshot)
+	return &r, c.run(ctx, &r, []string{"sign", "--key=" + keyFile}, snapshot)
 }
 
 // History lists the store's events and references.
@@ -458,7 +458,7 @@ func (c *Client) GC(ctx context.Context, o *GCOptions) (*GcResult, error) {
 			a = append(a, "--dry-run")
 		}
 		if o.KeepLast > 0 {
-			a = append(a, "--keep-last", strconv.Itoa(o.KeepLast))
+			a = append(a, "--keep-last="+strconv.Itoa(o.KeepLast))
 		}
 		if o.Wait {
 			a = append(a, "--wait")
@@ -472,7 +472,7 @@ func (c *Client) GC(ctx context.Context, o *GCOptions) (*GcResult, error) {
 // its owner. It never overwrites a file.
 func (c *Client) GenerateKey(ctx context.Context, output string) (*KeyResult, error) {
 	var r KeyResult
-	return &r, c.run(ctx, &r, []string{"key", "generate", "--output", output})
+	return &r, c.run(ctx, &r, []string{"key", "generate", "--output=" + output})
 }
 
 // PublicKey returns the public key of a secret key file.
@@ -502,7 +502,7 @@ func appendOpt(a []string, flag, v string) []string {
 	if v == "" {
 		return a
 	}
-	return append(a, flag, v)
+	return append(a, flag+"="+v)
 }
 
 // positional drops trailing empty optional arguments.
