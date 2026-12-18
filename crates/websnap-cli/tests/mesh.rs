@@ -244,3 +244,43 @@ fn a_node_without_the_group_s_certificate_cannot_take_part() {
         websnap(dir, &["--json", "mesh", "status", "--node", &format!("n1@{addr}"), "--credentials", &p("creds/n3")]);
     assert!(!out.status.success());
 }
+
+#[test]
+fn a_command_run_over_ssh_stops_when_its_input_closes() {
+    // SSH without a terminal signals nothing to the remote command when the
+    // caller stops; it only closes the command's input.
+    let t = tempdir("eof");
+    let dir = &t.0;
+    let p = |s: &str| dir.join(s).to_string_lossy().into_owned();
+    ok(dir, &["--json", "mesh", "ca", "--group", "web", "--dir", &p("ca")]);
+    ok(dir, &["--json", "mesh", "issue", "n1", "--ca", &p("ca"), "--output", &p("creds/n1")]);
+    let mut child = Command::new(BIN)
+        .args(["--json", "--cancel-on-eof", "mesh", "serve", "--group", "web", "--name", "n1"])
+        .args(["--listen", "127.0.0.1:0", "--credentials", &p("creds/n1"), "--root", &p("roots/n1")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.contains("listening"), "{line}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "still serving while its input is open");
+    drop(child.stdin.take());
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("kept serving after its input closed");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut out, &mut rest).unwrap();
+    assert!(status.success() && rest.contains("\"stopped\":true"), "{status:?} {rest}");
+}

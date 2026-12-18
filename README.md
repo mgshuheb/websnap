@@ -513,8 +513,9 @@ needs no purge.
 ### Fleets (Mesh, experimental)
 
 `websnap distribute` updates every machine of a fleet, running `websnap
-sync` on each over SSH. With the mesh, a few seeds fetch from the source
-and the others mostly from each other, while objects are still arriving:
+sync` on each over SSH (Ctrl-C stops those too; a node that has not
+activated the new release yet keeps its current one). With the mesh, a few seeds fetch from the source and the others
+mostly from each other, while objects are still arriving:
 
 ```sh
 websnap mesh ca --group web --dir ./web-ca                # once; keep it off the nodes

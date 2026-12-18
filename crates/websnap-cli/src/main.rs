@@ -51,6 +51,10 @@ struct Global {
     /// Report progress on stderr as JSON lines ({"phase","done","total"})
     #[arg(long, global = true)]
     progress: bool,
+    /// Cancel when standard input closes. Used for commands run over SSH,
+    /// which no signal reaches when the caller stops.
+    #[arg(long, global = true, hide = true)]
+    cancel_on_eof: bool,
 }
 
 #[derive(Subcommand)]
@@ -505,6 +509,9 @@ fn main() -> ExitCode {
         out.error(&e);
         return ExitCode::from(exit_code(&e));
     }
+    if cli.global.cancel_on_eof {
+        signals::cancel_on_eof();
+    }
     match run(cli, &out) {
         Ok(code) => code,
         Err(e) => {
@@ -541,6 +548,19 @@ mod signals {
             }
         })
         .map_err(|e| Error::InvalidArgument(format!("cannot install a signal handler: {e}")))
+    }
+
+    /// Cancels as a signal would once standard input reaches its end.
+    pub fn cancel_on_eof() {
+        std::thread::spawn(|| {
+            let mut sink = [0u8; 256];
+            let mut stdin = std::io::stdin().lock();
+            while matches!(std::io::Read::read(&mut stdin, &mut sink), Ok(n) if n > 0) {}
+            RECEIVED.store(true, Ordering::SeqCst);
+            for c in CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                c.cancel();
+            }
+        });
     }
 
     /// A control that the next signal cancels.

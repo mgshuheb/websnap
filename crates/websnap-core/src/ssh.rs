@@ -222,7 +222,10 @@ pub fn run(
     for a in args {
         validate_remote_arg(a)?;
     }
-    let mut remote = vec![opts.remote_command.clone()];
+    // The remote command gets no signal when this side stops: SSH without a
+    // terminal only closes its input, which `--cancel-on-eof` turns into a
+    // cancellation there.
+    let mut remote = vec![opts.remote_command.clone(), "--cancel-on-eof".to_string()];
     remote.extend(args.iter().map(|a| remote_word(a)));
     let mut cmd = Command::new(&opts.ssh[0]);
     cmd.args(&opts.ssh[1..]).args(["-o", "BatchMode=yes", "-T", "-e", "none"]);
@@ -230,8 +233,11 @@ pub fn run(
         cmd.args(["-p", &p.to_string()]);
     }
     cmd.arg(target.destination()).arg(remote.join(" "));
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::Transport(format!("starting {}: {e}", opts.ssh[0])))?;
+    // Held open until the command ends; dropping it (or this process dying)
+    // is what stops the remote side.
+    let stdin = child.stdin.take();
     let mut out_pipe = child.stdout.take().expect("piped");
     let mut err_pipe = child.stderr.take().expect("piped");
     let out = std::thread::spawn(move || {
@@ -249,12 +255,20 @@ pub fn run(
             break s;
         }
         if control.is_cancelled() {
+            // Closing its input lets SSH pass the end on, so the remote side
+            // can stop at a checkpoint; kill SSH if that takes too long.
+            drop(stdin);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(Error::Cancelled);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
+    drop(stdin);
     let stdout = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
     let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).trim().to_string();
     if status.success() { Ok(stdout) } else { Err(remote_failure(status.code(), &stdout, &stderr)) }
