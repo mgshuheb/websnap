@@ -549,6 +549,14 @@ impl Bucket for MeshBucket {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
+            // Without origin fallback a peer takes nothing from the origin
+            // that a neighbour could supply.
+            let o = &self.opts;
+            if o.role == Role::Peer && !o.origin_fallback && o.strategy != Strategy::Fastest {
+                return Err(Error::Transport(format!(
+                    "no reachable source holds {key}: no neighbour has it and origin fallback is off"
+                )));
+            }
         }
         self.get_origin(key, limit)
     }

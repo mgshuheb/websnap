@@ -136,7 +136,9 @@ pub fn stats_since(now: &MeshStats, last: &MeshStats) -> MeshStats {
     d.cross_region_bytes -= last.cross_region_bytes.min(d.cross_region_bytes);
     d.reassigned -= last.reassigned.min(d.reassigned);
     d.verification_failures -= last.verification_failures.min(d.verification_failures);
-    for (s, l) in d.sources.iter_mut().zip(&last.sources) {
+    // Sources are listed once they have been used, so match them by name.
+    for s in d.sources.iter_mut() {
+        let Some(l) = last.sources.iter().find(|l| l.name == s.name && l.origin == s.origin) else { continue };
         s.bytes -= l.bytes.min(s.bytes);
         s.objects -= l.objects.min(s.objects);
         s.requests -= l.requests.min(s.requests);
@@ -144,6 +146,22 @@ pub fn stats_since(now: &MeshStats, last: &MeshStats) -> MeshStats {
         s.corrupt -= l.corrupt.min(s.corrupt);
     }
     d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use websnap_core::mesh::SourceStats;
+
+    #[test]
+    fn per_source_differences_match_sources_by_name() {
+        let src = |name: &str, bytes| SourceStats { name: name.into(), bytes, ..Default::default() };
+        let last = MeshStats { sources: vec![src("origin", 10), src("b", 5)], ..Default::default() };
+        let now = MeshStats { sources: vec![src("origin", 12), src("a", 7), src("b", 9)], ..Default::default() };
+        let d = stats_since(&now, &last);
+        let bytes: Vec<u64> = d.sources.iter().map(|s| s.bytes).collect();
+        assert_eq!(bytes, [2, 7, 4]);
+    }
 }
 
 pub fn mesh_rows(m: &MeshStats) -> Vec<(&'static str, String)> {
