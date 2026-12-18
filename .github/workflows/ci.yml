@@ -32,6 +32,11 @@ jobs:
         run: |
           cargo install cargo-deny --locked --version 0.22.3
           cargo deny check
+          # Lockfiles outside the workspace: advisories and sources (they are
+          # not shipped, so their licences are not checked).
+          for m in fuzz/Cargo.toml examples/desktop/tauri/Cargo.toml; do
+            cargo deny --manifest-path "$m" --config deny.toml check advisories sources
+          done
       - name: Minimum supported Rust version
         run: |
           rustup toolchain install 1.89 --profile minimal
