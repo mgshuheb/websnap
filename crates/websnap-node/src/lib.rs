@@ -51,7 +51,11 @@ fn spawn(f: impl FnOnce() -> websnap_core::Result<Value> + Send + 'static) -> As
     AsyncTask::new(Work(Some(Box::new(f))))
 }
 
-/// Converts snake_case keys to camelCase, recursively.
+/// Keys whose values are maps of the user's own names, left as given.
+const USER_MAPS: &[&str] = &["runtime"];
+
+/// Converts snake_case keys to camelCase, recursively, except inside maps
+/// of the user's own names ([`USER_MAPS`]).
 fn camel(v: Value) -> Value {
     match v {
         Value::Object(m) => Value::Object(
@@ -69,7 +73,8 @@ fn camel(v: Value) -> Value {
                             out.push(c);
                         }
                     }
-                    (out, camel(v))
+                    let v = if USER_MAPS.contains(&k.as_str()) { v } else { camel(v) };
+                    (out, v)
                 })
                 .collect(),
         ),
@@ -379,4 +384,22 @@ pub fn public_key(
 #[napi]
 pub fn version() -> String {
     websnap_ops::version().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_names_are_left_alone() {
+        let v = serde_json::json!({
+            "reused_bytes": 1,
+            "descriptor": {"runtime": {"glibc_min": "2.31", "node": ">=18"}},
+            "list": [{"object_count": 2}],
+        });
+        let c = camel(v);
+        assert_eq!(c["reusedBytes"], 1);
+        assert_eq!(c["descriptor"]["runtime"]["glibc_min"], "2.31");
+        assert_eq!(c["list"][0]["objectCount"], 2);
+    }
 }
