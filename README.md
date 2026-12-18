@@ -368,7 +368,8 @@ AZURE_STORAGE_SAS_TOKEN=... websnap push production azure://account/releases/sho
 # An OCI registry (GHCR, Docker Hub, ECR, Harbor, registry:2): each object is
 # a small tagged artifact. Credentials: WEBSNAP_OCI_USERNAME and
 # WEBSNAP_OCI_PASSWORD (exchanged for a token when the registry asks), or
-# WEBSNAP_OCI_TOKEN; anonymous otherwise.
+# WEBSNAP_OCI_TOKEN; anonymous otherwise. A token service on another domain
+# than the registry's must be listed in WEBSNAP_OCI_TOKEN_HOSTS.
 WEBSNAP_OCI_USERNAME=me WEBSNAP_OCI_PASSWORD=$GITHUB_TOKEN websnap push production oci://ghcr.io/me/shop
 
 # A local or mounted directory in the same layout, to upload with any tool.

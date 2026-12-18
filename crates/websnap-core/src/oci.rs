@@ -20,7 +20,10 @@
 //! Credentials: `WEBSNAP_OCI_USERNAME` and `WEBSNAP_OCI_PASSWORD` (basic,
 //! or exchanged for a bearer token when the registry asks), or
 //! `WEBSNAP_OCI_TOKEN` (a bearer token used as is). Without them requests
-//! are anonymous, which public registries allow for pulls.
+//! are anonymous, which public registries allow for pulls. Credentials are
+//! exchanged only at a token realm on the registry's host or its parent
+//! domain (`registry-1.docker.io` uses `auth.docker.io`), or on a host
+//! listed in `WEBSNAP_OCI_TOKEN_HOSTS` (comma-separated).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,6 +102,10 @@ pub struct OciBucket {
     repository: String,
     allow_insecure: bool,
     basic: Option<String>,
+    /// The registry's host name, without a port.
+    host: String,
+    /// More hosts that may receive credentials as token realms.
+    token_hosts: Vec<String>,
     token: Mutex<Option<String>>,
     has_empty: AtomicBool,
     display: String,
@@ -131,8 +138,17 @@ impl OciBucket {
             (Some(u), Some(p)) => Some(base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"))),
             _ => None,
         };
+        let host_name = url::Url::parse(&format!("https://{host}/"))
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_ascii_lowercase()))
+            .ok_or_else(|| Error::InvalidArgument(format!("oci://{rest}: invalid registry host")))?;
+        let token_hosts = env("WEBSNAP_OCI_TOKEN_HOSTS")
+            .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
+            .unwrap_or_default();
         Ok(OciBucket {
             agent: crate::http::agent(http),
+            host: host_name,
+            token_hosts,
             base: format!("{scheme}://{host}/v2/{repository}"),
             repository: repository.to_string(),
             allow_insecure: http.allow_insecure,
@@ -267,6 +283,14 @@ impl OciBucket {
         }
         let mut req = self.agent.get(url.as_str());
         if let Some(b) = &self.basic {
+            let realm_host = url.host_str().unwrap_or("").trim_matches(['[', ']']).to_ascii_lowercase();
+            if !realm_allowed(&self.host, &realm_host, &self.token_hosts) {
+                return Err(Error::Authentication(format!(
+                    "{}: the registry names token realm host {realm_host}, which is not the registry's; \
+                     add it to WEBSNAP_OCI_TOKEN_HOSTS to send credentials there",
+                    self.display
+                )));
+            }
             req = req.header("Authorization", &format!("Basic {b}"));
         }
         let display = format!("{} token", self.display);
@@ -311,6 +335,25 @@ impl OciBucket {
             return Err(Error::Protocol(format!("{}: blob upload not accepted (HTTP {})", self.display, r.status)));
         }
         Ok(())
+    }
+}
+
+/// Whether credentials for `registry` may go to a token realm on `realm`:
+/// the same host, the registry's parent domain or a host under it (when that
+/// parent has at least two labels), or a host listed explicitly.
+fn realm_allowed(registry: &str, realm: &str, extra: &[String]) -> bool {
+    if realm.is_empty() {
+        return false;
+    }
+    if realm == registry || extra.iter().any(|h| h == realm) {
+        return true;
+    }
+    let is_ip = registry.parse::<std::net::IpAddr>().is_ok();
+    match registry.split_once('.') {
+        Some((_, parent)) if !is_ip && parent.contains('.') => {
+            realm == parent || realm.strip_suffix(parent).is_some_and(|p| p.ends_with('.'))
+        }
+        _ => false,
     }
 }
 
@@ -415,6 +458,31 @@ impl Bucket for OciBucket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_go_only_to_the_registry_s_realms() {
+        let none: &[String] = &[];
+        for (registry, realm) in [
+            ("ghcr.io", "ghcr.io"),
+            ("registry-1.docker.io", "auth.docker.io"),
+            ("registry.gitlab.com", "gitlab.com"),
+            ("myreg.azurecr.io", "myreg.azurecr.io"),
+            ("127.0.0.1", "127.0.0.1"),
+        ] {
+            assert!(realm_allowed(registry, realm, none), "{registry} -> {realm}");
+        }
+        for (registry, realm) in [
+            ("ghcr.io", "evil.example"),
+            ("ghcr.io", "io"),
+            ("registry-1.docker.io", "docker.io.evil.example"),
+            ("registry-1.docker.io", "evildocker.io"),
+            ("10.0.0.1", "0.0.1"),
+            ("ghcr.io", ""),
+        ] {
+            assert!(!realm_allowed(registry, realm, none), "{registry} -> {realm}");
+        }
+        assert!(realm_allowed("harbor.internal", "sso.corp.example", &["sso.corp.example".into()]));
+    }
 
     #[test]
     fn tags_and_challenges() {
