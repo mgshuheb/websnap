@@ -288,7 +288,8 @@ fn expired_and_revoked_certificates_are_refused() {
     bucket::fetch(&a, &DirBucket::new(&f.bucket), &key(m), None, None, &TrustPolicy::default()).unwrap();
     mesh::admit(&a, GROUP, &websnap_core::Descriptor::for_manifest(m)).unwrap();
     let (a_dir, _) = f.ca.node(f.t.path(), "node-a", Duration::from_secs(3600));
-    let server = start(&a_root, Arc::new(Credentials::load(&a_dir).unwrap()), GROUP, "node-a");
+    let a_creds = Arc::new(Credentials::load(&a_dir).unwrap());
+    let server = start(&a_root, a_creds.clone(), GROUP, "node-a");
 
     // Expired: issued with a validity that has passed (not_before is set a
     // few minutes back, so a short validity is already over).
@@ -322,6 +323,9 @@ fn expired_and_revoked_certificates_are_refused() {
     std::fs::remove_file(a_dir.join("crl.pem")).unwrap();
     std::thread::sleep(Duration::from_secs(6));
     assert!(gone_again.info().is_err());
+    // The server says why it kept the previous files.
+    let why = a_creds.reload_error().expect("a reload error is reported");
+    assert!(why.contains("crl.pem"), "{why}");
 
     // An expired revocation list is refused, and with it every peer, until a
     // current one is installed.
@@ -353,6 +357,7 @@ fn expired_and_revoked_certificates_are_refused() {
     std::thread::sleep(Duration::from_secs(6));
     assert!(fine2.info().is_ok());
     assert!(gone_again.info().is_err());
+    assert_eq!(a_creds.reload_error(), None);
 }
 
 #[test]

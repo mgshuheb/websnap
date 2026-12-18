@@ -68,6 +68,8 @@ struct Loaded {
 pub struct Credentials {
     dir: PathBuf,
     current: Mutex<(Arc<Loaded>, Instant)>,
+    /// Why the files, changed since, were not taken into use.
+    reload_error: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for Credentials {
@@ -156,7 +158,7 @@ impl Credentials {
     pub fn load(dir: impl Into<PathBuf>) -> Result<Credentials> {
         let dir = dir.into();
         let loaded = load(&dir)?;
-        Ok(Credentials { dir, current: Mutex::new((Arc::new(loaded), Instant::now())) })
+        Ok(Credentials { dir, current: Mutex::new((Arc::new(loaded), Instant::now())), reload_error: Mutex::new(None) })
     }
 
     pub fn dir(&self) -> &Path {
@@ -168,17 +170,47 @@ impl Credentials {
     /// the revocation list the previous files had, the previous
     /// configuration stays in use until they do.
     fn current(&self) -> Arc<Loaded> {
-        let mut cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        if cur.1.elapsed() >= RECHECK {
-            cur.1 = Instant::now();
-            if stamp(&self.dir) != cur.0.stamp
-                && let Ok(l) = load(&self.dir)
-                && (l.has_crl || !cur.0.has_crl)
-            {
-                cur.0 = Arc::new(l);
+        let (cur, due) = {
+            let mut c = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            let due = c.1.elapsed() >= RECHECK;
+            if due {
+                c.1 = Instant::now();
+            }
+            (c.0.clone(), due)
+        };
+        // Files are read without holding the lock, so other connections
+        // keep using the current configuration meanwhile.
+        if !due {
+            return cur;
+        }
+        if stamp(&self.dir) == cur.stamp {
+            *self.reload_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return cur;
+        }
+        let outcome = match load(&self.dir) {
+            Ok(l) if l.has_crl || !cur.has_crl => Ok(l),
+            Ok(_) => Err(format!("{CRL_FILE} is missing; keeping the previous revocation list")),
+            Err(e) => Err(e.to_string()),
+        };
+        let mut err = self.reload_error.lock().unwrap_or_else(|e| e.into_inner());
+        match outcome {
+            Ok(l) => {
+                *err = None;
+                let l = Arc::new(l);
+                self.current.lock().unwrap_or_else(|e| e.into_inner()).0 = l.clone();
+                l
+            }
+            Err(e) => {
+                *err = Some(e);
+                cur
             }
         }
-        cur.0.clone()
+    }
+
+    /// Why changed credential files are not in use, if they are not: the
+    /// previous ones stay in use until the files load again.
+    pub fn reload_error(&self) -> Option<String> {
+        self.reload_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn server(&self) -> Arc<ServerConfig> {

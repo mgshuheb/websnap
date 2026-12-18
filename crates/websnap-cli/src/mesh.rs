@@ -351,7 +351,30 @@ pub fn run(g: &Global, out: &Out, cmd: MeshCommand) -> Result<(), Error> {
                 ..ServeOptions::new(&group, &name)
             };
             let stats = mesh::ServerStats::default();
-            match mesh::serve(&open, &creds, listener, &serve, &stats, &control) {
+            let served = std::thread::scope(|s| {
+                // Says when changed credential files could not be taken into
+                // use, and when they are again; it ends with the server.
+                s.spawn(|| {
+                    let mut said: Option<String> = None;
+                    while !control.is_cancelled() {
+                        let now = creds.reload_error();
+                        if now != said {
+                            match &now {
+                                Some(e) => {
+                                    eprintln!("warning: credentials not reloaded, still using the previous ones: {e}")
+                                }
+                                None => eprintln!("credentials reloaded"),
+                            }
+                            said = now;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                });
+                let r = mesh::serve(&open, &creds, listener, &serve, &stats, &control);
+                control.cancel();
+                r
+            });
+            match served {
                 Err(e) if e.kind() == ErrorKind::Cancelled => {}
                 r => r?,
             }
