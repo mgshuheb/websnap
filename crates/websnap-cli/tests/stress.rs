@@ -126,8 +126,8 @@ fn concurrent_deploys_keep_the_release_root_consistent() {
 
     // What each worker runs, and which failures are part of the contract:
     // gc without --wait gives way to running operations (conflict), and a
-    // rollback finds nothing to go back to when the release is not retained
-    // or there is no previous one (not found).
+    // rollback finds no snapshot to go back to when the release is not
+    // retained or there is no previous one (not found).
     type Pick = Box<dyn Fn(&mut Rng) -> (String, Vec<String>, &'static [i32]) + Send>;
     let workers: Vec<(&str, Pick)> = vec![
         ("push", {
@@ -188,11 +188,15 @@ fn concurrent_deploys_keep_the_release_root_consistent() {
                 let code = out.status.code().unwrap_or(-1);
                 let key = if code == 0 { name.clone() } else { format!("{name} exit {code}") };
                 *counts.lock().unwrap().entry(key).or_default() += 1;
-                if code != 0 && !allowed.contains(&code) {
+                // Not found is allowed only as "no such snapshot": a missing
+                // object would mean collection took content still in use.
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let expected = allowed.contains(&code) && (code != 4 || stderr.contains("snapshot not found"));
+                if code != 0 && !expected {
                     failures.lock().unwrap().push(format!(
                         "websnap {} exited {code}: {}",
                         args.join(" "),
-                        String::from_utf8_lossy(&out.stderr).trim()
+                        stderr.trim()
                     ));
                     stop.store(true, Ordering::Relaxed);
                 }
