@@ -492,8 +492,10 @@ pub fn fetch(
         }
         store.record_history(&desc.snapshot, "pull")
     })();
-    store.end_transfer(&desc.manifest)?;
+    // A failed fetch keeps its marker, so what arrived is kept for a retry
+    // to resume (see Store::begin_transfer).
     result?;
+    store.end_transfer(&desc.manifest)?;
     state.record(admitted)?;
     report.protocol_bytes = report.payload_bytes + report.manifest_bytes;
     report.elapsed_ms = start.elapsed().as_millis() as u64;

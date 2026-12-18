@@ -624,7 +624,7 @@ impl Store {
     /// so that repeated failed pushes cannot keep content alive for ever. The
     /// marker's age only decides how long resumable content is kept; it is
     /// never used to decide what content is.
-    fn live_transfers(&self) -> Result<HashSet<ObjectId>> {
+    fn live_transfers(&self, dry_run: bool) -> Result<HashSet<ObjectId>> {
         let dir = self.root.join("transfers");
         let mut live = HashSet::new();
         for id in list_hex_dir(&dir)? {
@@ -635,7 +635,9 @@ impl Store {
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|age| age > TRANSFER_RESUME_WINDOW);
             if stale {
-                self.end_transfer(&id)?;
+                if !dry_run {
+                    self.end_transfer(&id)?;
+                }
             } else {
                 live.insert(id);
             }
@@ -662,7 +664,7 @@ impl Store {
 
     /// Manifests under an unexpired lease. Expired and unreadable leases
     /// are removed.
-    fn live_leases(&self) -> Result<HashSet<ObjectId>> {
+    fn live_leases(&self, dry_run: bool) -> Result<HashSet<ObjectId>> {
         let dir = self.root.join("leases");
         let now = now_secs();
         let mut live = HashSet::new();
@@ -672,6 +674,7 @@ impl Store {
                 Some(t) if t > now => {
                     live.insert(id);
                 }
+                _ if dry_run => {}
                 _ => self.release_lease(&id)?,
             }
         }
@@ -846,13 +849,23 @@ impl Store {
         let mut snapshots = self.list_snapshots()?;
 
         if let Some(keep) = opts.keep_last {
+            // Snapshots that were activated come first, most recently activated
+            // first, so that a release root keeps its current and previous
+            // releases ahead of ones pulled but never activated (such as one
+            // quarantined by a hook); then the rest, most recently used first.
             let mut last_seen: HashMap<ObjectId, u64> = HashMap::new();
+            let mut last_activated: HashMap<ObjectId, u64> = HashMap::new();
             for (i, h) in self.history()?.into_iter().enumerate() {
                 last_seen.insert(h.snapshot, i as u64 + 1);
+                if h.event == "activate" {
+                    last_activated.insert(h.snapshot, i as u64 + 1);
+                }
             }
             let mut candidates: Vec<ObjectId> =
                 snapshots.iter().copied().filter(|s| !pinned.contains(s) && !referenced.contains(s)).collect();
-            candidates.sort_by_key(|s| std::cmp::Reverse(last_seen.get(s).copied().unwrap_or(0)));
+            candidates.sort_by_key(|s| {
+                std::cmp::Reverse((last_activated.get(s).copied().unwrap_or(0), last_seen.get(s).copied().unwrap_or(0)))
+            });
             for s in candidates.into_iter().skip(keep) {
                 if !opts.dry_run {
                     let p = self.descriptor_path(&s);
@@ -867,10 +880,11 @@ impl Store {
         for s in &snapshots {
             live_manifests.insert(self.get_descriptor(s)?.manifest);
         }
-        live_manifests.extend(self.live_transfers()?);
-        // A lease may be taken before its manifest arrives; it protects
-        // nothing until then.
-        live_manifests.extend(self.live_leases()?.into_iter().filter(|m| self.has_manifest(m)));
+        // A transfer or lease may begin before its manifest arrives (and a
+        // transfer killed then leaves its marker behind); it protects nothing
+        // until the manifest is there.
+        live_manifests.extend(self.live_transfers(opts.dry_run)?.into_iter().filter(|m| self.has_manifest(m)));
+        live_manifests.extend(self.live_leases(opts.dry_run)?.into_iter().filter(|m| self.has_manifest(m)));
 
         let mut live_blobs: HashSet<ObjectId> = HashSet::new();
         for m in &live_manifests {

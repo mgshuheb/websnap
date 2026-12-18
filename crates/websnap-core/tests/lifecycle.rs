@@ -540,3 +540,59 @@ fn streamed_large_files_chunk_like_small_ones() {
     restore(&store, &m, &out, &RestoreOptions::default()).unwrap();
     assert_eq!(fs::read(out.join("big.bin")).unwrap(), big);
 }
+
+#[test]
+fn gc_skips_a_transfer_marker_whose_manifest_never_arrived() {
+    let t = TempDir::new("gc-dangling-transfer");
+    let root = t.join("store");
+    sample_app(&t.join("v1"), 1);
+    {
+        let store = store_at(&root);
+        create_snapshot(&store, &t.join("v1"), &PackOptions::default()).unwrap();
+        // A fetch killed while downloading the manifest leaves this behind.
+        store.begin_transfer(&websnap_core::ObjectId::blob(b"never arrived")).unwrap();
+    }
+    // An expired lease, for the dry run below.
+    fs::create_dir_all(root.join("leases")).unwrap();
+    fs::write(root.join("leases").join(websnap_core::ObjectId::blob(b"leased").to_hex()), "1").unwrap();
+    let store = exclusive_store_at(&root);
+    let count = |d: &str| fs::read_dir(root.join(d)).map(|r| r.count()).unwrap_or(0);
+    // A dry run changes nothing, stale markers included.
+    store.gc(GcOptions { dry_run: true, keep_last: None }).unwrap();
+    assert_eq!((count("transfers"), count("leases")), (1, 1));
+    store.gc(GcOptions { dry_run: false, keep_last: None }).unwrap();
+    assert_eq!(count("leases"), 0);
+}
+
+#[test]
+fn gc_keeps_the_release_to_roll_back_to_over_one_never_activated() {
+    use websnap_core::deploy::ReleaseRoot;
+    let t = TempDir::new("gc-rollback");
+    let rr = ReleaseRoot::new(t.join("site"));
+    fs::create_dir_all(rr.root()).unwrap();
+    let opts = websnap_core::StoreOptions { durable: false, ..Default::default() };
+    let mut ids = Vec::new();
+    {
+        let store = rr.open_store(websnap_core::store::Access::Shared, opts.clone()).unwrap();
+        for v in 1..=4 {
+            sample_app(&t.join(&format!("v{v}")), v);
+            let id =
+                create_snapshot(&store, &t.join(&format!("v{v}")), &PackOptions::default()).unwrap().0.snapshot_id();
+            // v3 arrives but is never activated (a hook quarantined it, say).
+            if v != 3 {
+                rr.activate(&store, &id, false).unwrap();
+            }
+            ids.push(id);
+        }
+    }
+    {
+        let store = rr.open_store(websnap_core::store::Access::Exclusive, opts.clone()).unwrap();
+        store.gc(GcOptions { dry_run: false, keep_last: Some(2) }).unwrap();
+        assert!(!store.has_snapshot(&ids[2]), "the never-activated release goes first");
+    }
+    let store = rr.open_store(websnap_core::store::Access::Shared, opts).unwrap();
+    let previous = rr.previous(&store).unwrap().unwrap();
+    assert_eq!(previous, ids[1]);
+    rr.activate(&store, &previous, false).unwrap();
+    assert_eq!(rr.current().unwrap(), Some(ids[1]));
+}
