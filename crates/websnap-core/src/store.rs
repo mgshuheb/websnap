@@ -10,7 +10,7 @@
 //! refs/<name>                named references ("b3:<hex>\n")
 //! pins/<64 hex>              pinned snapshots (empty files)
 //! transfers/<64 hex>         manifests of incomplete transfers
-//! leases/<64 hex>            manifests protected until a time (unix
+//! leases/<64 hex>.<holder>   manifests protected until a time (unix
 //!                            seconds), for content being served to peers
 //! history.jsonl              append-only snapshot history
 //! tmp/                       staging area for atomic publication
@@ -646,36 +646,59 @@ impl Store {
     }
 
     /// Protects the content of `manifest` from garbage collection for
-    /// `ttl`, replacing any earlier lease on it. Leases expire on their own,
-    /// so a holder that stops renewing (or dies) cannot keep content alive.
-    pub fn lease(&self, manifest: &ObjectId, ttl: std::time::Duration) -> Result<()> {
+    /// `ttl` on behalf of `holder`, replacing that holder's earlier lease on
+    /// it. Content stays protected while any holder's lease runs. Leases
+    /// expire on their own, so a holder that stops renewing (or dies)
+    /// cannot keep content alive. `holder` is lowercase letters, digits and
+    /// `-`, at most 64 of them.
+    pub fn lease(&self, manifest: &ObjectId, holder: &str, ttl: std::time::Duration) -> Result<()> {
         let until = now_secs().saturating_add(ttl.as_secs().max(1));
-        self.publish_replace(&self.root.join("leases").join(manifest.to_hex()), until.to_string().as_bytes())
+        self.publish_replace(&self.lease_path(manifest, holder)?, until.to_string().as_bytes())
     }
 
-    /// Ends a lease early.
-    pub fn release_lease(&self, manifest: &ObjectId) -> Result<()> {
-        let path = self.root.join("leases").join(manifest.to_hex());
+    /// Ends `holder`'s lease early; other holders' leases stay.
+    pub fn release_lease(&self, manifest: &ObjectId, holder: &str) -> Result<()> {
+        let path = self.lease_path(manifest, holder)?;
         match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::io("remove", &path)(e)),
             _ => Ok(()),
         }
     }
 
-    /// Manifests under an unexpired lease. Expired and unreadable leases
-    /// are removed.
+    fn lease_path(&self, manifest: &ObjectId, holder: &str) -> Result<PathBuf> {
+        let valid = !holder.is_empty()
+            && holder.len() <= 64
+            && holder.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !valid {
+            return Err(Error::InvalidArgument(format!("invalid lease holder {holder:?}")));
+        }
+        Ok(self.root.join("leases").join(format!("{}.{holder}", manifest.to_hex())))
+    }
+
+    /// Manifests under an unexpired lease of any holder. Expired and
+    /// unreadable leases are removed.
     fn live_leases(&self, dry_run: bool) -> Result<HashSet<ObjectId>> {
         let dir = self.root.join("leases");
         let now = now_secs();
         let mut live = HashSet::new();
-        for id in list_hex_dir(&dir)? {
-            let until = fs::read_to_string(dir.join(id.to_hex())).ok().and_then(|s| s.trim().parse::<u64>().ok());
+        for e in fs::read_dir(&dir).map_err(Error::io("read directory", &dir))? {
+            let e = e.map_err(Error::io("read directory", &dir))?;
+            let name = e.file_name();
+            let Some(id) = name.to_str().and_then(|n| ObjectId::from_hex(n.split('.').next().unwrap_or(n))) else {
+                continue;
+            };
+            let until = fs::read_to_string(e.path()).ok().and_then(|s| s.trim().parse::<u64>().ok());
             match until {
                 Some(t) if t > now => {
                     live.insert(id);
                 }
                 _ if dry_run => {}
-                _ => self.release_lease(&id)?,
+                _ => match fs::remove_file(e.path()) {
+                    Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                        return Err(Error::io("remove", &e.path())(err));
+                    }
+                    _ => {}
+                },
             }
         }
         Ok(live)

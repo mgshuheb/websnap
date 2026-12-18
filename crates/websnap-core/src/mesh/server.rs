@@ -25,7 +25,7 @@ const IDLE: Duration = Duration::from_secs(5);
 /// A request in progress may stall this long.
 const STALL: Duration = Duration::from_secs(30);
 /// Leases on served content: renewed every LEASE_RENEW for LEASE_TTL.
-const LEASE_TTL: Duration = Duration::from_secs(600);
+pub(crate) const LEASE_TTL: Duration = Duration::from_secs(600);
 const LEASE_RENEW: Duration = Duration::from_secs(60);
 /// How long the list of admitted snapshots is cached.
 const SCOPE_TTL: Duration = Duration::from_millis(500);
@@ -249,6 +249,13 @@ pub fn serve(
             .map(|r| Pace { rate: r as f64, next: Mutex::new(Instant::now()) }),
         control,
     };
+    // This server's own leases: another server on the same store keeps its
+    // own, and neither ends the other's.
+    let holder = {
+        let mut b = [0u8; 8];
+        getrandom::fill(&mut b).map_err(|e| Error::Unsupported(format!("operating system RNG: {e}")))?;
+        format!("mesh-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+    };
     let mut leased: HashSet<ObjectId> = HashSet::new();
     let mut renewed: Option<Instant> = None;
     let result = std::thread::scope(|s| {
@@ -258,7 +265,7 @@ pub fn serve(
             }
             if renewed.is_none_or(|t| t.elapsed() >= LEASE_RENEW) {
                 renewed = Some(Instant::now());
-                renew_leases(&ctx, &mut leased);
+                renew_leases(&ctx, &holder, &mut leased);
             }
             match listener.accept() {
                 Ok((conn, _)) => {
@@ -282,7 +289,7 @@ pub fn serve(
     });
     if let Ok(store) = open() {
         for m in &leased {
-            let _ = store.release_lease(m);
+            let _ = store.release_lease(m, &holder);
         }
     }
     result
@@ -291,14 +298,14 @@ pub fn serve(
 /// Leases the content of the admitted snapshots, so garbage collection on
 /// this node does not remove what peers are fetching, and drops leases on
 /// snapshots no longer admitted.
-fn renew_leases(ctx: &Ctx, leased: &mut HashSet<ObjectId>) {
+fn renew_leases(ctx: &Ctx, holder: &str, leased: &mut HashSet<ObjectId>) {
     let Ok(store) = (ctx.open)() else { return };
     let now: HashSet<ObjectId> = ctx.scope.current(&store, None, false).values().map(|a| a.manifest).collect();
     for m in &now {
-        let _ = store.lease(m, LEASE_TTL);
+        let _ = store.lease(m, holder, LEASE_TTL);
     }
     for m in leased.difference(&now) {
-        let _ = store.release_lease(m);
+        let _ = store.release_lease(m, holder);
     }
     *leased = now;
 }

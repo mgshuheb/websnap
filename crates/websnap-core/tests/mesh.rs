@@ -747,6 +747,8 @@ fn a_paced_answer_keeps_flowing_and_stops_with_the_server() {
     let m = &f.manifest;
     let a_root = f.t.join("publisher");
     mesh::admit(&Store::open(&a_root).unwrap(), GROUP, &websnap_core::Descriptor::for_manifest(m)).unwrap();
+    // Admission leases the content until a server renews it.
+    assert!(a_root.join("leases").join(format!("{}.admitted", m.id().to_hex())).exists());
     let opts = ServeOptions { max_upload_rate: Some(4 << 10), ..ServeOptions::new(GROUP, "node-a") };
     let server =
         start_with(TcpListener::bind("127.0.0.1:0").unwrap(), &a_root, f.ca.creds(f.t.path(), "node-a"), opts);

@@ -95,6 +95,8 @@ pub fn admit(store: &Store, group: &str, desc: &Descriptor) -> Result<()> {
     std::fs::write(&tmp, d.to_json()).map_err(Error::io("write", &tmp))?;
     let path = dir.join(&name);
     std::fs::rename(&tmp, &path).map_err(Error::io("rename", &path))?;
+    // Covers the time until a server on this store renews its own leases.
+    store.lease(&d.manifest, "admitted", server::LEASE_TTL)?;
     let mut all = admitted(store.root(), group)?;
     all.retain(|(id, _)| *id != d.snapshot);
     for (_, p) in all.into_iter().skip(KEEP_ADMITTED.saturating_sub(1)) {
