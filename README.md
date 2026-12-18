@@ -359,7 +359,8 @@ Each blob is its own object, so both directions move only what is missing:
 ```sh
 # S3 and S3-compatible stores read the standard AWS_* variables;
 # R2 and MinIO also set AWS_ENDPOINT_URL. GCS takes HMAC keys in the same
-# variables, or an OAuth access token in GOOGLE_OAUTH_ACCESS_TOKEN.
+# variables, or an OAuth access token in GOOGLE_OAUTH_ACCESS_TOKEN, and
+# always uses storage.googleapis.com (WEBSNAP_GCS_ENDPOINT for an emulator).
 websnap push production s3://releases/shop
 GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" websnap push production gs://releases/shop
 AZURE_STORAGE_SAS_TOKEN=... websnap push production azure://account/releases/shop

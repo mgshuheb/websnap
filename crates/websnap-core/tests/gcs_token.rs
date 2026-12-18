@@ -67,7 +67,7 @@ fn gcs_access_token_is_sent_as_a_bearer_token() {
         std::env::remove_var("AWS_ACCESS_KEY_ID");
         std::env::remove_var("AWS_SECRET_ACCESS_KEY");
         std::env::remove_var("AWS_SESSION_TOKEN");
-        std::env::set_var("AWS_ENDPOINT_URL", &endpoint);
+        std::env::set_var("WEBSNAP_GCS_ENDPOINT", &endpoint);
         std::env::set_var("GOOGLE_OAUTH_ACCESS_TOKEN", "ya29.test-token");
     }
     let insecure = HttpOptions { allow_insecure: true, authorization: None };
@@ -104,8 +104,15 @@ fn gcs_access_token_is_sent_as_a_bearer_token() {
     unsafe {
         std::env::remove_var("AWS_ACCESS_KEY_ID");
         std::env::remove_var("AWS_SECRET_ACCESS_KEY");
+        std::env::set_var("AWS_ENDPOINT_URL", &endpoint);
     }
     let s3 = bucket::open("s3://bkt/app", &insecure).unwrap();
+    assert_eq!(s3.describe(), "s3://bkt/app");
+    // Nor does gs:// follow the AWS endpoint variables, which can name
+    // another service: it stays on Google's endpoint, and is told apart.
+    unsafe { std::env::remove_var("WEBSNAP_GCS_ENDPOINT") };
+    let gs = bucket::open("gs://bkt/app", &HttpOptions::default()).unwrap();
+    assert_eq!(gs.describe(), "gs://bkt/app");
     s3.get("refs/main.snap.json", 1 << 20).unwrap();
     let log = log.lock().unwrap();
     assert_eq!(log.last().unwrap(), "GET /bkt/app/refs/main.snap.json ");

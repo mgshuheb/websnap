@@ -96,7 +96,8 @@ peer as untrusted input. In particular:
 - **Object storage.** Bucket credentials come only from the environment
   (`AWS_*`, `GOOGLE_OAUTH_ACCESS_TOKEN`, `AZURE_STORAGE_SAS_TOKEN`); a
   Google access token is sent as a bearer token only for `gs://` locations,
-  only when no HMAC keys are set, and over `https://` unless `--allow-http`
+  only to Google's endpoint (or `WEBSNAP_GCS_ENDPOINT`, never the AWS
+  endpoint variables), only when no HMAC keys are set, and over `https://` unless `--allow-http`
   is given; S3 requests are presigned for 15
   minutes and neither credentials nor signed URLs appear in output. Endpoints
   must use `https://` unless `--allow-http` is given. Everything read from a

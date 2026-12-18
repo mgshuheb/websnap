@@ -105,7 +105,7 @@ pub fn open(location: &str, http: &HttpOptions) -> Result<Box<dyn Bucket>> {
     if let Some(rest) = location.strip_prefix("s3://") {
         Ok(Box::new(S3Bucket::new(rest, None, http)?))
     } else if let Some(rest) = location.strip_prefix("gs://") {
-        let mut b = S3Bucket::new(rest, Some("https://storage.googleapis.com"), http)?;
+        let mut b = S3Bucket::gcs(rest, http)?;
         // HMAC keys sign requests; without them, an OAuth access token (for
         // example from `gcloud auth print-access-token`) is sent as a bearer
         // token, which require_https has already limited to https endpoints
@@ -760,7 +760,6 @@ impl S3Bucket {
     /// `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; without them requests
     /// are unsigned (public buckets).
     pub fn new(rest: &str, default_endpoint: Option<&str>, http: &HttpOptions) -> Result<S3Bucket> {
-        let (name, prefix) = split_location(rest)?;
         let custom = env("AWS_ENDPOINT_URL_S3").or_else(|| env("AWS_ENDPOINT_URL"));
         let region = env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION")).unwrap_or_else(|| {
             if custom.is_some() || default_endpoint.is_some() { "auto" } else { "us-east-1" }.into()
@@ -769,10 +768,24 @@ impl S3Bucket {
         let endpoint = custom
             .or_else(|| default_endpoint.map(String::from))
             .unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
-        require_https(&endpoint, http)?;
+        S3Bucket::at(rest, &endpoint, region, aws, "s3", http)
+    }
+
+    /// Google Cloud Storage through its S3-compatible API, at
+    /// `storage.googleapis.com` or `WEBSNAP_GCS_ENDPOINT` (for an emulator).
+    /// The AWS endpoint variables do not apply: they may name another
+    /// service, which must not receive Google credentials.
+    pub fn gcs(rest: &str, http: &HttpOptions) -> Result<S3Bucket> {
+        let endpoint = env("WEBSNAP_GCS_ENDPOINT").unwrap_or_else(|| "https://storage.googleapis.com".into());
+        S3Bucket::at(rest, &endpoint, "auto".into(), false, "gs", http)
+    }
+
+    fn at(rest: &str, endpoint: &str, region: String, aws: bool, scheme: &str, http: &HttpOptions) -> Result<S3Bucket> {
+        let (name, prefix) = split_location(rest)?;
+        require_https(endpoint, http)?;
         let url: url::Url = endpoint
             .parse()
-            .map_err(|e| Error::InvalidArgument(format!("object storage endpoint {}: {e}", redact(&endpoint))))?;
+            .map_err(|e| Error::InvalidArgument(format!("object storage endpoint {}: {e}", redact(endpoint))))?;
         // Virtual-hosted addressing on AWS (required for new buckets there),
         // path-style elsewhere, which every compatible store accepts.
         let style = if aws && !name.contains('.') { rusty_s3::UrlStyle::VirtualHost } else { rusty_s3::UrlStyle::Path };
@@ -785,7 +798,8 @@ impl S3Bucket {
             }),
             _ => None,
         };
-        let display = if prefix.is_empty() { format!("s3://{name}") } else { format!("s3://{name}/{prefix}") };
+        let display =
+            if prefix.is_empty() { format!("{scheme}://{name}") } else { format!("{scheme}://{name}/{prefix}") };
         Ok(S3Bucket { agent: crate::http::agent(http), bucket, credentials, bearer: None, prefix, display })
     }
 }
