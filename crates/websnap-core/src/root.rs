@@ -256,10 +256,10 @@ pub(crate) fn follow(
     use std::collections::BTreeMap;
     pinned.verify_self()?;
     let path = state_dir.join("roots.json");
-    let mut all: BTreeMap<String, Followed> = crate::release::read_json(&path)?;
     let source = bucket.describe();
     let anchor = pinned.digest()?;
-    let start = match all.get(&source) {
+    let known: BTreeMap<String, Followed> = crate::release::read_json(&path)?;
+    let start = match known.get(&source) {
         Some(f) if f.anchor == anchor && f.root.version >= pinned.version => {
             f.root.verify_self()?;
             f.root.clone()
@@ -273,10 +273,16 @@ pub(crate) fn follow(
         cur.verify_successor(&next)?;
         cur = next;
     }
-    if cur != start || !all.contains_key(&source) {
-        all.insert(source, Followed { anchor, root: cur.clone() });
-        crate::release::write_atomic(&path, &serde_json::to_vec_pretty(&all).expect("state serializes"))?;
-    }
+    // Recorded under the state lock, never over a newer root another
+    // process recorded meanwhile.
+    crate::release::update_json(&path, |all: &mut BTreeMap<String, Followed>| {
+        let newer = all.get(&source).is_some_and(|f| f.anchor == anchor && f.root.version >= cur.version);
+        if newer {
+            return Ok((false, ()));
+        }
+        all.insert(source.clone(), Followed { anchor, root: cur.clone() });
+        Ok((true, ()))
+    })?;
     cur.check_expiry(now)?;
     Ok(cur)
 }

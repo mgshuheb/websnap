@@ -263,6 +263,33 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -
     }
 }
 
+/// Reads, changes and writes back a state file while holding an exclusive
+/// lock on `<file>.lock`, so processes sharing a state directory do not lose
+/// each other's updates. `change` returns whether anything changed.
+pub(crate) fn update_json<T, R>(path: &Path, change: impl FnOnce(&mut T) -> Result<(bool, R)>) -> Result<R>
+where
+    T: serde::de::DeserializeOwned + serde::Serialize + Default,
+{
+    let dir = path.parent().expect("state files have a directory");
+    std::fs::create_dir_all(dir).map_err(Error::io("create directory", dir))?;
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock_path = PathBuf::from(lock_path);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(Error::io("open", &lock_path))?;
+    lock.lock().map_err(Error::io("lock", &lock_path))?;
+    let mut all: T = read_json(path)?;
+    let (changed, out) = change(&mut all)?;
+    if changed {
+        write_atomic(path, &serde_json::to_vec_pretty(&all).expect("state serializes"))?;
+    }
+    Ok(out)
+}
+
 /// The highest trusted release accepted per channel.
 pub(crate) struct ReleaseState {
     path: PathBuf,
@@ -284,12 +311,13 @@ impl Published {
     }
 
     pub(crate) fn record(&self, key: &str, sequence: u64) -> Result<()> {
-        let mut all: BTreeMap<String, u64> = read_json(&self.path)?;
-        if all.get(key).is_some_and(|&s| s >= sequence) {
-            return Ok(());
-        }
-        all.insert(key.to_string(), sequence);
-        write_atomic(&self.path, &serde_json::to_vec_pretty(&all).expect("state serializes"))
+        update_json(&self.path, |all: &mut BTreeMap<String, u64>| {
+            if all.get(key).is_some_and(|&s| s >= sequence) {
+                return Ok((false, ()));
+            }
+            all.insert(key.to_string(), sequence);
+            Ok((true, ()))
+        })
     }
 }
 
@@ -314,14 +342,17 @@ impl ReleaseState {
     /// Records an admitted release, keeping the highest sequence.
     pub(crate) fn record(&self, a: Option<Admitted>) -> Result<()> {
         let Some(a) = a else { return Ok(()) };
-        let mut all = self.load()?;
-        match all.get(&a.key) {
-            Some(prev) if prev.sequence > a.accepted.sequence => return Ok(()),
-            Some(prev) if prev.sequence == a.accepted.sequence && prev.snapshot == a.accepted.snapshot => return Ok(()),
-            _ => {}
-        }
-        all.insert(a.key, a.accepted);
-        write_atomic(&self.path, &serde_json::to_vec_pretty(&all).expect("state serializes"))
+        update_json(&self.path, |all: &mut BTreeMap<String, Accepted>| {
+            match all.get(&a.key) {
+                Some(prev) if prev.sequence > a.accepted.sequence => return Ok((false, ())),
+                Some(prev) if prev.sequence == a.accepted.sequence && prev.snapshot == a.accepted.snapshot => {
+                    return Ok((false, ()));
+                }
+                _ => {}
+            }
+            all.insert(a.key, a.accepted);
+            Ok((true, ()))
+        })
     }
 
     /// Admits a descriptor read from `descriptor_key` of the source
@@ -555,6 +586,27 @@ mod tests {
             state.admit(&policy, "s3://b", key, &desc(a, Some(r3)), t).unwrap_err().kind(),
             crate::ErrorKind::Unsupported
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_updates_to_one_state_file_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("websnap-state-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("published.json");
+        std::thread::scope(|s| {
+            for i in 0..16 {
+                let p = Published { path: path.clone() };
+                s.spawn(move || {
+                    for seq in 1..=10 {
+                        p.record(&format!("channel-{i}"), seq).unwrap();
+                    }
+                });
+            }
+        });
+        let all: BTreeMap<String, u64> = read_json(&path).unwrap();
+        assert_eq!(all.len(), 16, "{all:?}");
+        assert!(all.values().all(|&s| s == 10), "{all:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
