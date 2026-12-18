@@ -38,7 +38,7 @@
     <div class="head">
       <span class="label">Compatibility</span>
       <h2 class="h1">Everything WebSnap works with, and how we know.</h2>
-      <p class="lede">Supported means tested on every change in CI. Experimental means implemented and tested only against stand-ins or fixtures. Versions are the ones CI tests with; others in the stated range are expected to work.</p>
+      <p class="lede">Supported means tested on every change in CI, against the real software or, for a hosted service, a widely used emulator of its API. Experimental means implemented but tested only against our own stand-ins or fixtures, or not exercised at all. Versions are the ones CI tests with; others in the stated range are expected to work.</p>
     </div>
     <h3 class="h2" style="margin-top:40px">Platforms</h3>
     <div class="scroll"><table class="stack compat">
@@ -55,7 +55,7 @@
       <colgroup><col style="width:30%"><col style="width:24%"><col style="width:13%"><col></colgroup>
       <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
       <tbody>
-        <tr><td data-l="Target"><code>websnap</code> CLI</td><td data-l="Use">One static binary</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">CLI acceptance scenarios on every platform</td></tr>
+        <tr><td data-l="Target"><code>websnap</code> CLI</td><td data-l="Use">One static binary</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">CLI acceptance scenarios on Linux and macOS; a CLI smoke test on Windows</td></tr>
         <tr><td data-l="Target">Rust: <code>websnap-core</code></td><td data-l="Use">Rust 1.89+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Unit, integration and seeded fault-injection simulation tests</td></tr>
         <tr><td data-l="Target">Node.js: <code>@websnap/core</code></td><td data-l="Use">Node.js 18+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">SDK suite on every platform; install test from the packed tarball</td></tr>
         <tr><td data-l="Target">Python: <code>websnap</code></td><td data-l="Use">Python 3.9+</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">pytest, mypy and ruff on Linux, macOS and Windows, and on 3.9</td></tr>
@@ -94,7 +94,8 @@
       <thead><tr><th>Target</th><th>Versions and use</th><th>Status</th><th>How it is tested</th></tr></thead>
       <tbody>
         <tr><td data-l="Target">Servers over SSH, local release roots</td><td data-l="Use">Any host with the <code>websnap</code> binary</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Acceptance scenarios; signed pushes between containers</td></tr>
-        <tr><td data-l="Target">Amazon S3, Cloudflare R2, MinIO and other S3-compatible stores</td><td data-l="Use"><code>s3://</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against moto's S3 server, not the hosted services</td></tr>
+        <tr><td data-l="Target">Amazon S3</td><td data-l="Use"><code>s3://</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against moto's S3 server, not the hosted service</td></tr>
+        <tr><td data-l="Target">Cloudflare R2, MinIO and other S3-compatible stores</td><td data-l="Use"><code>s3://</code> with <code>AWS_ENDPOINT_URL</code></td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Same S3 API and code as Amazon S3; not run against them</td></tr>
         <tr><td data-l="Target">Azure Blob Storage</td><td data-l="Use"><code>azure://</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against Azurite, not Azure</td></tr>
         <tr><td data-l="Target">Any HTTPS server, read-only</td><td data-l="Use"><code>https://…/refs/NAME.snap.json</code></td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against a local web server</td></tr>
         <tr><td data-l="Target">Portable files</td><td data-l="Use"><code>.snap</code>, <code>.snap.delta</code>, <code>file://</code> buckets</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Integration tests, including incremental bundles against several bases</td></tr>

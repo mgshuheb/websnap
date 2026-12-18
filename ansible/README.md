@@ -14,6 +14,10 @@ lacks, verifies it and switches to it with an atomic rename.
 
 Requires ansible-core 2.16 or later, and websnap on the hosts that run the modules.
 
+> **No release has been published yet.** The `install` role downloads a GitHub
+> release, so until the first one it works only with a binary you provide
+> (built with `cargo install --git https://github.com/mgshuheb/websnap websnap-cli`).
+
 ## Install
 
 ```sh

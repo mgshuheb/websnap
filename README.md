@@ -125,7 +125,7 @@ websnap restore <snapshot> --output ./app
 | Retention | references, pins, history, garbage collection, rollback |
 | Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch, shared paths that outlive releases |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, Ruby gem, all with cancellation and progress |
-| Distribution | Release roots over SSH or locally, fleets through an authenticated peer mesh (experimental), S3/R2/GCS/MinIO/Azure buckets, local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments, signed update channels for desktop apps |
+| Distribution | Release roots over SSH or locally, fleets through an authenticated peer mesh (experimental), S3 and Azure buckets (R2, MinIO, GCS and OCI registries experimental), local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments (experimental), signed update channels for desktop apps |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, a Rails preset and Capistrano plugin, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
 
 ## Examples
@@ -380,6 +380,12 @@ websnap pull https://cdn.example.com/shop/refs/production.snap.json --trusted-ke
 websnap restore production --output /srv/shop
 ```
 
+S3 and Azure are tested in CI against the moto and Azurite emulators, not
+the hosted services. R2, MinIO and other S3-compatible stores use the same
+code but are not tested, and Google Cloud Storage and OCI registries are
+experimental: tested only against stand-ins and the open-source
+`registry:2`.
+
 `websnap sync` keeps a release root at whatever a bucket reference names: it
 fetches only missing objects, activates the snapshot atomically and removes
 content that no kept release needs. With `--every`, it keeps following the
@@ -562,7 +568,7 @@ measured across a real multi-machine network; see
 [benchmarks/README.md](benchmarks/README.md#fleet-deploys) for the dry run
 and a simulation of larger fleets.
 
-### Netlify, Vercel and Cloudflare Pages
+### Netlify, Vercel and Cloudflare Pages (experimental)
 
 `push` also publishes to static hosting platforms. WebSnap computes each
 platform's own content digests from the verified snapshot, asks which files
@@ -620,7 +626,8 @@ instead. See the [chart's README](charts/websnap/README.md).
 ### Ansible
 
 The collection in [`ansible`](ansible) installs websnap from a
-checksum-verified release and deploys with it. `websnap_sync` brings hosts to
+checksum-verified release (or a binary you provide, until the first release
+is published) and deploys with it. `websnap_sync` brings hosts to
 a bucket reference, `websnap_push` sends releases over SSH from the control
 node, and `websnap_rollback` switches back instantly. All three are
 idempotent and support check mode where it makes sense; the `follow` role

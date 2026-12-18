@@ -414,7 +414,7 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</
     <div class="head">
       <span class="label">Where it runs</span>
       <h2 class="h1">Supported, experimental, planned.</h2>
-      <p class="lede">Supported means tested on every change in CI. Experimental means implemented and tested only against stand-ins. Planned means not implemented.</p>
+      <p class="lede">Supported means tested on every change in CI, against the real software or, for a hosted service, a widely used emulator of its API. Experimental means implemented but tested only against our own stand-ins or fixtures, or not exercised at all. Planned means not implemented.</p>
     </div>
     <div class="scroll">
       <table class="stack">
@@ -423,7 +423,8 @@ console.log(`${result.payloadBytes} bytes sent, ${result.reusedBytes} reused`)</
           <tr><td data-l="Target">Linux x86_64 and arm64, macOS Intel and Apple silicon</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite and the CLI acceptance scenarios on each platform</td></tr>
           <tr><td data-l="Target">Windows x86_64</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Full test suite; release roots switch a pointer file instead of a link</td></tr>
           <tr><td data-l="Target">Servers over SSH, local release roots</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Acceptance scenarios; signed pushes between containers</td></tr>
-          <tr><td data-l="Target">S3, Cloudflare R2, MinIO, Azure Blob Storage, any HTTPS server</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against the moto and Azurite emulators and a local web server, not the hosted services</td></tr>
+          <tr><td data-l="Target">Amazon S3, Azure Blob Storage, any HTTPS server</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against the moto and Azurite emulators and a local web server, not the hosted services</td></tr>
+          <tr><td data-l="Target">Cloudflare R2, MinIO and other S3-compatible stores</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Same S3 API and code as Amazon S3; not run against them</td></tr>
           <tr><td data-l="Target">Kubernetes (Helm), Ansible, container image, GitHub Action</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">A kind cluster, systemd hosts and an example app in CI</td></tr>
           <tr><td data-l="Target">Node.js, Python, Go and Ruby SDKs; Vite, webpack, Rspack, Next.js, prebuilt Node.js apps</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">SDK suites on Linux, macOS and Windows; Vite and Next.js apps built and served in Chromium; an example API started and checked</td></tr>
           <tr><td data-l="Target">GitLab CI, Bitbucket Pipelines, CircleCI, Jenkins, Azure Pipelines, Buildkite</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">The image and its <code>websnap-ci</code> helper in CI; the recipes are not run on those systems</td></tr>

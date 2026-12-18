@@ -15,6 +15,10 @@ system, copy the recipe, and replace the host, path and build commands.
 | Buildkite | [`buildkite/pipeline.yml`](buildkite/pipeline.yml) |
 | Anything else | run `websnap-ci` in the image, or install websnap and run [`websnap-ci`](websnap-ci) directly |
 
+> **No release has been published yet.** The recipes pin
+> `ghcr.io/mgshuheb/websnap:0.1.0`, which exists from the first release; until
+> then, build the image from this repository's `Dockerfile` and use that tag.
+
 ## The image
 
 `ghcr.io/mgshuheb/websnap:<version>` (linux/amd64 and linux/arm64) contains
