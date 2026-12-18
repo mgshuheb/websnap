@@ -268,7 +268,7 @@ pub fn verify(snapshot: &str, o: &Options) -> Result<Value> {
         store.get_blob(&blob)?;
         checked += 1;
     }
-    let auth = o.trust()?.enforce(&d.snapshot, &d.signatures)?;
+    let auth = o.trust()?.enforce_descriptor(&d)?;
     Ok(json!({"snapshot": d.snapshot, "objects_checked": checked, "integrity": "passed", "authenticity": auth}))
 }
 
@@ -277,7 +277,7 @@ pub fn restore(snapshot: &str, output: &str, o: &Options) -> Result<Value> {
     let store = o.store(Access::Shared)?;
     let id = store.resolve(snapshot)?;
     let d = store.get_descriptor(&id)?;
-    let auth = o.trust()?.enforce(&d.snapshot, &d.signatures)?;
+    let auth = o.trust()?.enforce_descriptor(&d)?;
     let m = store.get_manifest(&d.manifest)?;
     let opts = RestoreOptions { replace: o.bool("replace", false)?, reuse: None };
     let r = websnap_core::restore(&store, &m, Path::new(output), &opts)?;
@@ -312,7 +312,7 @@ pub fn import_bundle(file: &str, o: &Options) -> Result<Value> {
     let store = o.store(Access::Shared)?;
     let reader = bundle::BundleReader::open(Path::new(file), store.limits())?;
     let d = &reader.index.descriptor;
-    o.trust()?.enforce(&d.snapshot, &d.signatures)?;
+    o.trust()?.enforce_detached(d)?;
     Ok(to_value(&reader.import(&store)?))
 }
 

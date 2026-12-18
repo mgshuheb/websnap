@@ -53,7 +53,11 @@ peer as untrusted input. In particular:
   reset it. A receiver with no record of a channel accepts the first
   trusted statement it sees; `--max-age` bounds how old that statement may
   be. Publishers keep the last sequence they wrote, so a stale read of the
-  reference cannot make them reuse a number.
+  reference cannot make them reuse a number. A bundle carries its
+  statement too and gets the same checks except the sequence one: it has
+  no bucket and channel record to compare against, so `--max-age` is what
+  bounds how old a bundle can be, and a pinned root is not followed past
+  the version on disk but must not have expired.
 - **Thresholds and key rotation.** Receivers can require a threshold of
   distinct trusted keys on each release (`--threshold`), so one stolen key
   cannot publish. A pinned trust root (`--trust-root`) names the release

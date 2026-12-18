@@ -176,7 +176,7 @@ pub fn pull_http(
             return Err(Error::InvalidArgument(format!("bundle contains {}, not {s}", desc.snapshot)));
         }
     }
-    policy.enforce_descriptor(&desc)?;
+    policy.enforce_detached(&desc)?;
     let rep = reader.import(store)?;
     Ok(SyncReport {
         snapshot: desc.snapshot,

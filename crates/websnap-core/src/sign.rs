@@ -315,8 +315,65 @@ impl TrustPolicy {
         Ok(auth)
     }
 
+    /// Like [`Self::enforce_descriptor`], for a descriptor that arrived
+    /// without a bucket to follow root rotations or keep receiver state in,
+    /// such as one inside a bundle. The pinned root must not have expired,
+    /// and a release statement that the policy requires, or that trusted
+    /// keys signed, must be well formed, unexpired, within `max_age` and
+    /// meant for this receiver. With no record of the channel, a rollback
+    /// to an older release cannot be refused here.
+    pub fn enforce_detached(&self, d: &crate::Descriptor) -> Result<Authenticity> {
+        let now = crate::release::now();
+        if let Some(root) = &self.root {
+            root.check_expiry(now)?;
+            return self.under_root(root)?.enforce_detached(d);
+        }
+        let auth = self.enforce_descriptor(d)?;
+        let Some(r) = &d.release else {
+            if self.require_release {
+                return Err(Error::Signature("the snapshot has no release statement".into()));
+            }
+            return Ok(auth);
+        };
+        let (ra, n) = r.tally(&d.snapshot, &self.trusted, self.threshold())?;
+        if !matches!(ra, Authenticity::Trusted { .. }) {
+            if self.require_release {
+                return Err(shortfall("release statement", n, self.threshold(), &ra));
+            }
+            return Ok(auth);
+        }
+        r.validate()?;
+        if let Some(e) = r.expires
+            && now >= e
+        {
+            return Err(Error::Signature(format!(
+                "release {} of channel {} expired {} s ago; the publisher has to publish it again",
+                r.sequence,
+                r.channel,
+                now - e
+            )));
+        }
+        if let Some(age) = self.max_age
+            && now > r.issued.saturating_add(age)
+        {
+            return Err(Error::Signature(format!(
+                "release {} of channel {} was issued {} s ago, longer than the {age} s allowed; \
+                 the publisher has to publish it again",
+                r.sequence,
+                r.channel,
+                now - r.issued
+            )));
+        }
+        r.check_compatible()?;
+        Ok(auth)
+    }
+
     /// Checks a snapshot's signatures and fails if the policy is not met.
+    /// With a pinned root, its release role decides.
     pub fn enforce(&self, snapshot: &ObjectId, sigs: &[Signature]) -> Result<Authenticity> {
+        if let Some(root) = &self.root {
+            return self.under_root(root)?.enforce(snapshot, sigs);
+        }
         let t = self.threshold();
         let (auth, n) = tally(&message(snapshot), sigs, &self.trusted, t)?;
         if self.required() && !matches!(auth, Authenticity::Trusted { .. }) {

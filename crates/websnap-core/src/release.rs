@@ -457,6 +457,54 @@ mod tests {
     }
 
     #[test]
+    fn detached_descriptors_get_the_release_checks_a_bucket_would() {
+        use crate::root::{Role, Root};
+        let k: std::sync::Arc<SecretKey> = SecretKey::generate().unwrap().into();
+        let a = ObjectId::blob(b"a");
+        let opts = ReleaseOptions { keys: vec![k.clone()], ..Default::default() };
+        let good = desc(a, Some(statement(&a, "stable", None, &opts).unwrap()));
+        let keyed = TrustPolicy { trusted: vec![k.public()], require_release: true, ..Default::default() };
+        assert!(keyed.enforce_detached(&good).is_ok());
+
+        // Required but absent, or signed by someone else.
+        let mut unsigned = desc(a, None);
+        unsigned.signatures.push(k.sign(&a));
+        assert!(keyed.enforce_detached(&unsigned).unwrap_err().to_string().contains("no release statement"));
+        assert!(keyed.enforce_descriptor(&unsigned).is_ok(), "the bucket path checks this in admit");
+
+        // Expired, or older than max_age: re-signed so only the dates differ.
+        let mut stale = good.release.clone().unwrap();
+        stale.issued -= 7200;
+        stale.expires = Some(stale.issued + 60);
+        stale.signatures.clear();
+        stale.sign(&a, &k);
+        let stale = desc(a, Some(stale));
+        assert!(keyed.enforce_detached(&stale).unwrap_err().to_string().contains("expired"));
+        let mut old = good.release.clone().unwrap();
+        old.issued -= 7200;
+        old.signatures.clear();
+        old.sign(&a, &k);
+        let old = desc(a, Some(old));
+        let fresh = TrustPolicy { max_age: Some(3600), ..keyed.clone() };
+        assert!(fresh.enforce_detached(&old).unwrap_err().to_string().contains("longer than"));
+        assert!(keyed.enforce_detached(&old).is_ok());
+
+        // A pinned root: its release role decides, for detached checks and
+        // plain snapshot signatures alike, and it must not have expired.
+        let rk = SecretKey::generate().unwrap();
+        let mut root = Root::new(1, None, Role::new(&[rk.public()], 1), Role::new(&[k.public()], 1));
+        root.sign(&rk).unwrap();
+        let rooted = TrustPolicy { root: Some(root.clone().into()), ..Default::default() };
+        assert!(rooted.enforce_detached(&good).is_ok());
+        assert!(rooted.enforce(&a, &[k.sign(&a)]).is_ok());
+        assert!(rooted.enforce(&a, &[rk.sign(&a)]).is_err());
+        let mut expired = Root::new(1, Some(10), Role::new(&[rk.public()], 1), Role::new(&[k.public()], 1));
+        expired.sign(&rk).unwrap();
+        let rooted = TrustPolicy { root: Some(expired.into()), ..Default::default() };
+        assert!(rooted.enforce_detached(&good).unwrap_err().to_string().contains("expired"));
+    }
+
+    #[test]
     fn admission_refuses_rollback_freeze_and_substitution() {
         let dir = std::env::temp_dir().join(format!("websnap-release-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
