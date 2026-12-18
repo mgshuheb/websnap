@@ -93,6 +93,17 @@ def test_bundles(tmp_path, store):
     websnap.import_bundle(tmp_path / "a.snap", store=other)
     assert websnap.import_bundle(tmp_path / "b.snap.delta", store=other)["snapshot"] == b["snapshot"]
     websnap.verify(b["snapshot"], store=other)
+    assert full["manifest_bytes"] > 0 and not full["manifest_delta"]
+
+    # The release checks a bucket applies are available for bundles too: a
+    # signed bundle without a release statement is refused when one is required.
+    key = websnap.generate_key(tmp_path / "release.key")
+    signed = websnap.pack(tmp_path / "src", store=store, signing_key=tmp_path / "release.key")
+    websnap.export_bundle(signed["snapshot"], tmp_path / "s.snap", store=store)
+    trust = {"trusted_keys": [key["public_key"]], "store": tmp_path / "strict"}
+    with pytest.raises(websnap.WebSnapError, match="release statement"):
+        websnap.import_bundle(tmp_path / "s.snap", require_release=True, **trust)
+    assert websnap.import_bundle(tmp_path / "s.snap", **trust)["snapshot"] == signed["snapshot"]
 
 
 def test_push_and_rollback(tmp_path, store):

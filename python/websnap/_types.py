@@ -105,6 +105,9 @@ class ExportResult(TypedDict):
     bytes: int
     objects: int
     omitted_objects: int
+    #: Bytes of the manifest as written: a delta against a base when ``manifest_delta``.
+    manifest_bytes: int
+    manifest_delta: bool
     complete: bool
 
 

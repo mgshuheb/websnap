@@ -259,17 +259,19 @@ def verify(
     *,
     trusted_keys: Iterable[str] | None = None,
     require_signature: bool = False,
+    threshold: int | None = None,
+    trust_root: Path | None = None,
     store: Path | None = None,
     progress: Progress | None = None,
     cancel: CancelToken | None = None,
 ) -> VerifyResult:
-    """Re-hashes every object of a retained snapshot and applies the trust policy."""
-    return cast(
-        VerifyResult,
-        _call(
-            "verify", [snapshot], {**_trust(trusted_keys, require_signature), **_common(store, True)}, progress, cancel
-        ),
-    )
+    """Re-hashes every object of a retained snapshot and applies the trust policy.
+
+    ``threshold`` distinct trusted keys must sign; ``trust_root`` takes the
+    keys and threshold from a pinned ``root.json`` instead of ``trusted_keys``.
+    """
+    trust = _trust(trusted_keys, require_signature, trust_root=trust_root, threshold=threshold)
+    return cast(VerifyResult, _call("verify", [snapshot], {**trust, **_common(store, True)}, progress, cancel))
 
 
 def restore(
@@ -279,13 +281,16 @@ def restore(
     replace: bool = False,
     trusted_keys: Iterable[str] | None = None,
     require_signature: bool = False,
+    threshold: int | None = None,
+    trust_root: Path | None = None,
     store: Path | None = None,
     fsync: bool = True,
     progress: Progress | None = None,
     cancel: CancelToken | None = None,
 ) -> RestoreResult:
     """Reconstructs a snapshot into ``output``, atomically. ``replace`` swaps out an existing directory."""
-    opts = {"replace": replace, **_trust(trusted_keys, require_signature), **_common(store, fsync)}
+    trust = _trust(trusted_keys, require_signature, trust_root=trust_root, threshold=threshold)
+    opts = {"replace": replace, **trust, **_common(store, fsync)}
     return cast(RestoreResult, _call("restore", [snapshot, _path(output)], opts, progress, cancel))
 
 
@@ -313,13 +318,30 @@ def import_bundle(
     *,
     trusted_keys: Iterable[str] | None = None,
     require_signature: bool = False,
+    require_release: bool = False,
+    threshold: int | None = None,
+    trust_root: Path | None = None,
+    max_age: int | None = None,
     store: Path | None = None,
     fsync: bool = True,
     progress: Progress | None = None,
     cancel: CancelToken | None = None,
 ) -> ImportResult:
-    """Imports a ``.snap`` or ``.snap.delta`` bundle, verifying every object."""
-    opts = {**_trust(trusted_keys, require_signature), **_common(store, fsync)}
+    """Imports a ``.snap`` or ``.snap.delta`` bundle, verifying every object.
+
+    ``require_release`` refuses a bundle without a trusted release statement
+    and ``max_age`` one whose statement is older than that many seconds; a
+    bundle has no channel history, so no rollback check is made.
+    """
+    trust = _trust(
+        trusted_keys,
+        require_signature,
+        require_release=require_release,
+        trust_root=trust_root,
+        threshold=threshold,
+        max_age=max_age,
+    )
+    opts = {**trust, **_common(store, fsync)}
     return cast(ImportResult, _call("import_bundle", [_path(file)], opts, progress, cancel))
 
 

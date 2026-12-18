@@ -165,6 +165,9 @@ export interface ExportResult {
   bytes: number
   objects: number
   omittedObjects: number
+  /** Bytes of the manifest as written: a delta against a base when `manifestDelta`. */
+  manifestBytes: number
+  manifestDelta: boolean
   complete: boolean
 }
 
@@ -235,6 +238,8 @@ export interface PullOptions extends StoreOptions, TrustOptions {
   peers?: string[]
   /** Permit plain `http://` sources. Default `false`. */
   allowHttp?: boolean
+  /** Retry transient transport failures (default `true`); what already arrived is kept. */
+  retry?: boolean
 }
 
 export interface DistributeOptions extends StoreOptions {
