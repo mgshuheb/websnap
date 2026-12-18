@@ -12,12 +12,21 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use crate::bundle::RangeSource;
 use crate::{Error, Result};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct HttpOptions {
     /// Permit plain `http://` URLs (local development only).
     pub allow_insecure: bool,
     /// Value of the `Authorization` header. Never logged.
     pub authorization: Option<String>,
+}
+
+impl std::fmt::Debug for HttpOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpOptions")
+            .field("allow_insecure", &self.allow_insecure)
+            .field("authorization", &self.authorization.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl HttpOptions {
@@ -201,5 +210,18 @@ mod tests {
             HttpSource::new("http://127.0.0.1/a.snap", &HttpOptions { allow_insecure: true, ..Default::default() })
                 .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    #[test]
+    fn debug_output_hides_credentials() {
+        let h = super::HttpOptions { allow_insecure: false, authorization: Some("Bearer s3cret".into()) };
+        assert!(!format!("{h:?}").contains("s3cret"));
+        let o = crate::hosting::HostingOptions { token: Some("t0ken".into()), http: h, ..Default::default() };
+        assert!(!format!("{o:?}").contains("t0ken") && !format!("{o:?}").contains("s3cret"));
+        let ca = crate::mesh::issue::new_ca("g", 1).unwrap();
+        assert!(!format!("{ca:?}").contains("PRIVATE KEY"));
     }
 }

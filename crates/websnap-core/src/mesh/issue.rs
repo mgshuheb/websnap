@@ -22,12 +22,19 @@ fn err(e: impl std::fmt::Display) -> Error {
 }
 
 /// A certificate and its private key, PEM encoded.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Issued {
     pub cert_pem: String,
     pub key_pem: String,
     /// The certificate's serial number, hex: what a revocation names.
     pub serial: String,
+}
+
+impl std::fmt::Debug for Issued {
+    // The private key is never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Issued").field("serial", &self.serial).finish_non_exhaustive()
+    }
 }
 
 fn random_serial() -> Result<SerialNumber> {

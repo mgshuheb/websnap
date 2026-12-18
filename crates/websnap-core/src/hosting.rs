@@ -45,7 +45,7 @@ pub fn is_hosting(destination: &str) -> bool {
     SCHEMES.iter().any(|s| destination.starts_with(s))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HostingOptions {
     pub http: HttpOptions,
     /// API token. Defaults to the platform's environment variable.
@@ -61,6 +61,20 @@ pub struct HostingOptions {
     /// How often and how long to wait for a deployment to go live.
     pub poll_interval: Duration,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for HostingOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostingOptions")
+            .field("http", &self.http)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("preview", &self.preview)
+            .field("branch", &self.branch)
+            .field("api_url", &self.api_url)
+            .field("poll_interval", &self.poll_interval)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl Default for HostingOptions {
