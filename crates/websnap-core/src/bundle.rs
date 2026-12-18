@@ -140,6 +140,14 @@ impl Index {
         if entries.len() as u64 > limits.max_entries * 2 + 16 {
             return Err(Error::LimitExceeded("bundle index has too many objects".into()));
         }
+        // Objects may not share bytes: overlapping entries would let a small
+        // bundle make an importer decompress and hash the same data again
+        // and again.
+        let mut by_offset: Vec<(u64, u64)> = entries.iter().map(|e| (e.offset, e.len)).collect();
+        by_offset.sort_unstable();
+        if by_offset.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0) {
+            return Err(Error::InvalidBundle("index entries overlap".into()));
+        }
         if !entries.iter().any(|e| e.kind == ObjectKind::Manifest && e.id == descriptor.manifest) {
             return Err(Error::InvalidBundle("bundle does not contain its manifest".into()));
         }
@@ -292,11 +300,13 @@ impl<S: RangeSource> BundleReader<S> {
         let manifest_bytes = self.manifest_bytes(store)?;
         let manifest = store.put_manifest_for(&self.index.descriptor, &manifest_bytes)?;
         let mut report = ImportReport { snapshot: self.index.descriptor.snapshot, ..Default::default() };
+        // Only what the manifest uses: anything else in the bundle is skipped.
+        let used: HashSet<ObjectId> = manifest.unique_blobs().into_iter().map(|(id, _)| id).collect();
         let wanted: Vec<IndexEntry> = self
             .index
             .entries
             .iter()
-            .filter(|e| e.kind == ObjectKind::Blob && !store.has_blob(&e.id))
+            .filter(|e| e.kind == ObjectKind::Blob && used.contains(&e.id) && !store.has_blob(&e.id))
             .copied()
             .collect();
         // Nearby objects are fetched with one read; small gaps are cheaper to
@@ -309,7 +319,9 @@ impl<S: RangeSource> BundleReader<S> {
             .map_err(|e| Error::Unsupported(format!("thread pool: {e}")))?;
         let control = store.control();
         control.begin(Phase::Import, wanted.iter().map(|e| e.raw_len).sum());
-        let results: Vec<Result<(u64, u64, u64, u64)>> = pool.install(|| {
+        // Collecting into a Result stops the remaining batches at the first
+        // error instead of decoding the rest of the bundle.
+        let results: Result<Vec<(u64, u64, u64, u64)>> = pool.install(|| {
             use rayon::prelude::*;
             batches
                 .par_iter()
@@ -329,8 +341,7 @@ impl<S: RangeSource> BundleReader<S> {
                 })
                 .collect()
         });
-        for r in results {
-            let (n, stored, fetched, raw) = r?;
+        for (n, stored, fetched, raw) in results? {
             report.imported_bytes += raw;
             report.objects += n;
             report.stored_bytes += stored;
@@ -503,4 +514,47 @@ pub fn export(store: &Store, snapshot: &ObjectId, bases: &[ObjectId], out: &Path
 /// Blob sizes by identity, for reports.
 pub fn blob_lengths(m: &Manifest) -> HashMap<ObjectId, u64> {
     m.unique_blobs().into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_objects_are_refused() {
+        let manifest = ObjectId::blob(b"manifest");
+        let descriptor = Descriptor {
+            format: crate::descriptor::DESCRIPTOR_FORMAT.into(),
+            snapshot: manifest,
+            manifest,
+            size: 0,
+            files: 0,
+            requires: vec![],
+            runtime: Default::default(),
+            signatures: vec![],
+            release: None,
+        };
+        let entry = |kind, id: &[u8], offset, len| IndexEntry {
+            kind,
+            id: if kind == ObjectKind::Manifest { manifest } else { ObjectId::blob(id) },
+            codec: Codec::Raw,
+            offset: HEADER_LEN + offset,
+            len,
+            raw_len: len,
+        };
+        let index = |second: u64| {
+            let mut entries = vec![
+                entry(ObjectKind::Manifest, b"", 0, 10),
+                entry(ObjectKind::Blob, b"a", 10, 100),
+                entry(ObjectKind::Blob, b"b", second, 100),
+            ];
+            entries.sort_by_key(|e| (e.kind, e.id));
+            Index { descriptor: descriptor.clone(), bases: vec![], complete: true, entries, manifest_base: None }
+                .encode()
+        };
+        let limits = Limits::default();
+        assert!(Index::decode(&index(110), HEADER_LEN + 210, &limits).is_ok());
+        let err = Index::decode(&index(60), HEADER_LEN + 210, &limits).unwrap_err();
+        assert!(err.to_string().contains("overlap"), "{err}");
+    }
 }

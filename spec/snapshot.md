@@ -196,8 +196,9 @@ A portable bundle contains the manifest and every blob it references. An
 incremental bundle omits blobs referenced by its base snapshots; it applies
 to any store holding that content, however it was obtained. Readers MUST
 check the magic, version, flags, trailer, index checksum, that every object
-lies between offset 16 and the index, that sizes respect limits before
-allocating, and MUST verify every object against its identity.
+lies between offset 16 and the index, that no two objects overlap, that
+sizes respect limits before allocating, and MUST verify every object against
+its identity. Readers MAY skip objects the manifest does not reference.
 
 When key 4 is present, the manifest object is not the manifest itself but
 a zstd frame that decodes to it using the manifest with that identity as a
