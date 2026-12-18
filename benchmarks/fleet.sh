@@ -114,10 +114,13 @@ on_sh() { # on_sh HOST_INDEX SCRIPT: runs a shell script on a host
   ssh "${ssh_opts[@]}" -p "${ports[$1]}" "${logins[$1]}" "$2"
 }
 now() { echo "$EPOCHREALTIME"; }
+# A field of the last JSON line on stdin; a missing one is an error, not 0,
+# so that a renamed field cannot turn into a measurement of nothing.
 json_field() { python3 -c 'import json,sys
 d=json.loads([l for l in sys.stdin.read().splitlines() if l.startswith("{")][-1])
 for k in sys.argv[1].split("."): d=d.get(k) if isinstance(d,dict) else None
-print(d if d is not None else 0)' "$1"; }
+if d is None: sys.exit("no field " + sys.argv[1] + " in the output")
+print(d)' "$1"; }
 
 echo "== checking ${n} hosts"
 for ((i = 0; i < n; i++)); do
