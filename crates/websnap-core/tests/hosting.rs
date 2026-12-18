@@ -31,6 +31,8 @@ struct Platform {
     /// The files of the most recent deployment: path to digest.
     live: BTreeMap<String, String>,
     deploys: Vec<Value>,
+    /// Uploads to answer with HTTP 503 before accepting any.
+    failing_uploads: usize,
     /// Netlify: required digests of the pending deploy.
     pending: Vec<String>,
     config: BTreeMap<String, Vec<u8>>,
@@ -125,6 +127,10 @@ fn handle(mock: &Mutex<Mock>, r: Request) -> (u16, Value) {
                 json!({"id": id, "state": state, "required": p.pending,
                     "ssl_url": "https://site1.netlify.app", "deploy_ssl_url": format!("https://{id}--site1.netlify.app")}),
             )
+        }
+        ["netlify", "deploys", _, "files", ..] if r.method == "PUT" && m.netlify.failing_uploads > 0 => {
+            m.netlify.failing_uploads -= 1;
+            (503, json!({"message": "try again"}))
         }
         ["netlify", "deploys", _, "files", ..] if r.method == "PUT" => {
             let path = format!("/{}", decode(r.path.splitn(5, '/').nth(4).unwrap().split_once('/').unwrap().1));
@@ -441,4 +447,41 @@ fn deploys_fail_clearly() {
             ErrorKind::InvalidInput
         );
     }
+}
+
+#[test]
+fn a_failed_upload_is_retried_alone_and_a_created_deploy_is_not_repeated() {
+    let t = TempDir::new("hosting-retry");
+    let src = t.join("src");
+    site(&src, 1);
+    let store = store_at(&t.join("store"));
+    let id = create_snapshot(&store, &src, &PackOptions::default()).unwrap().0.snapshot_id();
+    let (api, mock) = serve();
+    let opts = options(format!("{api}/netlify"));
+
+    // One upload refused: it is tried again on its own, in the same deploy.
+    mock.lock().unwrap().netlify.failing_uploads = 1;
+    hosting::deploy(&store, &id, "netlify://site1", &opts).unwrap();
+    assert_eq!(mock.lock().unwrap().netlify.deploys.len(), 1);
+
+    // Uploads keep failing after the deploy was created: the error says so
+    // and is not one that callers retry, which would create another deploy.
+    let mut m = mock.lock().unwrap();
+    m.netlify = Default::default();
+    m.netlify.failing_uploads = usize::MAX;
+    drop(m);
+    let e = hosting::deploy(&store, &id, "netlify://site1", &opts).unwrap_err();
+    assert!(!e.is_transient(), "{e}");
+    assert!(e.to_string().contains("may already have been created"), "{e}");
+    let mut calls = 0;
+    let r = websnap_core::remote::with_retries(
+        |_, _, _| {},
+        || {
+            calls += 1;
+            hosting::deploy(&store, &id, "netlify://site1", &opts)
+        },
+    );
+    assert!(r.is_err());
+    assert_eq!(calls, 1);
+    assert_eq!(mock.lock().unwrap().netlify.deploys.len(), 2);
 }

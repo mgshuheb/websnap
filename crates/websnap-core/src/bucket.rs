@@ -318,7 +318,8 @@ pub fn publish(
     parallel(store, &wanted, |&(id, len)| {
         let (c, payload) = store.read_stored(&id)?;
         let body = object_body(c, &payload, len, id)?;
-        bucket.put(&object_key(&id), &body, "application/octet-stream", Mutability::Immutable)?;
+        let key = object_key(&id);
+        store.control().retry_request(|| bucket.put(&key, &body, "application/octet-stream", Mutability::Immutable))?;
         sent_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
         store.control().advance(len)
     })?;

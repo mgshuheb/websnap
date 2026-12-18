@@ -719,3 +719,45 @@ fn oci_bearer_token_exchange() {
     assert!(seen[1].starts_with("/token?service=reg&scope=repository%3Ateam%2Fapp%3Apull"), "{seen:?}");
     assert_eq!(seen[2], "/v2/team/app/manifests/r-main Bearer T0K");
 }
+
+/// A directory bucket whose first upload of each object fails as a dropped
+/// connection would.
+struct Flaky {
+    inner: DirBucket,
+    seen: std::sync::Mutex<std::collections::HashMap<String, u32>>,
+}
+
+impl bucket::Bucket for Flaky {
+    fn get(&self, key: &str, limit: u64) -> websnap_core::Result<Option<Vec<u8>>> {
+        self.inner.get(key, limit)
+    }
+    fn put(&self, key: &str, body: &[u8], ct: &str, m: bucket::Mutability) -> websnap_core::Result<()> {
+        let n = {
+            let mut seen = self.seen.lock().unwrap();
+            let n = seen.entry(key.to_string()).or_default();
+            *n += 1;
+            *n
+        };
+        if key.starts_with("objects/") && n == 1 {
+            return Err(websnap_core::Error::Transport("connection reset".into()));
+        }
+        self.inner.put(key, body, ct, m)
+    }
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+}
+
+#[test]
+fn a_failed_object_upload_is_retried_on_its_own() {
+    let t = TempDir::new("bucket-flaky");
+    sample_app(&t.join("src"), 1);
+    let store = store_at(&t.join("store"));
+    let (m, _) = create_snapshot(&store, &t.join("src"), &PackOptions::default()).unwrap();
+    let b = Flaky { inner: DirBucket::new(t.join("bucket")), seen: Default::default() };
+    let r = bucket::publish(&store, &b, &m.snapshot_id(), Some("main"), &Default::default()).unwrap();
+    let seen = b.seen.lock().unwrap();
+    let objects: Vec<u32> = seen.iter().filter(|(k, _)| k.starts_with("objects/")).map(|(_, &n)| n).collect();
+    assert_eq!(objects.len() as u64, r.objects_sent);
+    assert!(objects.iter().all(|&n| n == 2), "each object sent twice, no more: {objects:?}");
+}

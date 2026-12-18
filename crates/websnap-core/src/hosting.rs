@@ -109,6 +109,9 @@ pub struct HostingReport {
     /// Bytes of files the platform already held.
     pub reused_bytes: u64,
     pub elapsed_ms: u64,
+    /// Set once a request that creates a deployment has been sent.
+    #[serde(skip)]
+    creating: bool,
 }
 
 enum Target {
@@ -509,12 +512,25 @@ pub fn deploy(store: &Store, snapshot: &ObjectId, destination: &str, opts: &Host
         files: files.len() as u64,
         ..Default::default()
     };
-    match &target {
-        Target::Netlify { site } => netlify(store, &api, &token, site, &files, opts, &mut report)?,
+    let r = match &target {
+        Target::Netlify { site } => netlify(store, &api, &token, site, &files, opts, &mut report),
         Target::Vercel { team, project } => {
-            vercel(store, &api, &token, team.as_deref(), project, &files, opts, &mut report)?
+            vercel(store, &api, &token, team.as_deref(), project, &files, opts, &mut report)
         }
-        Target::Pages { account, project } => pages(store, &api, &token, account, project, &files, opts, &mut report)?,
+        Target::Pages { account, project } => pages(store, &api, &token, account, project, &files, opts, &mut report),
+    };
+    if let Err(e) = r {
+        // Once a deployment may exist, trying the whole deploy again would
+        // create another one.
+        return Err(if report.creating && e.is_transient() {
+            Error::Protocol(format!(
+                "{e}; a {} deployment may already have been created, so this is not retried: \
+                 check it before deploying again",
+                target.platform()
+            ))
+        } else {
+            e
+        });
     }
     let total: u64 = files.iter().map(|f| f.source.size).sum();
     report.reused_bytes = total.saturating_sub(report.uploaded_bytes);
@@ -535,9 +551,16 @@ fn upload(
     store.control().begin(Phase::Send, total);
     let sent = AtomicU64::new(0);
     parallel(store, items, |&i| {
-        let data = files[i].source.read(store)?;
-        let n = data.len() as u64;
-        put(&files[i], data)?;
+        let mut first = Some(files[i].source.read(store)?);
+        let n = first.as_ref().map_or(0, |d| d.len() as u64);
+        // A retry reads the file again rather than keeping a copy.
+        store.control().retry_request(|| {
+            let data = match first.take() {
+                Some(d) => d,
+                None => files[i].source.read(store)?,
+            };
+            put(&files[i], data)
+        })?;
         sent.fetch_add(n, Ordering::Relaxed);
         store.control().advance(n)
     })?;
@@ -571,6 +594,7 @@ fn netlify(
     if let Some(b) = &opts.branch {
         body["branch"] = b.clone().into();
     }
+    report.creating = true;
     let created = api.ok("POST", &format!("/sites/{site}/deploys"), token, Body::Json(body))?;
     let id = created["id"]
         .as_str()
@@ -648,6 +672,7 @@ fn vercel(
     }
     let created = {
         let mut attempt = 0;
+        report.creating = true;
         loop {
             let reply = api.call(
                 "POST",
@@ -869,6 +894,7 @@ fn pages(
     let parts: Vec<(&str, Option<&str>, &[u8])> =
         data.iter().map(|(n, f, d)| (n.as_str(), f.as_deref(), d.as_slice())).collect();
     let (boundary, body) = multipart(&parts);
+    report.creating = true;
     let created =
         cf_result(api.ok("POST", &format!("{project_path}/deployments"), token, Body::Multipart(boundary, body))?)?;
     let id = created["id"]

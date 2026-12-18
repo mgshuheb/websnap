@@ -189,7 +189,11 @@ export interface PushOptions extends StoreOptions {
   platforms?: string[]
   /** Buckets: oldest WebSnap receiver version (`MAJOR.MINOR.PATCH`) able to install the release. */
   minReceiver?: string
-  /** Retry transient transport failures, resuming the transfer (default `true`). */
+  /**
+   * Retry transient transport failures (default `true`): each request a few
+   * times, then the whole operation. A pull keeps what already arrived. A
+   * hosting deploy is not repeated once the platform may have created it.
+   */
   retry?: boolean
   /** Permit a plain `http://` object storage endpoint. Local development only. */
   allowHttp?: boolean

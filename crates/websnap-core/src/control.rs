@@ -109,6 +109,27 @@ impl Control {
         if self.is_cancelled() { Err(Error::Cancelled) } else { Ok(()) }
     }
 
+    /// Runs one idempotent request, trying it up to three times while it
+    /// fails transiently, so that one dropped request does not fail (and
+    /// make the caller redo) a whole transfer. Waits a quarter, then half a
+    /// second, noticing cancellation.
+    pub(crate) fn retry_request<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+        let mut attempt = 0;
+        loop {
+            match f() {
+                Err(e) if e.is_transient() && attempt < 2 => {
+                    let until = std::time::Instant::now() + std::time::Duration::from_millis(250 << attempt);
+                    while std::time::Instant::now() < until {
+                        self.check()?;
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    attempt += 1;
+                }
+                r => return r,
+            }
+        }
+    }
+
     /// Starts a phase of `total` bytes.
     pub fn begin(&self, phase: Phase, total: u64) {
         *self.0.phase.lock().unwrap_or_else(|p| p.into_inner()) = Some(phase);
