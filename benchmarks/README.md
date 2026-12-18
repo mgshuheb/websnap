@@ -265,7 +265,7 @@ it is the same whichever tool ships the result.
 ## Fleet deploys
 
 `benchmarks/fleet.sh` rolls the same two releases out to every host in a
-list, four ways, and times each from start until every host has the release
+list, five ways, and times each from start until every host has the release
 in place:
 
 - **push**: `websnap push --activate` from the deploying machine to each

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fleet deploy benchmark: one release rolled out to many hosts, four ways,
+# Fleet deploy benchmark: one release rolled out to many hosts, five ways,
 # timed until every host has it in place and checked.
 #
 #   push    websnap push --activate from this machine to every host over SSH
@@ -47,14 +47,17 @@
 #   OUT             results as JSON lines (default: fleet-results.jsonl)
 #   WEBSNAP_BIN     local websnap (default: target/release/websnap)
 #
-# Needs bash 4.4+, ssh, rsync and python3 here, and websnap, rsync and
+# Needs bash 5.0+, ssh, rsync and python3 here, and websnap, rsync and
 # sha256sum (or shasum) on the hosts.
 set -euo pipefail
 
-if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
-  echo "bash 4.4 or newer is needed" >&2
+# EPOCHREALTIME (bash 5.0) times each step; the C locale keeps its decimal
+# point a point for the arithmetic below.
+if ((BASH_VERSINFO[0] < 5)); then
+  echo "bash 5.0 or newer is needed" >&2
   exit 2
 fi
+export LC_ALL=C
 [[ $# -eq 3 ]] || { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 hosts_file="$1" rel1="$(cd "$2" && pwd)" rel2="$(cd "$3" && pwd)"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -127,9 +130,14 @@ for ((i = 0; i < n; i++)); do
 done
 
 work="$(mktemp -d)"
-mesh_running=0
+mesh_running=0 share_running=0
+share_stop() {
+  on_sh 0 "kill \$(cat $(printf '%q' "${dirs[0]}/share.pid")) 2>/dev/null || true"
+  share_running=0
+}
 cleanup() {
   if ((mesh_running)); then mesh_stop; fi
+  if ((share_running)); then share_stop; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -306,11 +314,12 @@ for ((rep = 1; rep <= reps; rep++)); do
             t0="$(now)"
             step_sync 0 > "$work/seed"
             seed_s="$(python3 -c "print(f'{$(now) - $t0:.3f}')")"
+            share_running=1
             on_sh 0 "nohup $(printf '%q ' "$remote_websnap" share --root "${dirs[0]}/share" --listen "${lans[0]}:$share_port") > $(printf '%q' "${dirs[0]}/share.log") 2>&1 & echo \$! > $(printf '%q' "${dirs[0]}/share.pid")"
             sleep 1
             wall="$(fan_out step_sync_others)"
             cp "$work/seed" "$work/h.0"
-            on_sh 0 "kill \$(cat $(printf '%q' "${dirs[0]}/share.pid")) 2>/dev/null || true"
+            share_stop
           fi
           wall="$(python3 -c "print(f'{$publish_s + $seed_s + $wall:.3f}')")"
           extra=",\"publish_seconds\":$publish_s,\"seed_seconds\":$seed_s"
