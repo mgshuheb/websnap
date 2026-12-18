@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.9"
 dependencies = ["typing-extensions>=4.0; python_version < '3.11'"]
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [{ name = "Mo Shuheb" }]
 keywords = ["deployment", "release", "artifacts", "content-addressed", "incremental"]
 classifiers = [
