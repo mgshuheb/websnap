@@ -234,8 +234,8 @@
   <div class="wrap">
     <div class="head">
       <span class="label">Recorded</span>
-      <h2 class="h1">48.4 s the conventional way. 1.8 s with websnap.</h2>
-      <p class="muted">The next release of a 1 GB build with one edit, deployed by uploading the whole build, then by websnap. Every run is a real recording; the end screen compares both with rsync.</p>
+      <h2 class="h1">48.4 s to upload the whole build. 1.8 s with websnap. 1.2 s with rsync.</h2>
+      <p class="muted">The next release of a 1 GB build with one edit. rsync is faster here; websnap sends 12× fewer bytes, verifies every object and switches the release atomically. Every run is a real recording; the end screen compares all three.</p>
     </div>
     <figure class="video">
       <video controls playsinline preload="none" poster="video/poster-light.png" data-theme-src="video/comparison-{theme}" data-theme-poster="video/poster-{theme}.png" aria-describedby="video-cap">
