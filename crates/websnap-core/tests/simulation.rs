@@ -184,14 +184,25 @@ fn edit(src: &Path, rng: &mut Rng) {
     }
 }
 
+/// One request at a time, so a transfer stops at the same object on every
+/// run of a seed. Setting WEBSNAP_BUCKET_CONCURRENCY exercises parallel
+/// transfers instead, without exact replay. Returns whether transfers are
+/// sequential.
+fn sequential() -> bool {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        if std::env::var_os("WEBSNAP_BUCKET_CONCURRENCY").is_none() {
+            // SAFETY: every test calls this before anything in it reads the
+            // environment, and Once makes the others wait until this write
+            // is done; no thread reads the environment during it.
+            unsafe { std::env::set_var("WEBSNAP_BUCKET_CONCURRENCY", "1") };
+        }
+    });
+    std::env::var("WEBSNAP_BUCKET_CONCURRENCY").is_ok_and(|v| v == "1")
+}
+
 fn run(seed: u64, steps: usize) -> Counts {
-    // One request at a time, so a transfer stops at the same object on
-    // every run of a seed. Setting WEBSNAP_BUCKET_CONCURRENCY exercises
-    // parallel transfers instead, without exact replay.
-    if std::env::var_os("WEBSNAP_BUCKET_CONCURRENCY").is_none() {
-        // SAFETY: every test of this binary sets the same value.
-        unsafe { std::env::set_var("WEBSNAP_BUCKET_CONCURRENCY", "1") };
-    }
+    sequential();
     let t = TempDir::new(&format!("sim-{seed}"));
     let mut rng = Rng(seed);
     let key: Arc<SecretKey> = SecretKey::generate().unwrap().into();
@@ -362,6 +373,12 @@ fn receivers_stay_consistent_under_seeded_faults() {
 
 #[test]
 fn the_fault_schedule_replays() {
+    // Exact replay needs one request at a time: with parallel transfers,
+    // how many requests start before a failure stops the rest depends on
+    // thread scheduling, and each draws its own faults.
+    if !sequential() {
+        return;
+    }
     let a = run(7, 25);
     let b = run(7, 25);
     assert_eq!(format!("{a:?}"), format!("{b:?}"));
