@@ -44,11 +44,11 @@ pub struct MeshArgs {
     #[arg(long, value_name = "REGION")]
     pub mesh_region: Option<String>,
     /// Seconds without progress from neighbours before falling back to the source
-    #[arg(long, value_name = "SECS", default_value_t = 10)]
+    #[arg(long, value_name = "SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
     pub mesh_stall: u64,
-    /// Neighbours used at once (seeds always included)
-    #[arg(long, value_name = "N", default_value_t = 16)]
-    pub mesh_max_peers: usize,
+    /// Neighbours used at once, 1 to 63 (seeds always included)
+    #[arg(long, value_name = "N", default_value_t = 16, value_parser = clap::value_parser!(u64).range(1..=63))]
+    pub mesh_max_peers: u64,
     /// Never fetch objects from the source as a peer; fail if neighbours cannot provide them
     #[arg(long)]
     pub no_origin_fallback: bool,
@@ -117,8 +117,8 @@ pub fn mesh_bucket(
         role,
         strategy: a.mesh_strategy.parse()?,
         origin_fallback: !a.no_origin_fallback,
-        stall: Duration::from_secs(a.mesh_stall.max(1)),
-        max_peers: a.mesh_max_peers.max(1),
+        stall: Duration::from_secs(a.mesh_stall),
+        max_peers: a.mesh_max_peers as usize,
         region: a.mesh_region.clone(),
         cross_region: !a.no_cross_region,
         admit_to: a.mesh_group.clone(),

@@ -177,6 +177,7 @@ impl Fleet {
         super::validate_group(&self.fleet.name)?;
         let bad = |m: String| Err(Error::InvalidArgument(format!("fleet file: {m}")));
         let mut names = HashSet::new();
+        let mut addresses = HashSet::new();
         let origin = self.origin.iter().map(|o| (&o.name, &o.address, &o.region));
         for (name, address, region) in self.nodes.iter().map(|n| (&n.name, &n.address, &n.region)).chain(origin) {
             if !dns_name(name) {
@@ -185,12 +186,11 @@ impl Fleet {
             if !names.insert(name.as_str()) {
                 return bad(format!("node {name} appears twice"));
             }
-            if address.rsplit_once(':').is_none_or(|(h, p)| {
-                h.is_empty()
-                    || p.parse::<u16>().is_err()
-                    || (h.contains(':') && !(h.starts_with('[') && h.ends_with(']')))
-            }) {
+            if address.rsplit_once(':').is_none_or(|(h, p)| !host(h) || p.parse::<u16>().is_err()) {
                 return bad(format!("node {name}: address {address:?} must be HOST:PORT, or [IPV6]:PORT"));
+            }
+            if !addresses.insert(address.to_ascii_lowercase()) {
+                return bad(format!("node {name}: address {address} is used by another node"));
             }
             if let Some(r) = region
                 && !label(r)
@@ -204,6 +204,9 @@ impl Fleet {
         }
         if d.parallel == 0 {
             return bad("parallel must be at least 1".into());
+        }
+        if d.stall_secs == 0 {
+            return bad("stall_secs must be at least 1".into());
         }
         Ok(())
     }
@@ -326,6 +329,16 @@ pub fn peer_spec(name: &str, address: &str, region: Option<&str>) -> String {
     match region {
         Some(r) => format!("{name}@{address}/{r}"),
         None => format!("{name}@{address}"),
+    }
+}
+
+/// A host name, IPv4 address or bracketed IPv6 address.
+fn host(h: &str) -> bool {
+    match h.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => {
+            !h.is_empty() && h.len() <= 253 && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        }
     }
 }
 
@@ -793,6 +806,11 @@ mod tests {
             "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x\"\naddress = \"h:1\"\n[[nodes]]\nname = \"x\"\naddress = \"h:2\"\n",
             "[fleet]\nname = \"p\"\npassword = \"no\"\n",
             "[fleet]\nname = \"p\"\n[distribution]\nmax_concurrent_peers = 0\n",
+            "[fleet]\nname = \"p\"\n[distribution]\nstall_secs = 0\n",
+            "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x\"\naddress = \"h:1\"\n[[nodes]]\nname = \"y\"\naddress = \"H:1\"\n",
+            "[fleet]\nname = \"p\"\n[origin]\nname = \"o\"\naddress = \"h:1\"\n[[nodes]]\nname = \"x\"\naddress = \"h:1\"\n",
+            "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x\"\naddress = \"$(id):7443\"\n",
+            "[fleet]\nname = \"p\"\n[[nodes]]\nname = \"x\"\naddress = \"[nothex]:7443\"\n",
         ] {
             assert!(Fleet::parse(t).is_err(), "{t}");
         }
