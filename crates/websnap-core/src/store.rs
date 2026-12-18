@@ -178,12 +178,29 @@ impl Store {
             .open(&lock_path)
             .map_err(Error::io("open", &lock_path))?;
         let busy = || Error::Conflict(format!("store {} is in use by another operation", root.display()));
+        // Shared openers pass through a gate that an exclusive opener holds
+        // while it waits, so a steady stream of short shared uses (a busy
+        // peer server, say) cannot keep it waiting for ever.
+        let gate_path = root.join("lock.gate");
+        let gate = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&gate_path)
+            .map_err(Error::io("open", &gate_path))?;
         match (access, opts.wait) {
-            (Access::Shared, true) => lock.lock_shared().map_err(Error::io("lock", &lock_path))?,
-            (Access::Exclusive, true) => lock.lock().map_err(Error::io("lock", &lock_path))?,
-            (Access::Shared, false) => lock.try_lock_shared().map_err(|_| busy())?,
+            (Access::Shared, true) => {
+                gate.lock_shared().map_err(Error::io("lock", &gate_path))?;
+                lock.lock_shared().map_err(Error::io("lock", &lock_path))?;
+            }
+            (Access::Exclusive, true) => exclusive(&gate, &lock).map_err(Error::io("lock", &lock_path))?,
+            (Access::Shared, false) => {
+                gate.try_lock_shared().map_err(|_| busy())?;
+                lock.try_lock_shared().map_err(|_| busy())?;
+            }
             (Access::Exclusive, false) => lock.try_lock().map_err(|_| busy())?,
         }
+        drop(gate);
         let store = Store {
             root,
             opts,
@@ -996,6 +1013,29 @@ fn list_hex_dir_suffix(dir: &Path, suffix: &str) -> Result<Vec<ObjectId>> {
     Ok(out)
 }
 
+/// Takes `lock` exclusively, holding `gate` while waiting so that no new
+/// shared user starts meanwhile. The gate is let go now and then, so that a
+/// process waiting at it while holding a shared lock of its own cannot
+/// deadlock with this one; it then only delays it.
+fn exclusive(gate: &fs::File, lock: &fs::File) -> std::io::Result<()> {
+    loop {
+        gate.lock()?;
+        let held_since = std::time::Instant::now();
+        while held_since.elapsed() < std::time::Duration::from_secs(2) {
+            match lock.try_lock() {
+                Ok(()) => return gate.unlock(),
+                Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(fs::TryLockError::Error(e)) => {
+                    let _ = gate.unlock();
+                    return Err(e);
+                }
+            }
+        }
+        gate.unlock()?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Moves `tmp` to `dest` unless `dest` exists, failing with `AlreadyExists`
 /// then. A copy already in place may be durable where the new one is not
 /// yet, so it is never replaced.
@@ -1070,6 +1110,36 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"first");
         // The discarded copy does not linger in tmp.
         assert_eq!(fs::read_dir(root.join("tmp")).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn overlapping_shared_users_do_not_keep_an_exclusive_one_waiting() {
+        let root = std::env::temp_dir().join(format!("websnap-gate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        Store::open(&root).unwrap();
+        let opts = || StoreOptions { wait: true, durable: false, ..Default::default() };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // Independent short shared users, so many that one nearly
+            // always holds the lock, as requests to a busy server do.
+            for _ in 0..16 {
+                s.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        let st = Store::open_with(&root, Access::Shared, opts()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        drop(st);
+                    }
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let start = std::time::Instant::now();
+            let ex = Store::open_with(&root, Access::Exclusive, opts()).unwrap();
+            let waited = start.elapsed();
+            drop(ex);
+            stop.store(true, Ordering::Relaxed);
+            assert!(waited < std::time::Duration::from_secs(5), "waited {waited:?}");
+        });
         fs::remove_dir_all(&root).unwrap();
     }
 }
