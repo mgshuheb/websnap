@@ -72,7 +72,7 @@ h1=$("$W" --json pack hist1 | field snapshot)
 h2=$("$W" --json pack hist2 | field snapshot)
 "$W" -q push "$h1" dest-c
 "$W" -q push "$h2" dest-c
-mkdir later && cp -a hist2/. later/ && cp hist1/only-in-1.txt hist1/img/hero.bin later/ 2>/dev/null || true
+mkdir later && cp -a hist2/. later/ && cp hist1/only-in-1.txt later/
 mkdir -p later/img && cp hist1/img/hero.bin later/img/ && echo new > later/new.txt
 h3=$("$W" --json pack later | field snapshot)
 r=$("$W" --json push "$h3" dest-c)

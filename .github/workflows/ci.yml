@@ -178,7 +178,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh e2e/ansible.sh e2e/rails.sh benchmarks/rails.sh benchmarks/fleet.sh benchmarks/fleet-local.sh action/*.sh
+      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh e2e/ansible.sh e2e/rails.sh e2e/electron.sh e2e/tauri.sh e2e/frameworks.sh tests/acceptance.sh benchmarks/rails.sh benchmarks/fleet.sh benchmarks/fleet-local.sh action/*.sh
       - name: Build the image
         run: docker build -t websnap:ci .
       - name: Signed pushes over SSH between containers

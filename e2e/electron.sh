@@ -30,6 +30,7 @@ electron="$(cd "$app" && node -p 'require("electron")')"
 # The publisher: a store, the release key, a rogue key and a file:// bucket.
 publish() {
   local title="$1" key="$2"
+  # shellcheck disable=SC2016 # JavaScript, not shell
   node -e '
     const ws = require("@websnap/core"), fs = require("fs"), path = require("path")
     const [work, title, key] = process.argv.slice(1)
