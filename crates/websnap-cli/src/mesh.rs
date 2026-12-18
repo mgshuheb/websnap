@@ -250,6 +250,17 @@ pub enum MeshCommand {
         #[arg(long, value_name = "DAYS", default_value_t = 30)]
         days: u32,
     },
+    /// Write the revocation list again, with a later expiry
+    ///
+    /// Nodes refuse every peer once their crl.pem expires: renew it before
+    /// then and copy it to each node's credentials directory.
+    Crl {
+        #[arg(long, value_name = "DIR")]
+        ca: PathBuf,
+        /// Validity of the revocation list
+        #[arg(long, value_name = "DAYS", default_value_t = 30)]
+        days: u32,
+    },
 }
 
 /// `websnap distribute`.
@@ -414,6 +425,12 @@ pub fn run(g: &Global, out: &Out, cmd: MeshCommand) -> Result<(), Error> {
                     ("Serial", node.serial.clone()),
                     ("Credentials", output.display().to_string()),
                 ]
+            });
+        }
+        MeshCommand::Crl { ca, days } => {
+            let crl = CaDir::open(&ca)?.revocation_list(days)?;
+            out.emit(json!({"crl": crl, "days": days}), || {
+                vec![("Revocation list", format!("{} (copy to each node as crl.pem)", crl.display()))]
             });
         }
         MeshCommand::Revoke { node, ca, days } => {

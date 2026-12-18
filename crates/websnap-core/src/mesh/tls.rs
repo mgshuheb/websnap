@@ -20,7 +20,13 @@
 //! ```
 //!
 //! The files are read again when they change, so certificates can be
-//! renewed and revocations take effect without a restart.
+//! renewed and revocations take effect without a restart: connections made
+//! under the earlier files are not used for further requests, so a revoked
+//! peer is refused when it next connects. A revocation list stops being
+//! accepted when it expires, refusing every peer until a later one is
+//! installed (`websnap mesh crl` writes one), and once a node has a
+//! revocation list, removing the file does not remove the revocations: the
+//! last list loaded stays in use until another replaces it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -53,6 +59,7 @@ pub const CRL_FILE: &str = "crl.pem";
 
 struct Loaded {
     stamp: Vec<Option<(SystemTime, u64)>>,
+    has_crl: bool,
     server: Arc<ServerConfig>,
     client: Arc<ClientConfig>,
 }
@@ -117,8 +124,10 @@ fn load(dir: &Path) -> Result<Loaded> {
     };
     let provider = provider();
 
+    let has_crl = !crls.is_empty();
     let client_verifier = WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
         .with_crls(crls.clone())
+        .enforce_revocation_expiration()
         .build()
         .map_err(|e| bad(&ca_path, e))?;
     let server = ServerConfig::builder_with_provider(provider.clone())
@@ -130,6 +139,7 @@ fn load(dir: &Path) -> Result<Loaded> {
 
     let server_verifier = WebPkiServerVerifier::builder_with_provider(roots, provider.clone())
         .with_crls(crls)
+        .enforce_revocation_expiration()
         .build()
         .map_err(|e| bad(&ca_path, e))?;
     let client = ClientConfig::builder_with_provider(provider)
@@ -138,7 +148,7 @@ fn load(dir: &Path) -> Result<Loaded> {
         .with_webpki_verifier(server_verifier)
         .with_client_auth_cert(chain, key)
         .map_err(|e| bad(&key_path, format!("does not match {CERT_FILE} ({e})")))?;
-    Ok(Loaded { stamp, server: Arc::new(server), client: Arc::new(client) })
+    Ok(Loaded { stamp, has_crl, server: Arc::new(server), client: Arc::new(client) })
 }
 
 impl Credentials {
@@ -154,7 +164,8 @@ impl Credentials {
     }
 
     /// The current configuration. Files that changed are read again; if
-    /// they no longer load (a renewal half written, say), the previous
+    /// they no longer load (a renewal half written, say), or no longer hold
+    /// the revocation list the previous files had, the previous
     /// configuration stays in use until they do.
     fn current(&self) -> Arc<Loaded> {
         let mut cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
@@ -162,6 +173,7 @@ impl Credentials {
             cur.1 = Instant::now();
             if stamp(&self.dir) != cur.0.stamp
                 && let Ok(l) = load(&self.dir)
+                && (l.has_crl || !cur.0.has_crl)
             {
                 cur.0 = Arc::new(l);
             }

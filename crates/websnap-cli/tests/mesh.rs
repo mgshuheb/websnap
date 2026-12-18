@@ -235,4 +235,12 @@ fn a_node_without_the_group_s_certificate_cannot_take_part() {
         assert!(std::time::Instant::now() < deadline, "the revocation was not picked up");
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
+    // Renewing the list keeps the revocations.
+    let renewed = ok(dir, &["--json", "mesh", "crl", "--ca", &p("ca"), "--days", "60"]);
+    assert_eq!(renewed["crl"], r["crl"]);
+    fs::copy(renewed["crl"].as_str().unwrap(), dir.join("creds/n1/crl.pem")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let out =
+        websnap(dir, &["--json", "mesh", "status", "--node", &format!("n1@{addr}"), "--credentials", &p("creds/n3")]);
+    assert!(!out.status.success());
 }

@@ -224,9 +224,8 @@ pub fn serve(
                         continue;
                     }
                     let ctx = &ctx;
-                    let cfg = creds.server();
                     s.spawn(move || {
-                        let _ = connection(ctx, conn, cfg);
+                        let _ = connection(ctx, conn, creds);
                         ctx.stats.active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
@@ -295,12 +294,13 @@ fn handshake(ctx: &Ctx, stream: &mut StreamOwned<ServerConnection, TcpStream>) -
     Ok(())
 }
 
-fn connection(ctx: &Ctx, conn: TcpStream, cfg: Arc<rustls::ServerConfig>) -> std::io::Result<()> {
+fn connection(ctx: &Ctx, conn: TcpStream, creds: &Credentials) -> std::io::Result<()> {
+    let cfg = creds.server();
     conn.set_nonblocking(false)?;
     conn.set_nodelay(true)?;
     conn.set_read_timeout(Some(Duration::from_secs(1)))?;
     conn.set_write_timeout(Some(STALL))?;
-    let tls = ServerConnection::new(cfg).map_err(std::io::Error::other)?;
+    let tls = ServerConnection::new(cfg.clone()).map_err(std::io::Error::other)?;
     let mut stream = StreamOwned::new(tls, conn);
     if let Err(e) = handshake(ctx, &mut stream) {
         ctx.stats.rejected.fetch_add(1, Ordering::Relaxed);
@@ -326,6 +326,12 @@ fn connection(ctx: &Ctx, conn: TcpStream, cfg: Arc<rustls::ServerConfig>) -> std
                 }
                 Err(e) => return Err(e),
             }
+        }
+        // Credentials changed since the handshake (a revocation, say): the
+        // client is checked again on a new connection, which it opens when
+        // this one closes.
+        if !Arc::ptr_eq(&creds.server(), &cfg) {
+            return Ok(());
         }
         reader.get_ref().sock.set_read_timeout(Some(STALL))?;
         let Some(head) = wire::read_request(&mut reader)? else { return Ok(()) };

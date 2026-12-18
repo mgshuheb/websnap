@@ -544,7 +544,10 @@ other nodes and across regions, per node and in total.
 
 Nodes authenticate each other with mutual TLS (TLS 1.3, rustls) using
 certificates from the group's CA; `mesh revoke` writes a revocation list
-that nodes pick up from their credentials directory without a restart. A
+that nodes pick up from their credentials directory without a restart, and
+connections opened before it are not reused. A revocation list is valid for
+30 days by default and nodes refuse every peer once theirs has expired, so
+renew it with `mesh crl` before then. A
 node serves only snapshots admitted to the group (by `sync --mesh-group`,
 `distribute` or `mesh admit`), and only their objects, so knowing an
 object's hash is not enough to fetch it. Everything a node receives is

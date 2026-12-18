@@ -301,12 +301,53 @@ fn expired_and_revoked_certificates_are_refused() {
     let crl = issue::revocation_list(&f.ca.cert.cert_pem, &f.ca.cert.key_pem, std::slice::from_ref(&gone.serial), 1, 7)
         .unwrap();
     std::fs::write(a_dir.join("crl.pem"), crl).unwrap();
-    std::thread::sleep(Duration::from_secs(6));
+    // A connection kept open across the revocation is not used for further
+    // requests: the client is checked again on a new one.
+    let start = std::time::Instant::now();
+    while gone_peer.info().is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(15), "the revoked peer was still served");
+        std::thread::sleep(Duration::from_millis(500));
+    }
     let gone_again = Peer::new("node-a", &server.addr, Arc::new(Credentials::load(&gone_dir).unwrap())).unwrap();
     assert!(gone_again.info().is_err());
     // Others are unaffected.
     let fine = Peer::new("node-a", &server.addr, f.ca.creds(f.t.path(), "fine")).unwrap();
     assert!(fine.info().is_ok());
+
+    // Deleting the revocation list does not lift the revocations.
+    std::fs::remove_file(a_dir.join("crl.pem")).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(gone_again.info().is_err());
+
+    // An expired revocation list is refused, and with it every peer, until a
+    // current one is installed.
+    let expired_crl = {
+        let key = rcgen::KeyPair::from_pem(&f.ca.cert.key_pem).unwrap();
+        let issuer = rcgen::Issuer::from_ca_cert_pem(&f.ca.cert.cert_pem, key).unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        rcgen::CertificateRevocationListParams {
+            this_update: now - time::Duration::days(2),
+            next_update: now - time::Duration::days(1),
+            crl_number: rcgen::SerialNumber::from(2u64),
+            issuing_distribution_point: None,
+            revoked_certs: vec![],
+            key_identifier_method: rcgen::KeyIdMethod::Sha256,
+        }
+        .signed_by(&issuer)
+        .unwrap()
+        .pem()
+        .unwrap()
+    };
+    std::fs::write(a_dir.join("crl.pem"), expired_crl).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    let fine2 = Peer::new("node-a", &server.addr, f.ca.creds(f.t.path(), "fine2")).unwrap();
+    assert!(fine2.info().is_err());
+    let current =
+        issue::revocation_list(&f.ca.cert.cert_pem, &f.ca.cert.key_pem, &[gone.serial.clone()], 3, 7).unwrap();
+    std::fs::write(a_dir.join("crl.pem"), current).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(fine2.info().is_ok());
+    assert!(gone_again.info().is_err());
 }
 
 #[test]

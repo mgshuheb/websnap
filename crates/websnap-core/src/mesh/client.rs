@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
-use rustls::{ClientConnection, StreamOwned};
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde::Deserialize;
 
 use super::tls::Credentials;
@@ -29,7 +29,9 @@ pub struct Peer {
     addr: String,
     server_name: ServerName<'static>,
     creds: Arc<Credentials>,
-    pool: Mutex<Vec<(Instant, Conn)>>,
+    /// Idle connections, when each was last used and under which client
+    /// configuration it was made.
+    pool: Mutex<Vec<(Instant, Arc<ClientConfig>, Conn)>>,
 }
 
 impl std::fmt::Debug for Peer {
@@ -79,7 +81,8 @@ impl Peer {
         &self.addr
     }
 
-    fn connect(&self) -> Result<Conn> {
+    fn connect(&self) -> Result<(Arc<ClientConfig>, Conn)> {
+        let cfg = self.creds.client();
         let addrs: Vec<SocketAddr> =
             self.addr.to_socket_addrs().map_err(|e| transport(&self.name, format!("{}: {e}", self.addr)))?.collect();
         let mut last = None;
@@ -89,7 +92,7 @@ impl Peer {
                     sock.set_nodelay(true).ok();
                     sock.set_read_timeout(Some(READ)).map_err(|e| transport(&self.name, e))?;
                     sock.set_write_timeout(Some(READ)).map_err(|e| transport(&self.name, e))?;
-                    let conn = ClientConnection::new(self.creds.client(), self.server_name.clone())
+                    let conn = ClientConnection::new(cfg.clone(), self.server_name.clone())
                         .map_err(|e| transport(&self.name, e))?;
                     let mut s = StreamOwned::new(conn, sock);
                     while s.conn.is_handshaking() {
@@ -97,7 +100,7 @@ impl Peer {
                             .complete_io(&mut s.sock)
                             .map_err(|e| transport(&self.name, format!("TLS handshake failed: {e}")))?;
                     }
-                    return Ok(BufReader::with_capacity(64 << 10, s));
+                    return Ok((cfg, BufReader::with_capacity(64 << 10, s)));
                 }
                 Err(e) => last = Some(e),
             }
@@ -113,11 +116,14 @@ impl Peer {
     fn request(&self, method: &str, path: &str, body: &[u8], limit: u64) -> Result<(u16, Vec<u8>)> {
         let pooled = {
             let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-            pool.retain(|(t, _)| t.elapsed() < POOL_IDLE);
-            pool.pop().map(|(_, c)| c)
+            // Connections made under earlier credentials (before a
+            // revocation, say) are not reused: the server is checked again.
+            let cfg = self.creds.client();
+            pool.retain(|(t, c, _)| t.elapsed() < POOL_IDLE && Arc::ptr_eq(c, &cfg));
+            pool.pop().map(|(_, c, conn)| (c, conn))
         };
         let fresh = pooled.is_none();
-        let mut conn = match pooled {
+        let (mut cfg, mut conn) = match pooled {
             Some(c) => c,
             None => self.connect()?,
         };
@@ -128,7 +134,7 @@ impl Peer {
         let (status, body, close) = match attempt(&mut conn) {
             Ok(r) => r,
             Err(_) if !fresh => {
-                conn = self.connect()?;
+                (cfg, conn) = self.connect()?;
                 attempt(&mut conn).map_err(|e| transport(&self.name, e))?
             }
             Err(e) => return Err(transport(&self.name, e)),
@@ -136,7 +142,7 @@ impl Peer {
         if !close {
             let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
             if pool.len() < POOL {
-                pool.push((Instant::now(), conn));
+                pool.push((Instant::now(), cfg, conn));
             }
         }
         Ok((status, body))
