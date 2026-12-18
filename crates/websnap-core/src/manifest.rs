@@ -6,7 +6,7 @@
 //! targets), so the same tree packed under different chunking profiles has
 //! one snapshot identity. See `spec/snapshot.md`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::cbor::{self, Value};
 use crate::id::{ObjectId, domain};
@@ -257,37 +257,62 @@ impl Manifest {
         if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::Symlink { .. })) {
             return Ok(());
         }
-        let dirs: HashSet<&[u8]> =
-            self.entries.iter().filter(|e| matches!(e.kind, EntryKind::Dir)).map(|e| &e.path[..]).collect();
-        let mut walked: Vec<u8> = Vec::new();
+        // Directories as a tree of numbers (0 is the root), so each step of
+        // a walk costs one lookup of one name, not a lookup of the whole
+        // path walked so far.
+        fn parent(p: &[u8]) -> (&[u8], usize) {
+            match p.iter().rposition(|&b| b == b'/') {
+                Some(i) => (&p[..i], i + 1),
+                None => (b"", 0),
+            }
+        }
+        let mut ids: HashMap<&[u8], usize> = HashMap::new();
+        ids.insert(b"", 0);
+        for e in &self.entries {
+            if matches!(e.kind, EntryKind::Dir) {
+                let next = ids.len();
+                ids.entry(&e.path[..]).or_insert(next);
+            }
+        }
+        let mut children: HashMap<(usize, &[u8]), usize> = HashMap::new();
+        for e in &self.entries {
+            if !matches!(e.kind, EntryKind::Dir) {
+                continue;
+            }
+            let (up, name_at) = parent(&e.path);
+            if let Some(&p) = ids.get(up) {
+                children.insert((p, &e.path[name_at..]), ids[&e.path[..]]);
+            }
+        }
+        let refused = |e: &Entry| Error::InvalidPath {
+            path: e.path_lossy(),
+            reason: "symlink target passes through something other than a directory of the artifact".into(),
+        };
+        let mut stack: Vec<usize> = Vec::new();
         for e in &self.entries {
             let EntryKind::Symlink { target } = &e.kind else { continue };
-            let mut cur: Vec<&[u8]> = e.path.split(|&b| b == b'/').collect();
-            cur.pop();
+            let (up, _) = parent(&e.path);
+            stack.clear();
+            stack.push(0);
+            // The link's own directory and the ones above it, so that `..`
+            // goes back up through directories already known to exist.
+            if !up.is_empty() {
+                for c in up.split(|&b| b == b'/') {
+                    let top = *stack.last().expect("root");
+                    stack.push(*children.get(&(top, c)).ok_or_else(|| refused(e))?);
+                }
+            }
             let comps: Vec<&[u8]> = target.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").collect();
-            for (i, c) in comps.iter().enumerate() {
+            let Some((_, through)) = comps.split_last() else { continue };
+            for c in through {
                 if *c == b".." {
-                    // Back to a directory already walked through (or the root).
-                    cur.pop();
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
                     continue;
                 }
-                cur.push(c);
-                if i + 1 == comps.len() {
-                    break;
-                }
-                walked.clear();
-                for (k, part) in cur.iter().enumerate() {
-                    if k > 0 {
-                        walked.push(b'/');
-                    }
-                    walked.extend_from_slice(part);
-                }
-                if !dirs.contains(&walked[..]) {
-                    return Err(Error::InvalidPath {
-                        path: e.path_lossy(),
-                        reason: "symlink target passes through something other than a directory of the artifact".into(),
-                    });
-                }
+                let top = *stack.last().expect("root");
+                stack.push(*children.get(&(top, *c)).ok_or_else(|| refused(e))?);
             }
         }
         Ok(())
@@ -540,6 +565,30 @@ mod tests {
         assert!(validate_symlink(b"link", b"/etc/passwd").is_err());
         assert!(validate_symlink(b"link", b"x/../../y").is_err());
         assert!(validate_symlink(b"link", b"C:/x").is_err());
+    }
+
+    #[test]
+    fn deep_link_targets_are_checked_in_linear_time() {
+        // Links deep in the tree whose targets step in and out of a
+        // directory 800 times: rebuilding the walked path at every step
+        // costs about 10^9 byte operations over 2,000 links, one lookup per
+        // step about 10^6.
+        let mut entries: Vec<Entry> = (1..=256).map(|n| dir(&vec!["d"; n].join("/"))).collect();
+        let home = vec!["d"; 255].join("/");
+        let target = "d/../".repeat(800) + "x";
+        let at = entries.iter().position(|e| e.path == home.as_bytes()).unwrap() + 1;
+        let links = (0..2000).map(|i| Entry {
+            path: format!("{home}/l{i:04}").into(),
+            kind: EntryKind::Symlink { target: target.clone().into() },
+        });
+        let tail = entries.split_off(at);
+        entries.extend(links);
+        entries.extend(tail);
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        let m = Manifest { profile: 1, entries };
+        let start = std::time::Instant::now();
+        m.validate(&Limits::default()).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
     }
 
     #[test]
