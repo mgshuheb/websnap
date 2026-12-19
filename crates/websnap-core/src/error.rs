@@ -25,6 +25,10 @@ pub enum Error {
     MissingObject(ObjectId),
     #[error("object {id} failed verification: {reason}")]
     CorruptObject { id: ObjectId, reason: String },
+    /// Content failed verification where no single object is named, as
+    /// when a peer reports that what it received did not verify.
+    #[error("integrity check failed: {0}")]
+    Integrity(String),
     #[error("snapshot not found: {0}")]
     SnapshotNotFound(String),
     #[error("resource limit exceeded: {0}")]
@@ -100,7 +104,7 @@ impl Error {
             | Error::InvalidBundle(_)
             | Error::InvalidArgument(_) => ErrorKind::InvalidInput,
             Error::MissingObject(_) | Error::SnapshotNotFound(_) => ErrorKind::NotFound,
-            Error::CorruptObject { .. } => ErrorKind::Integrity,
+            Error::CorruptObject { .. } | Error::Integrity(_) => ErrorKind::Integrity,
             Error::LimitExceeded(_) => ErrorKind::Limit,
             Error::Unsupported(_) => ErrorKind::Unsupported,
             Error::Signature(_) | Error::Authentication(_) => ErrorKind::Authentication,

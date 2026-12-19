@@ -451,7 +451,7 @@ fn remote_error(kind: &str, message: String) -> Error {
     let message = format!("peer reported: {message}");
     match kind {
         "not_found" => Error::SnapshotNotFound(message),
-        "integrity" => Error::Protocol(message),
+        "integrity" => Error::Integrity(message),
         "authentication" => Error::Authentication(message),
         "conflict" => Error::Conflict(message),
         "unsupported" => Error::Unsupported(message),
@@ -561,6 +561,7 @@ mod tests {
         Conn::new(&[][..], &mut buf).send(&Message::Error { kind: "not_found".into(), message: "x".into() }).unwrap();
         assert!(matches!(Conn::new(&buf[..], Vec::new()).recv(), Err(Error::SnapshotNotFound(_))));
         for (kind, local) in [
+            ("integrity", crate::ErrorKind::Integrity),
             ("io", crate::ErrorKind::Io),
             ("invalid_input", crate::ErrorKind::InvalidInput),
             ("transport", crate::ErrorKind::Transport),
