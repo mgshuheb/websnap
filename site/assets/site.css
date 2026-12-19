@@ -83,8 +83,9 @@ p { margin: 0; }
 .nav a:hover { color: var(--ink); }
 .nav a[aria-current="page"] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
 @media (max-width: 720px) {
+  .top { position: static; }
   .top .wrap { height: auto; flex-wrap: wrap; gap: 0; padding-top: 12px; }
-  .nav { margin-left: -10px; width: calc(100% + 10px); }
+  .nav { margin-left: -10px; width: calc(100% + 10px); flex-wrap: wrap; overflow: visible; gap: 0 2px; }
 }
 
 /* Buttons */
