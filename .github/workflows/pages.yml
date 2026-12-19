@@ -25,19 +25,38 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Pages is turned on in the repository settings (Pages, Source: GitHub
+      # Actions); a workflow token cannot do it. Until then, say so and skip.
+      - name: Check that Pages is enabled
+        id: enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh api "repos/$REPO/pages" --silent 2>/dev/null; then
+            echo "pages=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Pages is not enabled::Turn on Pages in the repository settings (Source: GitHub Actions) to deploy the site; nothing was deployed."
+            echo "pages=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.enabled.outputs.pages == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Assemble the site
+        if: steps.enabled.outputs.pages == 'true'
         run: |
           mkdir _site
           cp -R site/index.html site/how-it-works.html site/benchmarks.html \
             site/integrations.html site/security.html site/assets site/fonts _site/
           mkdir _site/video
           cp site/video/*.mp4 site/video/*.webm site/video/*.png site/video/recording.json _site/video/
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+      - if: steps.enabled.outputs.pages == 'true'
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - if: steps.enabled.outputs.pages == 'true'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: _site
       - id: deployment
+        if: steps.enabled.outputs.pages == 'true'
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
