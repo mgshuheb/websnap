@@ -717,7 +717,23 @@ fn read_reply(
     let status = resp.status().as_u16();
     match status {
         200..=299 => {}
-        404 if method == "GET" => return Ok(None),
+        404 => {
+            // A missing bucket or container, unlike a missing key, is an
+            // error even for a read: nothing can be published or fetched.
+            let text = resp.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
+            if names_missing_bucket(&text) {
+                return Err(Error::Io {
+                    op: "open bucket",
+                    path: display.into(),
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "the bucket or container does not exist"),
+                });
+            }
+            if method == "GET" {
+                return Ok(None);
+            }
+            let detail: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
+            return Err(Error::Protocol(format!("{display}: unexpected HTTP 404 {detail}")));
+        }
         401 | 403 => return Err(Error::Authentication(format!("{display}: access denied (HTTP {status})"))),
         s if s >= 500 || s == 429 || s == 408 => {
             return Err(Error::Transport(format!("{display}: server error HTTP {s}")));
@@ -741,6 +757,12 @@ fn read_reply(
         return Err(Error::LimitExceeded(format!("{display}: object larger than {limit} bytes")));
     }
     Ok(Some(data))
+}
+
+/// Whether an error body says the bucket itself is missing: `NoSuchBucket`
+/// from S3, MinIO and Google Cloud Storage, `ContainerNotFound` from Azure.
+fn names_missing_bucket(body: &str) -> bool {
+    body.contains("<Code>NoSuchBucket</Code>") || body.contains("<Code>ContainerNotFound</Code>")
 }
 
 /// Amazon S3 and S3-compatible stores, with presigned requests.
@@ -1033,6 +1055,49 @@ impl Bucket for DirBucket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_bucket_is_not_found_for_reads_and_writes() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let _ = std::io::copy(&mut std::io::Read::take(&mut r, len as u64), &mut std::io::sink());
+                let body = "<?xml version=\"1.0\"?><Error><Code>NoSuchBucket</Code><Message>The specified bucket \
+                            does not exist</Message></Error>";
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let http = HttpOptions { allow_insecure: true, authorization: None };
+        let b = S3Bucket::at("missing/shop", &endpoint, "us-east-1".into(), false, "s3", &http).unwrap();
+        for e in [
+            b.get("refs/main.snap.json", 1 << 20).unwrap_err(),
+            b.put("objects/aa/bb", b"x", "application/octet-stream", Mutability::Immutable).unwrap_err(),
+        ] {
+            assert_eq!(e.kind(), crate::ErrorKind::NotFound, "{e}");
+            assert!(e.to_string().contains("does not exist") && !e.to_string().contains("<Code>"), "{e}");
+        }
+        assert!(names_missing_bucket("<Error><Code>ContainerNotFound</Code></Error>"));
+        assert!(!names_missing_bucket("<Error><Code>NoSuchKey</Code></Error>"));
+    }
 
     #[test]
     fn keys_and_locations() {
