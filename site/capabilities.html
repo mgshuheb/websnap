@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebSnap capabilities</title>
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+    <nav class="nav" aria-label="Site">
+      <a href="how-it-works.html">How it works</a>
+      <a href="capabilities.html" aria-current="page">Capabilities</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="integrations.html">Integrations</a>
+      <a href="security.html">Security</a>
+      <a href="https://github.com/mgshuheb/websnap">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="pagehead">
+  <div class="wrap">
+    <span class="label">Capabilities</span>
+    <h1 class="display">What WebSnap does today.</h1>
+    <p class="lede">WebSnap packages a build output into a snapshot, moves only the pieces a server does not already have, checks every piece and switches the server to the new release in one atomic step. Supported means tested on every change in CI, against the real software or, for a hosted service, a widely used emulator of its API. Experimental means implemented but tested only against stand-ins.</p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">How a release moves</span>
+      <h2 class="h1">Pack, transfer, activate.</h2>
+    </div>
+    <div class="grid g3">
+      <div class="card"><h3>Pack</h3><p>Large files are split with content-defined chunking (FastCDC) and each unique piece is stored once, zstd-compressed when that helps. The snapshot identity is the BLAKE3 hash of the tree, so the same files give the same identity on any machine.</p></div>
+      <div class="card"><h3>Transfer</h3><p>The receiver compares the snapshot with its store and asks only for missing pieces. File lists travel as deltas against releases it already has, and an interrupted transfer resumes where it stopped.</p></div>
+      <div class="card"><h3>Activate</h3><p>Every piece is verified on arrival and the release is built in staging as pieces stream in. A <code>current</code> link (a pointer file on Windows) switches with one rename; three releases are kept for instant rollback.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Command line</span>
+      <h2 class="h1">One binary, every step.</h2>
+      <p class="lede">Every command can emit JSON with <code>--json</code> and progress events with <code>--progress</code>.</p>
+    </div>
+    <div class="scroll">
+      <table class="stack cmp">
+        <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td data-l="Command"><code>pack</code></td><td data-l="Does">Snapshot a directory into the content store</td></tr>
+          <tr><td data-l="Command"><code>inspect, verify, diff</code></td><td data-l="Does">Look inside, check integrity and signatures, compare two snapshots</td></tr>
+          <tr><td data-l="Command"><code>restore</code></td><td data-l="Does">Rebuild a snapshot into a directory, atomically</td></tr>
+          <tr><td data-l="Command"><code>export, import</code></td><td data-l="Does">Write or read <code>.snap</code> bundles and <code>.snap.delta</code> update files</td></tr>
+          <tr><td data-l="Command"><code>history, tag, pin, unpin, remove, gc, cache</code></td><td data-l="Does">Retention and store maintenance</td></tr>
+          <tr><td data-l="Command"><code>key, sign, root, cosign</code></td><td data-l="Does">Signing keys, signatures, trust roots and co-signing</td></tr>
+          <tr><td data-l="Command"><code>push, pull, sync</code></td><td data-l="Does">Send or fetch only the missing pieces, or keep a server at a named release</td></tr>
+          <tr><td data-l="Command"><code>rollback, current</code></td><td data-l="Does">Make a kept release live again; show the live one</td></tr>
+          <tr><td data-l="Command"><code>share, serve</code></td><td data-l="Does">Serve content to nearby machines; the SSH side of a transfer</td></tr>
+          <tr><td data-l="Command"><code>mesh, distribute</code></td><td data-l="Does">Authenticated sharing within a fleet; update every node of a fleet</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Security</span>
+      <h2 class="h1">Checked before it is used.</h2>
+    </div>
+    <div class="grid g3">
+      <div class="card"><h3>Integrity</h3><p>BLAKE3 hashes checked on every read, corruption detection and repair, atomic publication.</p></div>
+      <div class="card"><h3>Authenticity</h3><p>Ed25519 signatures with trusted-key and required-signature policies; signed release statements against rollback, freeze and channel mix-ups.</p></div>
+      <div class="card"><h3>Key management</h3><p>Trust roots with roles, signing thresholds, key rotation and revocation.</p></div>
+      <div class="card"><h3>Hostile input</h3><p>Links that escape the artifact are rejected, decoding is bounded, remote fetches require HTTPS by default, and nothing in a snapshot is ever executed.</p></div>
+      <div class="card"><h3>Activation hooks</h3><p>Configured on the server only: checks before the switch, actions and a health check after it. A failing release is quarantined and the previous one stays or returns. Shared paths outlive releases on Linux and macOS.</p></div>
+      <div class="card"><h3>Privacy</h3><p>No telemetry. Credentials come from the environment and are never logged.</p></div>
+    </div>
+    <p style="margin-top:24px"><a href="security.html">Threat model and reporting</a></p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Where it delivers</span>
+      <h2 class="h1">Servers, buckets, hosts and fleets.</h2>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Target</th><th>Status</th><th>How it is tested</th></tr></thead>
+        <tbody>
+          <tr><td data-l="Target">Servers over SSH, local release roots</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Acceptance scenarios; signed pushes between containers</td></tr>
+          <tr><td data-l="Target">Amazon S3, Azure Blob Storage</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against the moto and Azurite emulators, not the hosted services</td></tr>
+          <tr><td data-l="Target">MinIO</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Against a MinIO server built from source in CI, which checks every request&#39;s signature</td></tr>
+          <tr><td data-l="Target">Any HTTPS server (read-only), <code>.snap</code> and <code>.snap.delta</code> files, plain directories</td><td data-l="Status"><span class="badge ok">Supported</span></td><td data-l="Tested">Acceptance scenarios and a local web server</td></tr>
+          <tr><td data-l="Target">Cloudflare R2 and other S3-compatible stores</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Same S3 code as Amazon S3 and MinIO; not run against them</td></tr>
+          <tr><td data-l="Target">Google Cloud Storage</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against stand-ins; not run against GCS</td></tr>
+          <tr><td data-l="Target">OCI registries (GHCR, Docker Hub, ECR, Harbor)</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against the distribution registry in CI; not run against the hosted registries</td></tr>
+          <tr><td data-l="Target">Netlify, Vercel, Cloudflare Pages</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Against mock servers of their public APIs only</td></tr>
+          <tr><td data-l="Target">Nearby machines on a LAN (<code>share</code>, <code>--peer</code>)</td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Loopback integration tests; not across real networks</td></tr>
+          <tr><td data-l="Target">WebSnap Mesh and <code>distribute</code></td><td data-l="Status"><span class="badge warn">Experimental</span></td><td data-l="Tested">Simulated nodes on one machine; not on separate physical machines</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Interfaces and integrations</span>
+      <h2 class="h1">Linux, macOS and Windows.</h2>
+    </div>
+    <div class="grid g3">
+      <div class="card"><h3>Interfaces</h3><p>A single static CLI binary and a container image for amd64 and arm64. SDKs for Rust, Node.js with TypeScript types, Python with type hints, Go and Ruby, all with cancellation and progress.</p></div>
+      <div class="card"><h3>Build tools</h3><p>Vite, webpack and Rspack plugins, Next.js standalone output and any prebuilt Node.js app.</p></div>
+      <div class="card"><h3>Framework presets</h3><p>Astro (static and server), Angular (browser and SSR), SvelteKit (node and static), Nuxt (server and <code>nuxi generate</code>), React Router (server rendering and SPA). Every mode is a real project built, activated and served in CI.</p></div>
+      <div class="card"><h3>Applications</h3><p>Rails with a Capistrano plugin, and Electron and Tauri update channels for desktop apps.</p></div>
+      <div class="card"><h3>Operations</h3><p>Kubernetes through a Helm chart, an Ansible collection and a GitHub Action. Recipes for GitLab CI, Bitbucket, CircleCI, Jenkins, Azure Pipelines and Buildkite are experimental.</p></div>
+    </div>
+    <p style="margin-top:24px"><a href="integrations.html#compatibility">Tested versions for every target</a></p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head">
+      <span class="label">Measured</span>
+      <h2 class="h1">A 1 GB release, then one edit.</h2>
+      <p class="lede">A synthetic 1 GB web release (24,782 files) and its one-edit successor, over SSH through an emulated 20 ms, 100 Mbit/s link. Medians of 3 runs on a 4-core Linux machine.</p>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Scenario</th><th class="n">websnap</th><th class="n">rsync -az</th></tr></thead>
+        <tbody>
+          <tr><td data-l="Scenario">Bytes sent for the edit</td><td class="n" data-l="websnap">64.5 KiB</td><td class="n" data-l="rsync -az">769.3 KiB</td></tr>
+          <tr><td data-l="Scenario">Next release, verified and activated atomically</td><td class="n" data-l="websnap">0.99 s</td><td class="n" data-l="rsync -az">1.31 s (in place)</td></tr>
+          <tr><td data-l="Scenario">Identical release, already active</td><td class="n" data-l="websnap">0.66 s, 8 KiB</td><td class="n" data-l="rsync -az">1.19 s, 563 KiB</td></tr>
+          <tr><td data-l="Scenario">First copy of the whole 1 GB</td><td class="n" data-l="websnap">49.9 s</td><td class="n" data-l="rsync -az">48.7 s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="margin-top:16px">A first copy is no faster than rsync. In the Rails recording, uploading the whole build took 48.4 s, websnap 1.8 s counting <code>pack</code>, and rsync 1.2 s. Against a container swap, websnap answered every request across 10 deploys and a rollback; the swap was down for 575–634 ms on each of 5 deploys. <a href="benchmarks.html">Method, raw data and what was not measured</a>.</p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap"><div class="prose">
+    <span class="label">Not yet</span>
+    <h2 class="h1" style="margin-top:12px">What is still missing.</h2>
+    <ul>
+      <li>No binary release or published package yet: build from source as described in the <a href="https://github.com/mgshuheb/websnap#installation">README</a>.</li>
+      <li>R2, Google Cloud Storage, OCI registries, Netlify, Vercel and Cloudflare Pages have not been run against the real services.</li>
+      <li>The recipes for CI systems other than GitHub Actions have not been run on those systems.</li>
+      <li>Mesh and LAN peers have not been tested on separate machines across real networks.</li>
+    </ul>
+  </div></div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="grid" style="gap:12px">
+      <a class="brand" href="index.html" aria-label="websnap home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 64" fill="currentColor" role="img" aria-label="websnap"><path d="M3 14H10L16 50H9Z M19 50H26L30 26H23Z M33 26H40L44 50H37Z M47 50H54L60 14H53Z"></path><text x="80" y="45" font-family="'Geist Mono', ui-monospace, monospace" font-size="40" font-weight="500" letter-spacing="-1.2">websnap</text></svg></a>
+      <p class="small muted">Ship the change. Not the application.<br>Version 0.1.0. Apache License 2.0. No telemetry.</p>
+    </div>
+    <nav class="links" aria-label="Footer">
+      <a href="https://github.com/mgshuheb/websnap">Source</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/snapshot.md">Snapshot format</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/spec/transfer.md">Transfer protocol</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/mgshuheb/websnap/blob/main/SECURITY.md">Security policy</a>
+    </nav>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>
