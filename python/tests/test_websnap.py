@@ -400,16 +400,20 @@ FLEET = (
 )
 
 
-@pytest.mark.skipif(WINDOWS, reason="the fleet's SSH stand-in is a POSIX command")
 def test_distribute_publishes_and_reports_each_node(tmp_path, store, monkeypatch):
     app(tmp_path / "src")
     a = websnap.pack(tmp_path / "src", store=store)
     fleet = tmp_path / "fleet.toml"
     fleet.write_text(FLEET)
     bucket = (tmp_path / "bucket").as_uri()
-    # No host is reachable: an SSH command that always fails.
-    monkeypatch.setenv("WEBSNAP_SSH", "false")
-    r = websnap.distribute(a["snapshot"], fleet, store=store, origin=bucket, direct=True)
+    # No host is reachable: an SSH program that does not exist, on any platform.
+    monkeypatch.setenv("WEBSNAP_SSH", "websnap-test-no-such-ssh")
+    seen = []
+    r = websnap.distribute(
+        a["snapshot"], fleet, store=store, origin=bucket, direct=True, progress=lambda *p: seen.append(p)
+    )
+    # Nodes, not bytes; both count once they are out of attempts.
+    assert [p for p in seen if p[0] == "distribute"][-1] == ("distribute", 2, 2)
     assert (r["snapshot"], r["fleet"], r["mesh"], r["nodes"], r["failed"]) == (a["snapshot"], "web", False, 2, 2)
     assert sorted(n["name"] for n in r["node_results"]) == ["node-1", "node-2"]
     assert all(not n["ok"] and n["role"] == "direct" and n["error"] for n in r["node_results"])

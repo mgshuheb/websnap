@@ -518,7 +518,8 @@ fn read_report(r: &mut NodeResult, stdout: &str) {
 /// `websnap sync` on each with `run`, all at once up to
 /// `distribution.parallel`. A node that fails is tried again (up to
 /// `distribution.retries` times) once the others have finished, allowed to
-/// use the origin. `progress` is told about each node as it finishes.
+/// use the origin. `progress` is told about each node as it finishes, and
+/// `control` reports the nodes settled in [`Phase::Distribute`](crate::control::Phase::Distribute).
 pub fn distribute(
     fleet: &Fleet,
     snapshot: &ObjectId,
@@ -548,6 +549,7 @@ pub fn distribute(
         })
         .collect();
     let mut todo: Vec<usize> = (0..fleet.nodes.len()).collect();
+    control.begin(crate::control::Phase::Distribute, fleet.nodes.len() as u64);
     // Seeds first, so they start before the parallel limit is reached.
     todo.sort_by_key(|&i| plans[i].role != Role::Seed);
     for attempt in 0..=fleet.distribution.retries {
@@ -588,6 +590,10 @@ pub fn distribute(
                             }
                         }
                         progress(&r);
+                        if r.ok || attempt == fleet.distribution.retries {
+                            // Cancellation is checked between attempts.
+                            let _ = control.advance(1);
+                        }
                         done.lock().unwrap_or_else(|e| e.into_inner()).push((i, r));
                     }
                 });

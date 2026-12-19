@@ -48,7 +48,9 @@ module Websnap
     # inherited too.
     attr_accessor :env
     # Called with a Hash (:phase, :done, :total) as long operations
-    # progress, from a separate thread.
+    # progress, from a separate thread. :done and :total count logical
+    # content bytes, except in the "distribute" phase, where they count the
+    # fleet's nodes.
     attr_accessor :progress
     # Called with each of the command's other diagnostic lines, such as retry
     # warnings, from a separate thread.

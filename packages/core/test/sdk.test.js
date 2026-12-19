@@ -297,7 +297,7 @@ test('deploy publishes to a hosting platform, uploading only what it lacks', asy
   }
 })
 
-test('distribute publishes to a bucket and reports each node', { skip: process.platform === 'win32' }, async () => {
+test('distribute publishes to a bucket and reports each node', async () => {
   const root = tmp()
   const store = path.join(root, 'store')
   const src = path.join(root, 'src')
@@ -310,12 +310,20 @@ test('distribute publishes to a bucket and reports each node', { skip: process.p
       '[[nodes]]\nname = "node-1"\naddress = "127.0.0.1:8418"\n\n' +
       '[[nodes]]\nname = "node-2"\naddress = "127.0.0.1:8419"\n',
   )
-  const bucket = 'file://' + path.join(root, 'bucket')
-  // No host is reachable: an SSH command that always fails.
+  const bucket = require('node:url').pathToFileURL(path.join(root, 'bucket')).href
+  // No host is reachable: an SSH program that does not exist, on any platform.
   const saved = process.env.WEBSNAP_SSH
-  process.env.WEBSNAP_SSH = 'false'
+  process.env.WEBSNAP_SSH = 'websnap-test-no-such-ssh'
   try {
-    const r = await ws.distribute(a.snapshot, fleet, { store, origin: bucket, direct: true })
+    const seen = []
+    const r = await ws.distribute(a.snapshot, fleet, {
+      store,
+      origin: bucket,
+      direct: true,
+      onProgress: (p) => seen.push(p),
+    })
+    // Nodes, not bytes; both count once they are out of attempts.
+    assert.deepEqual(seen.filter((p) => p.phase === 'distribute').at(-1), { phase: 'distribute', done: 2, total: 2 })
     assert.equal(r.snapshot, a.snapshot)
     assert.equal(r.fleet, 'web')
     assert.equal(r.mesh, false)

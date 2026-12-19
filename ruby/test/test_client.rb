@@ -247,18 +247,20 @@ class ClientTest < WebsnapTest
   TOML
 
   def test_distribute
-    skip "the fleet's SSH stand-in is a POSIX command" if Gem.win_platform?
-    # No host is reachable: an SSH command that always fails.
-    ws = client(env: { "WEBSNAP_SSH" => "false" })
+    # No host is reachable: an SSH program that does not exist, on any platform.
+    seen = []
+    ws = client(env: { "WEBSNAP_SSH" => "websnap-test-no-such-ssh" }, progress: ->(p) { seen << p })
     app(path("src"))
     p = ws.pack(path("src"))
     File.write(path("fleet.toml"), FLEET)
-    bucket = "file://#{path("bucket")}"
+    bucket = "file://#{"/" unless path("bucket").start_with?("/")}#{path("bucket").tr("\\", "/")}"
 
     # Nodes that fail still give a report, not an error.
     r = ws.distribute(p[:snapshot], fleet: path("fleet.toml"), origin: bucket, direct: true)
     assert_equal [p[:snapshot], "web", false, 2, 2], r.values_at(:snapshot, :fleet, :mesh, :nodes, :failed)
     assert_equal %w[node-1 node-2], r[:node_results].map { |n| n[:name] }.sort
+    # Nodes, not bytes; both count once they are out of attempts.
+    assert_equal({ phase: "distribute", done: 2, total: 2 }, seen.select { |p| p[:phase] == "distribute" }.last)
     assert(r[:node_results].all? { |n| !n[:ok] && n[:role] == "direct" && n[:error].is_a?(String) })
     # The snapshot was published to the bucket first.
     assert File.exist?(path("bucket", "snapshots", "#{p[:snapshot][3..]}.snap.json"))

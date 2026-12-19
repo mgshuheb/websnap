@@ -54,10 +54,11 @@ type Client struct {
 	CancelGrace time.Duration
 }
 
-// Progress reports how far an operation has come. Bytes are logical content
-// bytes.
+// Progress reports how far an operation has come.
 type Progress struct {
-	// Phase is "pack", "restore", "send", "receive" or "import".
+	// Phase is "pack", "restore", "send", "receive", "import" or
+	// "distribute". Done and Total count logical content bytes, except in
+	// "distribute", where they count the fleet's nodes.
 	Phase string `json:"phase"`
 	Done  uint64 `json:"done"`
 	Total uint64 `json:"total"`

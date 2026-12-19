@@ -490,24 +490,34 @@ const testFleet = "[fleet]\nname = \"web\"\n\n[distribution]\nroot = \"/srv/app\
 	"[[nodes]]\nname = \"node-2\"\naddress = \"127.0.0.1:8419\"\n"
 
 func TestDistribute(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fleet's SSH stand-in is a POSIX command")
-	}
 	ctx, ws, dir := context.Background(), client(t), t.TempDir()
 	app(t, filepath.Join(dir, "src"), "")
 	p, err := ws.Pack(ctx, filepath.Join(dir, "src"), nil)
 	must(t, err)
 	fleet := filepath.Join(dir, "fleet.toml")
 	must(t, os.WriteFile(fleet, []byte(testFleet), 0o644))
-	// No host is reachable: an SSH command that always fails.
-	ws.Env = []string{"WEBSNAP_SSH=false"}
-	bucket := "file://" + filepath.Join(dir, "bucket")
+	// No host is reachable: an SSH program that does not exist, on any platform.
+	ws.Env = []string{"WEBSNAP_SSH=websnap-test-no-such-ssh"}
+	var last websnap.Progress
+	ws.Progress = func(p websnap.Progress) {
+		if p.Phase == "distribute" {
+			last = p
+		}
+	}
+	bucket := "file://" + filepath.ToSlash(filepath.Join(dir, "bucket"))
+	if !strings.HasPrefix(bucket, "file:///") {
+		bucket = "file:///" + strings.TrimPrefix(bucket, "file://")
+	}
 
 	// Nodes that fail still give a report, not an error.
 	r, err := ws.Distribute(ctx, p.Snapshot, fleet, &websnap.DistributeOptions{Origin: bucket, Direct: true})
 	must(t, err)
 	if r.Snapshot != p.Snapshot || r.Fleet != "web" || r.Mesh || r.Nodes != 2 || r.Failed != 2 || len(r.NodeResults) != 2 {
 		t.Fatalf("report: %+v", r)
+	}
+	// Nodes, not bytes; both count once they are out of attempts.
+	if last.Done != 2 || last.Total != 2 {
+		t.Fatalf("progress: %+v", last)
 	}
 	for _, n := range r.NodeResults {
 		if n.OK || n.Role != "direct" || n.Error == "" || (n.Name != "node-1" && n.Name != "node-2") {

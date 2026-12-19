@@ -2,10 +2,10 @@
 export type Id = string
 
 export interface ProgressEvent {
-  phase: 'pack' | 'restore' | 'send' | 'receive' | 'import'
-  /** Logical content bytes processed in this phase. */
+  phase: 'pack' | 'restore' | 'send' | 'receive' | 'import' | 'distribute'
+  /** Logical content bytes processed in this phase; in `distribute`, nodes updated or out of attempts. */
   done: number
-  /** Logical content bytes this phase will process. */
+  /** Logical content bytes this phase will process; in `distribute`, the fleet's nodes. */
   total: number
 }
 

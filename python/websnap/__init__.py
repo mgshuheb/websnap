@@ -63,8 +63,10 @@ __all__ = [
 Path = Union[str, "os.PathLike[str]"]
 Progress = Callable[[str, int, int], None]
 """Called as ``progress(phase, done, total)`` at most every 100 ms, from a worker
-thread. ``phase`` is ``pack``, ``restore``, ``send``, ``receive`` or ``import``;
-``done`` and ``total`` count logical content bytes."""
+thread. ``phase`` is ``pack``, ``restore``, ``send``, ``receive``, ``import`` or
+``distribute``; ``done`` and ``total`` count logical content bytes, except in
+``distribute``, where they count the fleet's nodes (a node counts once it is
+updated or has failed its last attempt)."""
 
 
 class WebSnapError(Exception):
@@ -537,6 +539,7 @@ def distribute(
     parallel: int | None = None,
     allow_http: bool = False,
     store: Path | None = None,
+    progress: Progress | None = None,
     cancel: CancelToken | None = None,
 ) -> DistributeResult:
     """Updates every node of the fleet file ``fleet`` to ``snapshot`` from the
@@ -549,6 +552,7 @@ def distribute(
     ``listen`` (default: its address in the fleet file), until every node is
     done. ``parallel`` overrides the fleet file's nodes updated at once.
 
+    ``progress`` is called in the ``distribute`` phase with nodes as the unit.
     Returns the report also when nodes failed: check ``failed``.
     """
     opts = {
@@ -560,7 +564,7 @@ def distribute(
         "parallel": parallel,
         "allow_http": allow_http,
     }
-    return cast(DistributeResult, _call("distribute", [snapshot, _path(fleet)], opts, None, cancel))
+    return cast(DistributeResult, _call("distribute", [snapshot, _path(fleet)], opts, progress, cancel))
 
 
 def current(root: Path) -> CurrentRelease | None:

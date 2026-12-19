@@ -25,9 +25,13 @@ pub enum Phase {
     Receive,
     /// Importing objects from a bundle.
     Import,
+    /// Updating the nodes of a fleet: `done` and `total` count nodes, not
+    /// bytes. A node counts once it is updated or has failed its last attempt.
+    Distribute,
 }
 
-/// A progress report. Byte counts are logical (uncompressed) content bytes.
+/// A progress report. Byte counts are logical (uncompressed) content bytes,
+/// except in [`Phase::Distribute`], which counts nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Progress {
     pub phase: Phase,
