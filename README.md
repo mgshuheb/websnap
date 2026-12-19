@@ -125,7 +125,7 @@ websnap restore <snapshot> --output ./app
 | Retention | references, pins, history, garbage collection, rollback |
 | Activation | atomic switch of a `current` link (a pointer file on Windows), instant rollback, server-side hooks before and after the switch, shared paths that outlive releases |
 | Interfaces | CLI with JSON output and progress events, Rust crate, Node.js SDK with TypeScript types, Python package with type hints, Go package, Ruby gem, all with cancellation and progress |
-| Distribution | Release roots over SSH or locally, fleets through an authenticated peer mesh (experimental), S3 and Azure buckets (R2, MinIO, GCS and OCI registries experimental), local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments (experimental), signed update channels for desktop apps |
+| Distribution | Release roots over SSH or locally, fleets through an authenticated peer mesh (experimental), S3, MinIO and Azure buckets (R2, GCS and OCI registries experimental), local or mounted directories, any HTTPS server, Netlify, Vercel and Cloudflare Pages deployments (experimental), signed update channels for desktop apps |
 | Integrations | Vite, webpack and Rspack plugins, Next.js standalone output, Astro/SvelteKit/Nuxt/React Router/Angular presets, a Rails preset and Capistrano plugin, generic Node.js applications, GitHub Action, container image and recipes for six other CI systems, Helm chart for Kubernetes, Ansible collection, Electron and Tauri update channels |
 
 ## Examples
@@ -286,11 +286,12 @@ also an adapter for `packArtifact`. React Router's server entry exports a
 request handler rather than starting a server, so its descriptor also records
 `start: npx react-router-serve server/index.js`.
 
-CI builds the projects in `examples/frameworks` (Astro and Angular static
-sites, SvelteKit with `adapter-node`, a Nuxt server and React Router with
-server rendering), pushes each into a release root, and serves the activated
-release (`e2e/frameworks.sh`). The other output modes are tested against
-fixture outputs only.
+CI builds the projects in `examples/frameworks` in both of their output modes
+(Astro static and server, Angular browser and SSR, SvelteKit with
+`adapter-node` and `adapter-static`, Nuxt as a server and with
+`nuxi generate`, React Router with server rendering and as a SPA), pushes
+each build into a release root, and serves the activated release
+(`e2e/frameworks.sh`).
 
 ### Other Node.js applications and frameworks
 
@@ -382,7 +383,8 @@ websnap restore production --output /srv/shop
 ```
 
 S3 and Azure are tested in CI against the moto and Azurite emulators, not
-the hosted services. R2, MinIO and other S3-compatible stores use the same
+the hosted services, and MinIO against a real MinIO server, which checks
+every request's signature. R2 and other S3-compatible stores use the same
 code but are not tested, and Google Cloud Storage and OCI registries are
 experimental: tested only against stand-ins and the open-source
 `registry:2`.

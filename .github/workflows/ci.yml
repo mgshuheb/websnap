@@ -144,7 +144,7 @@ jobs:
           node-version: "24"
       - run: npm ci --no-audit --no-fund
       - run: npm run build -w @websnap/core
-      - name: Astro, Angular, SvelteKit, Nuxt and React Router builds served from activated releases
+      - name: Astro, Angular, SvelteKit, Nuxt and React Router builds, in both output modes, served from activated releases
         run: e2e/frameworks.sh
 
   electron:
@@ -183,7 +183,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/kubernetes.sh e2e/ansible.sh e2e/rails.sh e2e/electron.sh e2e/tauri.sh e2e/frameworks.sh tests/acceptance.sh benchmarks/rails.sh benchmarks/fleet.sh benchmarks/fleet-local.sh action/*.sh
+      - run: shellcheck ci/websnap-ci e2e/container.sh e2e/object-storage.sh e2e/minio.sh e2e/kubernetes.sh e2e/ansible.sh e2e/rails.sh e2e/electron.sh e2e/tauri.sh e2e/frameworks.sh tests/acceptance.sh benchmarks/rails.sh benchmarks/fleet.sh benchmarks/fleet-local.sh action/*.sh
       - name: Build the image
         run: docker build -t websnap:ci .
       - name: Signed pushes over SSH between containers
@@ -240,6 +240,17 @@ jobs:
         run: |
           WEBSNAP="$PWD/target/release/websnap" PYTHON="$RUNNER_TEMP/venv/bin/python" \
             AZURITE="$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" e2e/object-storage.sh
+      # MinIO no longer publishes images that can be pulled anonymously; it
+      # is built from source at a pinned commit instead.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: MinIO, which checks every request's signature
+        run: |
+          GOBIN="$RUNNER_TEMP/minio" go install github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c
+          WEBSNAP="$PWD/target/release/websnap" PYTHON="$RUNNER_TEMP/venv/bin/python" \
+            MINIO="$RUNNER_TEMP/minio/minio" e2e/minio.sh
       - name: OCI registry (distribution 2.8.3), anonymous and with basic auth
         run: |
           docker run -d -p 127.0.0.1:5000:5000 registry:2.8.3

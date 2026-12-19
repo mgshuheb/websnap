@@ -1,5 +1,5 @@
 ---
-const built = 'at build time'
+const built = Astro.isPrerendered ? 'at build time' : 'on the server'
 ---
 <html lang="en">
   <head><meta charset="utf-8" /><title>WebSnap Astro example</title></head>

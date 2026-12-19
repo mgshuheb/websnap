@@ -2,6 +2,6 @@
   "name": "websnap-example-nuxt",
   "private": true,
   "type": "module",
-  "scripts": { "build": "nuxt build" },
+  "scripts": { "build": "nuxt build", "build:generate": "nuxt generate" },
   "devDependencies": { "nuxt": "^4.7.1" }
 }
