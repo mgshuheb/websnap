@@ -229,6 +229,43 @@ class ClientTest < WebsnapTest
     reader.pull(bucket, "stable", **trust)
   end
 
+  FLEET = <<~TOML
+    [fleet]
+    name = "web"
+
+    [distribution]
+    root = "/srv/app"
+    retries = 0
+
+    [[nodes]]
+    name = "node-1"
+    address = "127.0.0.1:8418"
+
+    [[nodes]]
+    name = "node-2"
+    address = "127.0.0.1:8419"
+  TOML
+
+  def test_distribute
+    skip "the fleet's SSH stand-in is a POSIX command" if Gem.win_platform?
+    # No host is reachable: an SSH command that always fails.
+    ws = client(env: { "WEBSNAP_SSH" => "false" })
+    app(path("src"))
+    p = ws.pack(path("src"))
+    File.write(path("fleet.toml"), FLEET)
+    bucket = "file://#{path("bucket")}"
+
+    # Nodes that fail still give a report, not an error.
+    r = ws.distribute(p[:snapshot], fleet: path("fleet.toml"), origin: bucket, direct: true)
+    assert_equal [p[:snapshot], "web", false, 2, 2], r.values_at(:snapshot, :fleet, :mesh, :nodes, :failed)
+    assert_equal %w[node-1 node-2], r[:node_results].map { |n| n[:name] }.sort
+    assert(r[:node_results].all? { |n| !n[:ok] && n[:role] == "direct" && n[:error].is_a?(String) })
+    # The snapshot was published to the bucket first.
+    assert File.exist?(path("bucket", "snapshots", "#{p[:snapshot][3..]}.snap.json"))
+    # Errors before any node is tried are errors.
+    assert_raises(Websnap::InvalidInputError) { ws.distribute(p[:snapshot], fleet: path("fleet.toml")) }
+  end
+
   private
 
   # Stands in for Netlify's deploy API: digests in, missing digests out,

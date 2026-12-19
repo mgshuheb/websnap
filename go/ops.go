@@ -350,6 +350,66 @@ func (c *Client) Sync(ctx context.Context, source, snapshot, root string, o *Syn
 	return &r, c.run(ctx, &r, a, positional(source, snapshot)...)
 }
 
+// DistributeOptions configures Distribute.
+type DistributeOptions struct {
+	// Origin is a bucket to publish the snapshot to and have nodes sync
+	// from. Without it, this machine serves the snapshot as the fleet's
+	// [origin] node with Credentials until every node is done.
+	Origin string
+	// Credentials is this machine's mesh credentials directory (ca.pem,
+	// node.pem, node.key), as the [origin] node.
+	Credentials string
+	// Listen is the address to serve on as the [origin] node. Default: its
+	// address in the fleet file.
+	Listen string
+	// Direct has every node sync from the source alone, without the mesh.
+	Direct bool
+	// Parallel is the number of nodes updated at once. Default: the fleet
+	// file's.
+	Parallel int
+	// AllowHTTP permits a plain http:// bucket. Local development only.
+	AllowHTTP bool
+}
+
+func (o *DistributeOptions) args() []string {
+	if o == nil {
+		return nil
+	}
+	var a []string
+	if o.Origin != "" {
+		a = append(a, "--origin="+o.Origin)
+	}
+	if o.Credentials != "" {
+		a = append(a, "--credentials="+o.Credentials)
+	}
+	if o.Listen != "" {
+		a = append(a, "--listen="+o.Listen)
+	}
+	if o.Direct {
+		a = append(a, "--direct")
+	}
+	if o.Parallel > 0 {
+		a = append(a, "--parallel="+strconv.Itoa(o.Parallel))
+	}
+	if o.AllowHTTP {
+		a = append(a, "--allow-http")
+	}
+	return a
+}
+
+// Distribute updates every node of the fleet file to snapshot from the
+// store, running `websnap sync` on each node over SSH, through the mesh
+// unless o.Direct. It returns the report also when nodes failed: check
+// Failed and each NodeResults entry.
+func (c *Client) Distribute(ctx context.Context, snapshot, fleet string, o *DistributeOptions) (*DistributeResult, error) {
+	a := append([]string{"distribute", "--fleet=" + fleet}, o.args()...)
+	var r DistributeResult
+	if err := c.exec(ctx, &r, true, a, snapshot); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
 // Follow keeps root at the snapshot the reference names, checking every
 // interval, until ctx is cancelled. Each change is passed to onChange; a
 // failed check leaves the current release serving and is retried at the

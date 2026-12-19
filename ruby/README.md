@@ -58,6 +58,7 @@ ws.rollback("/srv/shop") # back to the previous release
 | `deploy` | Publish to Netlify, Vercel or Cloudflare Pages, uploading only missing files |
 | `sync`, `follow` | Bring a release root to a bucket reference, once or continuously |
 | `rollback` | Activate the previous (or a named) release |
+| `distribute` | Update every node of a fleet file over SSH, through the mesh unless `direct:`; the report comes back also when nodes failed |
 | `current` | The active release of a release root and its directory, or `nil` |
 | `tag`, `pin`, `unpin`, `remove`, `history`, `gc` | Manage the content store |
 | `generate_key`, `public_key`, `sign` | Ed25519 signing keys and signatures |

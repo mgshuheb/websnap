@@ -179,6 +179,48 @@ class SyncResult(TypedDict):
     dry_run: NotRequired[bool]
 
 
+class DistributeNodeResult(TypedDict):
+    name: str
+    region: NotRequired[Optional[str]]
+    role: str
+    """``seed``, ``peer`` or ``direct``."""
+    ok: bool
+    error: NotRequired[Optional[str]]
+    attempts: int
+    elapsed_ms: int
+    """The last attempt's time."""
+    changed: bool
+    origin_bytes: int
+    """Bytes the node received from the source (bucket or origin node). Byte
+    counts are the last attempt's: what a failed attempt received counts as
+    reused by the next."""
+    peer_bytes: int
+    """Bytes the node received from other nodes."""
+    cross_region_bytes: int
+    """Of ``peer_bytes``, those from nodes in another region."""
+    reused_bytes: int
+    reassigned: int
+    verification_failures: int
+
+
+class DistributeResult(TypedDict):
+    snapshot: Id
+    fleet: str
+    mesh: bool
+    nodes: int
+    completed: int
+    failed: int
+    seeds: List[str]
+    origin_bytes: int
+    peer_bytes: int
+    cross_region_bytes: int
+    reused_bytes: int
+    reassigned: int
+    verification_failures: int
+    elapsed_ms: int
+    node_results: List[DistributeNodeResult]
+
+
 class TagResult(TypedDict):
     name: str
     snapshot: Id

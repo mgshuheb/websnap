@@ -29,6 +29,8 @@ from ._types import (
     CurrentRelease,
     DeploymentResult,
     DiffResult,
+    DistributeNodeResult,
+    DistributeResult,
     ExportResult,
     GcResult,
     HistoryResult,
@@ -46,13 +48,14 @@ from ._types import (
 
 __all__ = [
     "pack", "inspect", "verify", "restore", "diff", "export_bundle", "import_bundle",
-    "push", "deploy", "pull", "sync", "rollback", "current", "tag", "history", "gc",
+    "push", "deploy", "pull", "sync", "distribute", "rollback", "current", "tag", "history", "gc",
     "generate_key", "public_key", "version", "__version__",
     "CancelToken", "Progress",
     "WebSnapError", "IoError", "InvalidInputError", "NotFoundError", "IntegrityError", "LimitError",
     "UnsupportedError", "AuthenticationError", "ProtocolError", "TransportError", "ConflictError",
     "CancelledError", "HookError",
-    "ActivateResult", "Authenticity", "CurrentRelease", "DeploymentResult", "DiffResult", "ExportResult", "GcResult",
+    "ActivateResult", "Authenticity", "CurrentRelease", "DeploymentResult", "DiffResult", "DistributeNodeResult",
+    "DistributeResult", "ExportResult", "GcResult",
     "HistoryResult", "Id", "ImportResult", "InspectResult", "KeyResult", "PackResult", "RestoreResult", "SyncResult",
     "TagResult", "TransferResult", "VerifyResult",
 ]  # fmt: skip
@@ -521,6 +524,43 @@ def sync(
         ),
     }
     return cast(SyncResult, _call("sync", [source, snapshot, _path(root)], opts, progress, cancel))
+
+
+def distribute(
+    snapshot: str,
+    fleet: Path,
+    *,
+    origin: str | None = None,
+    credentials: Path | None = None,
+    listen: str | None = None,
+    direct: bool = False,
+    parallel: int | None = None,
+    allow_http: bool = False,
+    store: Path | None = None,
+    cancel: CancelToken | None = None,
+) -> DistributeResult:
+    """Updates every node of the fleet file ``fleet`` to ``snapshot`` from the
+    store, running ``websnap sync`` on each node over SSH, through the mesh
+    unless ``direct``.
+
+    With ``origin`` (a bucket) the snapshot is published there and nodes
+    fetch from it; without it, this machine serves the snapshot as the
+    fleet's ``[origin]`` node with the mesh ``credentials`` directory, on
+    ``listen`` (default: its address in the fleet file), until every node is
+    done. ``parallel`` overrides the fleet file's nodes updated at once.
+
+    Returns the report also when nodes failed: check ``failed``.
+    """
+    opts = {
+        "store": _path(store),
+        "origin": origin,
+        "credentials": _path(credentials),
+        "listen": listen,
+        "direct": direct,
+        "parallel": parallel,
+        "allow_http": allow_http,
+    }
+    return cast(DistributeResult, _call("distribute", [snapshot, _path(fleet)], opts, None, cancel))
 
 
 def current(root: Path) -> CurrentRelease | None:

@@ -59,6 +59,7 @@ Point the web server at `/srv/shop/current`.
 | `pull(source, snapshot=None)` | Fetch from a bucket, a descriptor or bundle URL, or a release root |
 | `sync(source, snapshot, root, *, keep_releases, dry_run, hooks)` | Bring a release root to a bucket reference |
 | `rollback(root, snapshot=None, *, hooks)` | Activate the previous (or a named) release |
+| `distribute(snapshot, fleet, *, origin, credentials, direct, parallel)` | Update every node of a fleet file over SSH, through the mesh unless `direct`; the report comes back also when nodes failed |
 | `current(root)` | The active release, its directory and the previous one, or `None` |
 | `tag`, `history`, `gc` | Manage the content store |
 | `generate_key(output)`, `public_key(key)` | Ed25519 signing keys |

@@ -114,6 +114,13 @@ var (
 // run executes `websnap [global] <cmd...> [-- positional...]` and decodes its
 // JSON result into out, which may be nil.
 func (c *Client) run(ctx context.Context, out any, cmd []string, positional ...string) error {
+	return c.exec(ctx, out, false, cmd, positional...)
+}
+
+// exec is run; with report, a command that prints its result and then fails
+// (distribute, when nodes were not updated) decodes that result into out and
+// returns no error, so the caller can see which nodes failed.
+func (c *Client) exec(ctx context.Context, out any, report bool, cmd []string, positional ...string) error {
 	bin := c.Binary
 	if bin == "" {
 		bin = "websnap"
@@ -170,6 +177,14 @@ func (c *Client) run(ctx context.Context, out any, cmd []string, positional ...s
 		_ = json.Unmarshal(line, &envelope)
 	}
 	code := x.ProcessState.ExitCode()
+	if envelope.Error != nil && report && out != nil {
+		if prev := lastJSONLine(stdout.Bytes()[:bytes.LastIndex(stdout.Bytes(), line)]); prev != nil {
+			if err := json.Unmarshal(prev, out); err != nil {
+				return fmt.Errorf("websnap: unexpected output: %w", err)
+			}
+			return nil
+		}
+	}
 	if envelope.Error != nil {
 		e := &Error{Kind: envelope.Error.Kind, Message: envelope.Error.Message, Transient: envelope.Error.Transient, ExitCode: code}
 		if e.Kind == "cancelled" {

@@ -257,3 +257,47 @@ type KeyResult struct {
 	PublicKey     string `json:"public_key"`
 	SecretKeyFile string `json:"secret_key_file,omitempty"`
 }
+
+// DistributeNodeResult is one node's outcome in a DistributeResult.
+type DistributeNodeResult struct {
+	Name   string `json:"name"`
+	Region string `json:"region,omitempty"`
+	// Role is "seed", "peer" or "direct".
+	Role     string `json:"role"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	Attempts int    `json:"attempts"`
+	// ElapsedMs is the last attempt's time.
+	ElapsedMs uint64 `json:"elapsed_ms"`
+	Changed   bool   `json:"changed"`
+	// OriginBytes were received from the source (bucket or origin node).
+	// Byte counts are the last attempt's: what a failed attempt received
+	// counts as reused by the next.
+	OriginBytes uint64 `json:"origin_bytes"`
+	// PeerBytes were received from other nodes; CrossRegionBytes of them
+	// from nodes in another region.
+	PeerBytes            uint64 `json:"peer_bytes"`
+	CrossRegionBytes     uint64 `json:"cross_region_bytes"`
+	ReusedBytes          uint64 `json:"reused_bytes"`
+	Reassigned           uint64 `json:"reassigned"`
+	VerificationFailures uint64 `json:"verification_failures"`
+}
+
+// DistributeResult reports a fleet distribution.
+type DistributeResult struct {
+	Snapshot             string                 `json:"snapshot"`
+	Fleet                string                 `json:"fleet"`
+	Mesh                 bool                   `json:"mesh"`
+	Nodes                int                    `json:"nodes"`
+	Completed            int                    `json:"completed"`
+	Failed               int                    `json:"failed"`
+	Seeds                []string               `json:"seeds"`
+	OriginBytes          uint64                 `json:"origin_bytes"`
+	PeerBytes            uint64                 `json:"peer_bytes"`
+	CrossRegionBytes     uint64                 `json:"cross_region_bytes"`
+	ReusedBytes          uint64                 `json:"reused_bytes"`
+	Reassigned           uint64                 `json:"reassigned"`
+	VerificationFailures uint64                 `json:"verification_failures"`
+	ElapsedMs            uint64                 `json:"elapsed_ms"`
+	NodeResults          []DistributeNodeResult `json:"node_results"`
+}

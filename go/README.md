@@ -53,6 +53,7 @@ _, err = ws.Rollback(ctx, "/srv/shop", "", nil) // back to the previous release
 | `Deploy` | Publish to Netlify, Vercel or Cloudflare Pages, uploading only missing files |
 | `Sync`, `Follow` | Bring a release root to a bucket reference, once or continuously |
 | `Rollback` | Activate the previous (or a named) release |
+| `Distribute` | Update every node of a fleet file over SSH, through the mesh unless `Direct`; the report comes back also when nodes failed |
 | `Current` | The active release of a release root and its directory, or nil |
 | `Tag`, `Pin`, `Unpin`, `Remove`, `History`, `GC` | Manage the content store |
 | `GenerateKey`, `PublicKey`, `Sign` | Ed25519 signing keys and signatures |

@@ -391,3 +391,29 @@ def test_deploy_to_hosting_platform(tmp_path, store, netlify, monkeypatch):
     with pytest.raises(websnap.AuthenticationError) as e:
         websnap.deploy(a["snapshot"], "netlify://site1", store=store, allow_http=True)
     assert "wrong" not in str(e.value)
+
+
+FLEET = (
+    '[fleet]\nname = "web"\n\n[distribution]\nroot = "/srv/app"\nretries = 0\n\n'
+    '[[nodes]]\nname = "node-1"\naddress = "127.0.0.1:8418"\n\n'
+    '[[nodes]]\nname = "node-2"\naddress = "127.0.0.1:8419"\n'
+)
+
+
+@pytest.mark.skipif(WINDOWS, reason="the fleet's SSH stand-in is a POSIX command")
+def test_distribute_publishes_and_reports_each_node(tmp_path, store, monkeypatch):
+    app(tmp_path / "src")
+    a = websnap.pack(tmp_path / "src", store=store)
+    fleet = tmp_path / "fleet.toml"
+    fleet.write_text(FLEET)
+    bucket = (tmp_path / "bucket").as_uri()
+    # No host is reachable: an SSH command that always fails.
+    monkeypatch.setenv("WEBSNAP_SSH", "false")
+    r = websnap.distribute(a["snapshot"], fleet, store=store, origin=bucket, direct=True)
+    assert (r["snapshot"], r["fleet"], r["mesh"], r["nodes"], r["failed"]) == (a["snapshot"], "web", False, 2, 2)
+    assert sorted(n["name"] for n in r["node_results"]) == ["node-1", "node-2"]
+    assert all(not n["ok"] and n["role"] == "direct" and n["error"] for n in r["node_results"])
+    # The snapshot was published to the bucket first.
+    assert (tmp_path / "bucket" / "snapshots" / (a["snapshot"][3:] + ".snap.json")).exists()
+    with pytest.raises(websnap.InvalidInputError):
+        websnap.distribute(a["snapshot"], fleet, store=store)

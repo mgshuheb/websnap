@@ -212,6 +212,33 @@ module Websnap
       run(["sync", "--root=#{path(root)}", *sync_args(o)], [source, snapshot].compact, **o)
     end
 
+    # Updates every node of the fleet file +fleet+ to +snapshot+ from the
+    # store, running websnap sync on each node over SSH, through the mesh
+    # unless +direct:+. Returns the report also when nodes failed: check
+    # :failed and :node_results.
+    #
+    # origin:: a bucket to publish the snapshot to and have nodes sync from;
+    #          without it, this machine serves the snapshot as the fleet's
+    #          [origin] node with +credentials:+ until every node is done
+    # credentials:: this machine's mesh credentials directory (ca.pem,
+    #               node.pem, node.key), as the [origin] node
+    # listen:: address to serve on as the [origin] node (default: its
+    #          address in the fleet file)
+    # direct:: every node syncs from the source alone, without the mesh
+    # parallel:: nodes updated at once (default: the fleet file's)
+    # allow_http:: permit a plain http:// bucket (local development)
+    def distribute(snapshot, fleet:, **o)
+      check(o, %i[origin credentials listen direct parallel allow_http])
+      a = ["distribute", "--fleet=#{path(fleet)}"]
+      opt(a, "--origin", o[:origin])
+      opt(a, "--credentials", o[:credentials])
+      opt(a, "--listen", o[:listen])
+      a << "--direct" if o[:direct]
+      opt(a, "--parallel", o[:parallel])
+      a << "--allow-http" if o[:allow_http]
+      run(a, [snapshot], report: true, **o)
+    end
+
     # Keeps +root+ at the snapshot the reference names, checking every
     # +every+ seconds, until +cancel+ is cancelled. Yields each result that
     # changed the release root. A failed check leaves the current release
@@ -377,8 +404,10 @@ module Websnap
     end
 
     # Runs `websnap [global] <cmd...> [-- positional...]` and returns its
-    # parsed JSON result (nil when it prints none).
-    def run(cmd, positional, cancel: nil, timeout: nil, **_)
+    # parsed JSON result (nil when it prints none). With +report+, a command
+    # that prints its result and then fails (distribute, when nodes were not
+    # updated) returns that result instead of raising.
+    def run(cmd, positional, cancel: nil, timeout: nil, report: false, **_)
       args = ["--json"]
       opt(args, "--store", store)
       args << "--no-fsync" if no_fsync
@@ -403,7 +432,7 @@ module Websnap
       # A child such as ssh may keep stderr open after an interrupt.
       [out, err].each { |t| t.join(cancelled ? cancel_grace : nil) || t.kill }
       [stdout, stderr].each { |io| io.close unless io.closed? }
-      result(out.value.to_s, status, cancelled, diag)
+      result(out.value.to_s, status, cancelled, diag, report)
     end
 
     def wait(waiter, cancel, timeout)
@@ -441,11 +470,13 @@ module Websnap
       diag.shift if diag.size > 20
     end
 
-    def result(stdout, status, cancelled, diag)
-      line = stdout.lines.map(&:strip).reverse.find { |l| l.start_with?("{") }
-      data = line && JSON.parse(line, symbolize_names: true)
+    def result(stdout, status, cancelled, diag, report = false)
+      lines = stdout.lines.map(&:strip).select { |l| l.start_with?("{") }
+      data = lines.last && JSON.parse(lines.last, symbolize_names: true)
       code = status.exitstatus
       if data.is_a?(Hash) && data[:error].is_a?(Hash)
+        return JSON.parse(lines[-2], symbolize_names: true) if report && lines.size > 1
+
         e = data[:error]
         raise Websnap.error_for(e[:kind].to_s, e[:message].to_s, transient: e[:transient] == true, exit_code: code)
       end

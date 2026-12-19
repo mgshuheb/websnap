@@ -484,3 +484,42 @@ func TestReleaseThreshold(t *testing.T) {
 	_, err = reader.Pull(ctx, bucket, "stable", &websnap.PullOptions{TrustOptions: trust})
 	must(t, err)
 }
+
+const testFleet = "[fleet]\nname = \"web\"\n\n[distribution]\nroot = \"/srv/app\"\nretries = 0\n\n" +
+	"[[nodes]]\nname = \"node-1\"\naddress = \"127.0.0.1:8418\"\n\n" +
+	"[[nodes]]\nname = \"node-2\"\naddress = \"127.0.0.1:8419\"\n"
+
+func TestDistribute(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fleet's SSH stand-in is a POSIX command")
+	}
+	ctx, ws, dir := context.Background(), client(t), t.TempDir()
+	app(t, filepath.Join(dir, "src"), "")
+	p, err := ws.Pack(ctx, filepath.Join(dir, "src"), nil)
+	must(t, err)
+	fleet := filepath.Join(dir, "fleet.toml")
+	must(t, os.WriteFile(fleet, []byte(testFleet), 0o644))
+	// No host is reachable: an SSH command that always fails.
+	ws.Env = []string{"WEBSNAP_SSH=false"}
+	bucket := "file://" + filepath.Join(dir, "bucket")
+
+	// Nodes that fail still give a report, not an error.
+	r, err := ws.Distribute(ctx, p.Snapshot, fleet, &websnap.DistributeOptions{Origin: bucket, Direct: true})
+	must(t, err)
+	if r.Snapshot != p.Snapshot || r.Fleet != "web" || r.Mesh || r.Nodes != 2 || r.Failed != 2 || len(r.NodeResults) != 2 {
+		t.Fatalf("report: %+v", r)
+	}
+	for _, n := range r.NodeResults {
+		if n.OK || n.Role != "direct" || n.Error == "" || (n.Name != "node-1" && n.Name != "node-2") {
+			t.Fatalf("node: %+v", n)
+		}
+	}
+	// The snapshot was published to the bucket first.
+	if _, err := os.Stat(filepath.Join(dir, "bucket", "snapshots", p.Snapshot[3:]+".snap.json")); err != nil {
+		t.Fatal(err)
+	}
+	// Errors before any node is tried are errors.
+	if _, err := ws.Distribute(ctx, p.Snapshot, fleet, nil); !errors.Is(err, websnap.ErrInvalidInput) {
+		t.Fatalf("without origin or credentials: %v", err)
+	}
+}
