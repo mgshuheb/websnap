@@ -960,7 +960,12 @@ impl HttpBucket {
         let mut resp = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset) =>
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionRefused
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                ) =>
             {
                 return Ok(PeerReply::Refused);
             }

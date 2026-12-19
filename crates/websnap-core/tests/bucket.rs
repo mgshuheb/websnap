@@ -612,6 +612,71 @@ fn a_refused_peer_is_tried_again() {
     let _ = server.join();
 }
 
+#[test]
+fn a_burst_of_refusals_does_not_drop_a_peer() {
+    use websnap_core::bucket::Bucket;
+    use websnap_core::peer::{PeerBucket, serve};
+    let t = TempDir::new("bucket-peer-burst");
+    let src = t.join("src");
+    sample_app(&src, 1);
+    for i in 0..16 {
+        write(&src, &format!("assets/{i}.bin"), &noise(4096, 100 + i));
+    }
+    let publisher = store_at(&t.join("publisher"));
+    let (m, _) = create_snapshot(&publisher, &src, &PackOptions::default()).unwrap();
+    let origin = t.join("bucket");
+    bucket::publish(&publisher, &DirBucket::new(&origin), &m.snapshot_id(), Some("main"), &Default::default()).unwrap();
+    let keys: Vec<String> = m
+        .unique_blobs()
+        .iter()
+        .map(|(id, _)| {
+            let hex = id.to_hex();
+            format!("objects/{}/{hex}", &hex[..2])
+        })
+        .collect();
+    assert!(keys.len() >= 16);
+
+    // A transfer's workers all find the peer refusing at once, as they do on
+    // Windows when its queue of new connections is full.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let b = PeerBucket::new(Box::new(DirBucket::new(&origin)), &[format!("http://{addr}")], false).unwrap();
+    std::thread::scope(|s| {
+        for k in &keys[..16] {
+            let b = &b;
+            s.spawn(move || assert!(b.get(k, 1 << 20).unwrap().is_some()));
+        }
+    });
+    assert_eq!(b.peer_bytes(), 0);
+
+    // A moment later it answers: the burst made it wait, not drop out.
+    let Ok(listener) = TcpListener::bind(addr) else {
+        eprintln!("{addr} was taken in the meantime; skipping");
+        return;
+    };
+    let control = websnap_core::control::Control::new();
+    let stop = control.clone();
+    let server = std::thread::spawn(move || {
+        let open = || {
+            websnap_core::Store::open_with(t.join("publisher"), websnap_core::store::Access::Shared, Default::default())
+        };
+        serve(&open, listener, &control)
+    });
+    // Within the busy pause (at most 2 s) the origin serves; after it, the
+    // peer again.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while b.peer_bytes() == 0 && std::time::Instant::now() < deadline {
+        for k in &keys {
+            assert!(b.get(k, 1 << 20).unwrap().is_some());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(b.peer_bytes() > 0, "a burst of refusals dropped the peer for the rest of the transfer");
+    stop.cancel();
+    let _ = server.join();
+}
+
 fn ureq_get(url: &str) -> String {
     let addr = url.trim_start_matches("http://").split('/').next().unwrap();
     let path = &url[url.find(addr).unwrap() + addr.len()..];

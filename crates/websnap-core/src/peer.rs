@@ -14,9 +14,10 @@
 //! (answering 503) is asked again after a short random wait, a few times;
 //! still busy, it is skipped for a pause that grows while it stays busy. A
 //! refused connection counts as busy too (Windows refuses connections when
-//! a server's queue is full), until requests are refused three times in a
-//! row; then, as when a peer cannot be reached at all, it is skipped for the
-//! rest of the transfer.
+//! a server's queue is full, and a transfer's concurrent requests then meet
+//! refusals together), until requests have been refused for several seconds
+//! with no answer in between; then, as when a peer cannot be reached at all,
+//! it is skipped for the rest of the transfer.
 //! Everything else is read from the
 //! origin, and the fetch then verifies every object again as usual. A peer
 //! can therefore withhold content (making the fetch use the origin) but not
@@ -119,6 +120,8 @@ struct Busy {
     strikes: u32,
     /// Requests in a row that ended refused, with no answer in between.
     refused: u32,
+    /// When the first of them ended.
+    refused_since: Option<Instant>,
 }
 
 /// How a request to a peer ended.
@@ -129,8 +132,11 @@ enum Answer {
     Refused,
 }
 
-/// Requests in a row that end refused before a peer counts as down.
+/// Requests in a row that end refused before a peer counts as down, and
+/// for how long at least: a burst of refusals, all of a transfer's workers
+/// at once, is a busy peer, not one that is gone.
 const REFUSED_LIMIT: u32 = 3;
+const REFUSED_FOR: Duration = Duration::from_secs(5);
 
 const BUSY_FIRST: Duration = Duration::from_millis(100);
 const BUSY_MAX: Duration = Duration::from_secs(2);
@@ -169,11 +175,15 @@ impl Peer {
         match answer {
             Answer::Refused => {
                 b.refused += 1;
-                if b.refused >= REFUSED_LIMIT {
+                let since = *b.refused_since.get_or_insert_with(Instant::now);
+                if b.refused >= REFUSED_LIMIT && since.elapsed() >= REFUSED_FOR {
                     self.down.store(true, Ordering::Relaxed);
                 }
             }
-            Answer::Busy => b.refused = 0,
+            Answer::Busy => {
+                b.refused = 0;
+                b.refused_since = None;
+            }
             Answer::Answered => {}
         }
         if answer != Answer::Answered {
